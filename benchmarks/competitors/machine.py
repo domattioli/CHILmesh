@@ -149,10 +149,42 @@ def host_lock(path):
         finally: fcntl.flock(stream,fcntl.LOCK_UN)
 
 
-def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter):
+def load_scope_path(host):
+    """Mount point of the cgroup2 mount whose root field is '/'; else the controller's own cgroup mount."""
+    for line in ((host.get('raw_evidence') or {}).get('mountinfo') or '').splitlines():
+        left, sep, right = line.partition(' - ')
+        fields = left.split()
+        if sep and right.split()[:1] == ['cgroup2'] and len(fields) > 4 and fields[3] == '/': return fields[4]
+    return host.get('cgroup_mount')
+
+
+def cgroup_load_counters(path):
+    """Container-cgroup CPU and I/O totals (hierarchical, include exited processes)."""
+    out=dict(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None,cgroup_cpu_stat=None,cgroup_io_stat=None,missing=[])
+    path=Path(path)
+    try:
+        text=(path/'cpu.stat').read_text();out['cgroup_cpu_stat']=text
+        out['cgroup_cpu_s']=int(next(l.split()[1] for l in text.splitlines() if l.startswith('usage_usec')))/1e6
+    except (OSError,ValueError,StopIteration,IndexError) as exc: out['cgroup_cpu_s']=None;out['missing'].append(f'cpu.stat: {exc!r}')
+    try:
+        text=(path/'io.stat').read_text();out['cgroup_io_stat']=text;r=w=0
+        for line in text.splitlines():
+            kv=dict(t.split('=',1) for t in line.split()[1:] if '=' in t)
+            r+=int(kv.get('rbytes',0));w+=int(kv.get('wbytes',0))
+        out['cgroup_io_read_bytes'],out['cgroup_io_write_bytes']=r,w
+    except (OSError,ValueError) as exc: out['missing'].append(f'io.stat: {exc!r}')
+    return out
+
+
+def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None):
     root=Path(proc_root);host=host_probe();missing=[]
     result=dict(monotonic_s=clock(),host_id=host['host_id'],allocation={k:host[k] for k in ('affinity','cpu_quota','cpuset','memory_limits')},
                 processes={},complete=True,missing=missing)
+    scope=cgroup_root or load_scope_path(host);result['scope_path']=str(scope) if scope else None
+    if scope:
+        counters=cgroup_load_counters(scope);missing.extend(counters.pop('missing'));result.update(counters)
+    else:
+        result.update(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None);missing.append('load scope cgroup unresolved')
     for key,file in (('proc_stat','stat'),('loadavg','loadavg'),('diskstats','diskstats')):
         try: result[key]=(root/file).read_text()
         except OSError as exc: result[key]=None;missing.append(str(exc))
@@ -178,7 +210,8 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
             stat=(entry/'stat').read_text();tail=stat[stat.rfind(')')+2:].split()
             io={k:int(v) for k,v in (line.split(':') for line in (entry/'io').read_text().splitlines())}
             result['processes'][entry.name]=dict(name=stat[stat.find('(')+1:stat.rfind(')')],starttime=int(tail[19]),
-                                                cpu_s=(int(tail[11])+int(tail[12]))/hz,io_bytes=io['read_bytes']+io['write_bytes'])
+                                                cpu_s=(int(tail[11])+int(tail[12]))/hz,io_bytes=io['read_bytes']+io['write_bytes'],
+                                                read_bytes=io['read_bytes'],write_bytes=io['write_bytes'])
         except FileNotFoundError: missing.append(f'process {entry.name} disappeared during inventory')
         except (OSError,ValueError,IndexError,KeyError) as exc: missing.append(f'process {entry.name}: {exc}')
     result['complete']=not missing and host['host_id'] is not None and not host.get('missing')
@@ -189,46 +222,67 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
 LOAD_CADENCE_TOLERANCE_S=.150
 
 
-def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE_SERVICE_ALLOWLIST, allowed_pids=()):
+def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE_SERVICE_ALLOWLIST,
+                  allowed_pids=(), child_cgroup=None, require_child_cgroup=False):
+    """Judge load charged to the container cgroup; VM-wide counters are recorded as non-gating context."""
     observations=list(observations);unknown=[];contaminated=[]
     before=[o for o in observations if o['monotonic_s']<=launch_s]
     if not before or launch_s-before[0]['monotonic_s'] < 1-1e-9: unknown.append('missing one-second baseline')
     if not observations: unknown.append('missing observations')
     for o in observations:
-        if not o.get('complete') or not all(o.get(k) is not None for k in ('proc_stat','loadavg','diskstats','processes','system_cpu_s','system_io_bytes')): unknown.append('unavailable load accounting')
+        if not o.get('complete') or not all(o.get(k) is not None for k in ('loadavg','processes','cgroup_cpu_s','cgroup_io_read_bytes','cgroup_io_write_bytes','scope_path')): unknown.append('unavailable load accounting')
         if o.get('host_id')!=host_id or o.get('allocation')!=allocation: contaminated.append('host/allocation drift')
-    allowed={str(i) for i in allowed_pids};window=[]
+    scopes={o.get('scope_path') for o in observations}
+    scope_path=next(iter(scopes)) if len(scopes)==1 else None
+    if len(scopes)>1: unknown.append('load scope changed')
+    if require_child_cgroup:
+        base=(scope_path or '').rstrip('/')
+        if not scope_path or not child_cgroup or not (child_cgroup==scope_path or child_cgroup.startswith(base+'/')): unknown.append('measured child outside load scope')
+    allowed={str(i) for i in allowed_pids};window=[];events=[];unjudged=0;vm_cpu=vm_io=None
     for a,b in zip(observations,observations[1:]):
         dt=b['monotonic_s']-a['monotonic_s']
         if dt<=0 or dt>LOAD_CADENCE_TOLERANCE_S+1e-8: unknown.append('load cadence gap');continue
-        total_cpu=total_io=0
+        acpu=ar=aw=0;expected_exit=False
+        for pid in allowed:
+            old,new=a['processes'].get(pid),b['processes'].get(pid)
+            if new and (not old or old['starttime']!=new['starttime']):
+                acpu+=new['cpu_s'];ar+=new['read_bytes'];aw+=new['write_bytes']
+            elif old and new:
+                d=(new['cpu_s']-old['cpu_s'],new['read_bytes']-old['read_bytes'],new['write_bytes']-old['write_bytes'])
+                if min(d)<0: unknown.append('accounting counter reset')
+                else: acpu+=d[0];ar+=d[1];aw+=d[2]
+            elif old and not new: expected_exit=True
+        def event(pid,p,kind): events.append(dict(pid=pid,name=p['name'],kind=kind,monotonic_s=b['monotonic_s'],cpu_s=p['cpu_s'],read_bytes=p.get('read_bytes'),write_bytes=p.get('write_bytes')))
         for pid,p in b['processes'].items():
+            if pid in allowed: continue
             old=a['processes'].get(pid)
-            if not old or old['starttime']!=p['starttime']:
-                if str(pid) not in allowed and p['name'] not in allowlist: contaminated.append('new foreign process')
-                # An expected new process started inside this interval: all of its usage so far is attributed.
-                elif not old: total_cpu+=p['cpu_s'];total_io+=p['io_bytes']
-                continue
+            if not old or old['starttime']!=p['starttime']: event(pid,p,'new');continue
             cpu=p['cpu_s']-old['cpu_s'];io=p['io_bytes']-old['io_bytes']
             if cpu<0 or io<0: unknown.append('accounting counter reset');continue
-            total_cpu+=cpu;total_io+=io
-            if str(pid) in {str(i) for i in allowed_pids} or p['name'] in allowlist: continue
+            if p['name'] in allowlist: continue
             if cpu/dt > .05+1e-9 or io/dt > 1048576+1e-6: contaminated.append(f'foreign PID {pid} CPU/I/O')
-        # The measured child and the controller are expected to exit; only a foreign exit hides accounting.
-        if any(pid not in allowed and a['processes'][pid]['name'] not in allowlist for pid in set(a['processes'])-set(b['processes'])): unknown.append('disappeared process accounting unavailable')
-        # An expected process (the measured child) exited inside this interval: its final CPU and I/O are in the
-        # system counters but no longer readable per process, so this one interval cannot be attributed either way.
-        if set(a['processes'])-set(b['processes']): continue
-        if all(k in a and k in b for k in ('system_cpu_s','system_io_bytes')):
-            # CPU accounting ticks are 10 ms, so one 0.1 s interval resolves no better than 10 points.
-            # Judge unattributed activity over a trailing window of at least one second.
-            window.append((dt,b['system_cpu_s']-a['system_cpu_s']-total_cpu,b['system_io_bytes']-a['system_io_bytes']-total_io))
-            while sum(w[0] for w in window[1:])>=1: window.pop(0)
-            span=sum(w[0] for w in window)
-            if span>=1-1e-9 and (sum(w[1] for w in window)/span > .05+1e-9 or sum(w[2] for w in window)/span > 1048576+1e-6):
-                unknown.append('unattributable system activity')
+        for pid in set(a['processes'])-set(b['processes']):
+            if pid not in allowed: event(pid,a['processes'][pid],'exited')
+        if expected_exit: unjudged+=1;continue
+        keys=('cgroup_cpu_s','cgroup_io_read_bytes','cgroup_io_write_bytes')
+        if any(o.get(k) is None for o in (a,b) for k in keys): continue
+        dc=b['cgroup_cpu_s']-a['cgroup_cpu_s'];dr=b['cgroup_io_read_bytes']-a['cgroup_io_read_bytes'];dw=b['cgroup_io_write_bytes']-a['cgroup_io_write_bytes']
+        if dc<0 or dr<0 or dw<0: unknown.append('accounting counter reset');continue
+        window.append((dt,dc-acpu,max(0,dr-ar)+max(0,dw-aw)))
+        while sum(w[0] for w in window[1:])>=1: window.pop(0)
+        span=sum(w[0] for w in window)
+        if span>=1-1e-9:
+            if sum(w[1] for w in window)/span > .05+1e-9: contaminated.append('foreign cgroup CPU')
+            if sum(w[2] for w in window)/span > 1048576+1e-6: unknown.append('unattributed cgroup I/O')
+        if all(o.get(k) is not None for o in (a,b) for k in ('system_cpu_s','system_io_bytes')):
+            c=(b['system_cpu_s']-a['system_cpu_s']-dc)/dt;i=(b['system_io_bytes']-a['system_io_bytes']-dr-dw)/dt
+            vm_cpu=c if vm_cpu is None else max(vm_cpu,c);vm_io=i if vm_io is None else max(vm_io,i)
     return dict(pre_run_s=launch_s-before[0]['monotonic_s'] if before else 0,interval_s=.100,observations=observations,
                 allowlist=list(allowlist),detector_policy=dict(DETECTOR_POLICY),host_id=host_id,allocation=allocation,
+                scope=dict(source='cgroup-v2',path=scope_path,hierarchical=True,statement='container cgroup only; activity elsewhere on the VM is not evaluated'),
+                unjudged_intervals=unjudged,foreign_process_events=events,
+                vm_context=dict(gating=False,cpu_cores_outside_scope_max=vm_cpu,io_bytes_per_s_outside_scope_max=vm_io,
+                                note='VM-wide /proc/stat and /proc/diskstats; stacked devices are double-counted'),
                 verdict='contaminated' if contaminated else ('unknown' if unknown else 'clean'),reasons=sorted(set(contaminated+unknown)))
 
 
