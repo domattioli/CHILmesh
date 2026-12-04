@@ -154,3 +154,17 @@ def test_cached_host_probe_rereads_only_volatile_files(tmp_path):
     second = probe()
     assert second['host_id'] == first['host_id'] and second['cpu_quota'] == {'raw': '100000 100000'}
     assert second['cpu_model'] == first['cpu_model']
+
+
+def test_final_observation_is_unconditional_and_closes():
+    from benchmarks.competitors.machine import LoadObserver
+    now = [0.]
+    observer = LoadObserver(reader=lambda: dict(monotonic_s=now[0]), clock=lambda: now[0], sleep=lambda d: None)
+    observer.poll()
+    now[0] = .01
+    observer.final()
+    assert len(observer.observations) == 2
+    now[0] = 5.
+    observer.poll()
+    observer.final()
+    assert len(observer.observations) == 2

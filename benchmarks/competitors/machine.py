@@ -212,23 +212,54 @@ def resolve_io_device(work_path, mountinfo, io_stat, *, stat_dev=None):
     return None,evidence
 
 
+def _io_counters(path, io_device=None):
+    """io.stat of one cgroup: (read_bytes, write_bytes, raw_text, missing)."""
+    rb=wb=text=None;missing=[]
+    try:
+        text=(Path(path)/'io.stat').read_text()
+        if io_device is None: missing.append('io.stat: block layer unresolved')
+        else:
+            # An idle device may be absent from io.stat until its first I/O: that is zero, not unknown.
+            rb,wb=parse_io_stat(text).get(io_device,(0,0))
+    except (OSError,ValueError) as exc: missing.append(f'io.stat: {exc!r}')
+    return rb,wb,text,missing
+
+
+def _cpu_counters(path):
+    """cpu.stat of one cgroup: (cpu_s, raw_text, missing)."""
+    cpu=text=None;missing=[]
+    try:
+        text=(Path(path)/'cpu.stat').read_text()
+        cpu=int(next(l.split()[1] for l in text.splitlines() if l.startswith('usage_usec')))/1e6
+    except (OSError,ValueError,StopIteration,IndexError) as exc: cpu=None;missing.append(f'cpu.stat: {exc!r}')
+    return cpu,text,missing
+
+
+def read_counter_set(scope, buckets, io_device=None, clock=time.perf_counter):
+    """Read root and bucket counters back to back: every io.stat, then every cpu.stat, nothing else.
+
+    Returns (root_counters, {name: bucket_counters}, span_s). The child counter is then read microseconds
+    after the root counter, not after a /proc scan, so the child-versus-root skew is bounded by rate x span_s.
+    """
+    buckets=dict(buckets or {});start=clock()
+    io={None:_io_counters(scope,io_device)};io.update({n:_io_counters(p,io_device) for n,p in buckets.items()})
+    cpu={None:_cpu_counters(scope)};cpu.update({n:_cpu_counters(p) for n,p in buckets.items()})
+    span=clock()-start
+    def merged(name):
+        rb,wb,itext,imiss=io[name];c,ctext,cmiss=cpu[name]
+        return rb,wb,itext,c,ctext,cmiss+imiss
+    rb,wb,itext,c,ctext,missing=merged(None)
+    root=dict(cgroup_cpu_s=c,cgroup_io_read_bytes=rb,cgroup_io_write_bytes=wb,cgroup_cpu_stat=ctext,cgroup_io_stat=itext,io_device=io_device,missing=missing)
+    out={}
+    for n,p in buckets.items():
+        rb,wb,_,c,_,missing=merged(n)
+        out[n]=dict(path=str(p),cpu_s=c,io_read_bytes=rb,io_write_bytes=wb,missing=missing)
+    return root,out,span
+
+
 def cgroup_load_counters(path, io_device=None):
     """Container-cgroup CPU total and ONE block layer's I/O (hierarchical, include exited processes)."""
-    out=dict(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None,cgroup_cpu_stat=None,cgroup_io_stat=None,io_device=io_device,missing=[])
-    path=Path(path)
-    try:
-        text=(path/'cpu.stat').read_text();out['cgroup_cpu_stat']=text
-        out['cgroup_cpu_s']=int(next(l.split()[1] for l in text.splitlines() if l.startswith('usage_usec')))/1e6
-    except (OSError,ValueError,StopIteration,IndexError) as exc: out['cgroup_cpu_s']=None;out['missing'].append(f'cpu.stat: {exc!r}')
-    try:
-        text=(path/'io.stat').read_text();out['cgroup_io_stat']=text
-        if io_device is None: out['missing'].append('io.stat: block layer unresolved')
-        else:
-            rows=parse_io_stat(text)
-            # An idle device may be absent from io.stat until its first I/O: that is zero, not unknown.
-            out['cgroup_io_read_bytes'],out['cgroup_io_write_bytes']=rows.get(io_device,(0,0))
-    except (OSError,ValueError) as exc: out['missing'].append(f'io.stat: {exc!r}')
-    return out
+    return read_counter_set(path,None,io_device)[0]
 
 
 def bucket_counters(path, io_device=None):
@@ -253,11 +284,8 @@ class SnapshotReader:
                 mountinfo=(self.proc_root/'self/mountinfo').read_text();io_stat=(Path(scope)/'io.stat').read_text()
                 self.io_device,self.io_evidence=resolve_io_device(self.work_path,mountinfo,io_stat)
             except OSError as exc: self.io_evidence=dict(reason=repr(exc))
-        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device)
+        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets)
         snap['io_device_evidence']=self.io_evidence
-        snap['buckets']={name:bucket_counters(path,self.io_device) for name,path in (self.buckets or {}).items()}
-        for name,b in snap['buckets'].items():
-            if b['missing']: snap['missing'].extend(f'{name} bucket {m}' for m in b['missing']);snap['complete']=False
         return snap
 
 
@@ -296,13 +324,16 @@ def read_process_cpu(entry, tail, hz):
     except (OSError,ValueError,IndexError): return (int(tail[11])+int(tail[12]))/hz,'stat'
 
 
-def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None):
+def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None, buckets=None):
     root=Path(proc_root);host=host_probe();missing=[]
     result=dict(monotonic_s=clock(),host_id=host['host_id'],allocation={k:host[k] for k in ('affinity','cpu_quota','cpuset','memory_limits')},
-                processes={},complete=True,missing=missing)
+                processes={},inventory_races=[],buckets={},counter_read_span_s=None,complete=True,missing=missing)
     scope=cgroup_root or load_scope_path(host);result['scope_path']=str(scope) if scope else None
     if scope:
-        counters=cgroup_load_counters(scope,io_device);missing.extend(counters.pop('missing'));result.update(counters)
+        # Counters first and back to back, before the /proc scan (which takes milliseconds).
+        counters,bucket_set,span=read_counter_set(scope,buckets,io_device,clock)
+        missing.extend(counters.pop('missing'));result.update(counters);result.update(buckets=bucket_set,counter_read_span_s=span)
+        for name,b in bucket_set.items(): missing.extend(f'{name} bucket {m}' for m in b['missing'])
     else:
         result.update(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None,io_device=io_device);missing.append('load scope cgroup unresolved')
     for key,file in (('proc_stat','stat'),('loadavg','loadavg'),('diskstats','diskstats')):
@@ -333,7 +364,7 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
             result['processes'][entry.name]=dict(name=stat[stat.find('(')+1:stat.rfind(')')],starttime=int(tail[19]),
                                                 cpu_s=cpu_s,cpu_source=cpu_source,io_bytes=io['read_bytes']+io['write_bytes'],
                                                 read_bytes=io['read_bytes'],write_bytes=io['write_bytes'])
-        except FileNotFoundError: missing.append(f'process {entry.name} disappeared during inventory')
+        except (FileNotFoundError,ProcessLookupError): result['inventory_races'].append(entry.name)
         except (OSError,ValueError,IndexError,KeyError) as exc: missing.append(f'process {entry.name}: {exc}')
     result['complete']=not missing and host['host_id'] is not None and not host.get('missing')
     return result
@@ -377,6 +408,8 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     allowed={str(i) for i in allowed_pids};window=[];events=[];pid_hits=[];vm_cpu=vm_io=None
     io_windows=0;cpu_max=io_max=0.;io_worst=None
     for a,b in zip(observations,observations[1:]):
+        # A PID that fails inventory in two consecutive observations is not an exit race.
+        if set(a.get('inventory_races') or ()) & set(b.get('inventory_races') or ()): unknown.append('process accounting unavailable')
         dt=b['monotonic_s']-a['monotonic_s']
         if dt<=0 or dt>LOAD_CADENCE_TOLERANCE_S+1e-8: unknown.append('load cadence gap');continue
         def event(pid,p,kind): events.append(dict(pid=pid,name=p['name'],kind=kind,monotonic_s=b['monotonic_s'],cpu_s=p['cpu_s'],read_bytes=p.get('read_bytes'),write_bytes=p.get('write_bytes')))
@@ -420,12 +453,19 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     first,last=(observations[0],observations[-1]) if observations else ({},{})
     first_buckets=first.get('buckets') or {}
     def path_of(name): return (first_buckets.get(name) or {}).get('path')
+    spans=[o['counter_read_span_s'] for o in observations if o.get('counter_read_span_s') is not None]
+    totals=[_bucket_total(first,last,n) for n in ('child','harness','system')]
+    root_total=None if any(first.get(k) is None or last.get(k) is None for k in ('cgroup_cpu_s','cgroup_io_read_bytes','cgroup_io_write_bytes')) else dict(
+        cpu_s=last['cgroup_cpu_s']-first['cgroup_cpu_s'],io_read_bytes=last['cgroup_io_read_bytes']-first['cgroup_io_read_bytes'],io_write_bytes=last['cgroup_io_write_bytes']-first['cgroup_io_write_bytes'])
+    unattributed=None if root_total is None or any(t is None for t in totals) else {k:root_total[k]-sum(t[k] for t in totals) for k in root_total}
     attribution=dict(mode='nested-cgroup',rule='foreign = scope total - harness cgroup - child cgroup, trailing 1 s',
                      child=path_of('child'),harness=path_of('harness'),system=path_of('system'),controllers=['io','memory'],
                      reused_existing_layout=(layout or {}).get('reused_existing'),
                      foreign_cpu_cores_max=cpu_max,foreign_io_bytes_per_s_max=io_max,worst_io_window=io_worst,
                      child_total=_bucket_total(first,last,'child'),system_total=_bucket_total(first,last,'system'),
                      harness_total=_bucket_total(first,last,'harness'),windows=io_windows,
+                     inventory_races=sum(len(o.get('inventory_races') or ()) for o in observations),
+                     counter_read_span_s_max=max(spans,default=None),unattributed_total=unattributed,
                      per_pid_hits=dict(gating=False,rule='one foreign PID above 0.05 core or 1 MiB/s in one 0.1 s interval',count=len(pid_hits),
                                        max_cpu_cores=max([h['cpu_cores'] for h in pid_hits],default=0.),max_io_bytes_per_s=max([h['io_bytes_per_s'] for h in pid_hits],default=0.),events=pid_hits))
     return dict(pre_run_s=launch_s-before[0]['monotonic_s'] if before else 0,interval_s=.100,observations=observations,
@@ -442,9 +482,15 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
 class LoadObserver:
     def __init__(self, *, reader=None, clock=time.perf_counter, sleep=time.sleep):
         self.reader,self.clock,self.sleep=reader or SnapshotReader(),clock,sleep
-        self.observations=[];self.next_s=None
+        self.observations=[];self.next_s=None;self.closed=False
+
+    def final(self):
+        """One unconditional observation, taken right after the child is reaped; later polls do nothing."""
+        if self.closed: return
+        self.observations.append(self.reader());self.closed=True
 
     def poll(self):
+        if self.closed: return
         now=self.clock()
         if self.next_s is None or now>=self.next_s-1e-9:
             self.observations.append(self.reader())

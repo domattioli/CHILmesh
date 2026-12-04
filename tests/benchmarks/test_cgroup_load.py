@@ -258,3 +258,77 @@ def test_bucket_over_budget_is_contaminated_regardless_of_pid_rule():
     f = lambda i: (0., i * 300_000, 0)
     r = evaluate_load(bseries(root=f, system=f), **KW)
     assert r['verdict'] == 'contaminated' and r['reasons'] == ['foreign cgroup I/O']
+
+
+def _fake_host_tree(tmp_path, pids=('7',)):
+    proc = tmp_path / 'proc'
+    proc.mkdir()
+    for f, t in (('stat', 'cpu 1 0 1 0 0 0 0 0\n'), ('loadavg', '0 0 0 1/1 1\n'), ('diskstats', '')):
+        (proc / f).write_text(t)
+    for pid in pids:
+        p = proc / pid
+        p.mkdir()
+        (p / 'stat').write_text(f'{pid} (x) S ' + ' '.join(['0'] * 11 + ['3', '4'] + ['0'] * 6 + ['5'] + ['0'] * 10) + '\n')
+        (p / 'io').write_text('rchar: 0\nread_bytes: 1\nwrite_bytes: 2\n')
+    paths = {}
+    for name in ('root', 'child', 'harness', 'system'):
+        d = tmp_path / name
+        d.mkdir()
+        (d / 'cpu.stat').write_text('usage_usec 1000000\n')
+        (d / 'io.stat').write_text('7:4 rbytes=1 wbytes=1\n')
+        paths[name] = d
+    host = dict(host_id='h', affinity=[0], cpu_quota=None, cpuset=None, memory_limits=None, missing={}, raw_evidence={})
+    return proc, paths, host
+
+
+def test_counters_read_back_to_back(tmp_path, monkeypatch):
+    from pathlib import Path
+    from benchmarks.competitors.machine import load_snapshot
+    proc, paths, host = _fake_host_tree(tmp_path)
+    log = []
+    real = Path.read_text
+    monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: (log.append(str(self)), real(self, *a, **k))[1])
+    snap = load_snapshot(proc_root=proc, host_probe=lambda: host, cgroup_root=paths['root'], io_device='7:4',
+                         buckets={n: str(paths[n]) for n in ('child', 'harness', 'system')})
+    order = [p for p in log if str(tmp_path / 'proc' / '7') + '/' not in p and p.startswith(str(tmp_path)) and '/proc/' not in p]
+    assert [Path(p).parent.name + '/' + Path(p).name for p in order[:8]] == \
+        [f'{n}/io.stat' for n in ('root', 'child', 'harness', 'system')] + [f'{n}/cpu.stat' for n in ('root', 'child', 'harness', 'system')]
+    first_pid = next(i for i, p in enumerate(log) if p.startswith(str(proc / '7')))
+    assert all(log.index(p) < first_pid for p in order[:8])
+    assert isinstance(snap['counter_read_span_s'], float) and snap['complete']
+
+
+def test_bucket_lag_bound():
+    from benchmarks.competitors.machine import evaluate_load
+    rate = 50_000_000
+    lag = lambda i: 50_000 if i % 2 else 0
+    r = evaluate_load(bseries(root=lambda i: (0., i * rate, 0), child=lambda i: (0., i * rate + lag(i), 0)), **KWB)
+    assert r['verdict'] == 'clean'
+
+
+def test_inventory_race_is_evidence(tmp_path):
+    from benchmarks.competitors.machine import evaluate_load, load_snapshot
+    proc, paths, host = _fake_host_tree(tmp_path, pids=('7', '8'))
+    (proc / '8' / 'io').unlink()
+    snap = load_snapshot(proc_root=proc, host_probe=lambda: host, cgroup_root=paths['root'], io_device='7:4')
+    assert snap['complete'] is True and snap['inventory_races'] == ['8']
+    data = bseries()
+    data[5]['inventory_races'] = ['8']
+    r = evaluate_load(data, **KWB)
+    assert r['verdict'] == 'clean' and r['scope']['attribution']['inventory_races'] == 1
+
+
+def test_same_pid_failing_twice_is_unknown():
+    from benchmarks.competitors.machine import evaluate_load
+    data = bseries()
+    data[5]['inventory_races'] = ['8']
+    data[6]['inventory_races'] = ['8']
+    r = evaluate_load(data, **KWB)
+    assert r['verdict'] == 'unknown' and 'process accounting unavailable' in r['reasons']
+
+
+def test_unattributed_total():
+    from benchmarks.competitors.machine import evaluate_load
+    r = evaluate_load(bseries(root=lambda i: (0., 0, 1_000_000 if i == 12 else 0)), **KWB)
+    assert r['scope']['attribution']['unattributed_total']['io_write_bytes'] == 1_000_000
+    assert evaluate_load(bseries(), **KWB)['scope']['attribution']['unattributed_total']['io_read_bytes'] == 0

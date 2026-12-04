@@ -147,3 +147,14 @@ def test_live_child_cgroup_attribution(tmp_path):
         assert 'rbytes' in open(os.path.join(cg, 'io.stat')).read()
     finally:
         assert cgroups.remove_child(cg)['removed'] is True
+
+
+def test_final_observation_taken_at_reap_before_controller_json(tmp_path):
+    calls = []
+
+    class Fake:
+        def poll(self): calls.append('poll')
+        def final(self): calls.append(('final', (tmp_path / 'controller.json').exists()))
+
+    M.run_measured([sys.executable, '-c', 'pass'], timeout_s=2, repeat_id='r', artifact_dir=tmp_path, load_observer=Fake())
+    assert calls.count(('final', False)) == 1 and sum(1 for c in calls if c != 'poll') == 1

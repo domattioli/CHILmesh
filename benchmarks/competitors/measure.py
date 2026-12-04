@@ -218,6 +218,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                     _kill_group(proc,termination)
                     _,status,usage=os.wait4(proc.pid,0);proc.returncode=os.waitstatus_to_exitcode(status)
                     termination['reap_diagnostics']={'reaped':True}
+                if load_observer is not None and hasattr(load_observer,'final'): load_observer.final()
                 result.update(returncode=proc.returncode,wall_s=time.perf_counter()-launch,
                               peak_rss_bytes=_rss_bytes(usage.ru_maxrss) if usage else None)
                 termination.update(exit_s=launch+result['wall_s'],exit_utc=utc_now(),returncode=proc.returncode,
