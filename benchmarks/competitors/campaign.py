@@ -40,7 +40,7 @@ def _digest(value):
 
 SAMPLER_POLICY = {"version": "procfs-v1", "interval_s": .010, "max_gap_s": .020, "lead_reference": "spawn_s", "scope": "child-only", "unit": "bytes"}
 LOAD_POLICY = {"interval_s": .100, "pre_run_s": 1, "cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "allowlist": [], "scope": "cgroup-v2-namespace-root", "attribution": "nested-cgroup"}
-CACHE_POLICY = {"reset": "sync/drop_caches=3", "before_launch": True, "require_cached_decrease": True}
+CACHE_POLICY = {"reset": "sync/drop_caches=3", "before_launch": True, "require_cached_decrease": True, "settle_s": 35}
 MANIFEST_EVIDENCE = ("created_at", "chilmesh_git_sha", "host_id", "host_manifest", "runtime_manifest", "environment_manifests")
 HOST_FIELDS = ("host_id", "cpu_model", "logical_count", "affinity", "available_cores", "physical_ram_bytes", "kernel", "os", "cgroup_path", "cgroup_mount", "cpu_quota", "cpuset", "memory_limits", "raw_evidence")
 

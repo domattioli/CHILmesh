@@ -277,13 +277,18 @@ class SnapshotReader:
         self.work_path,self.proc_root=work_path,Path(proc_root);self.io_device=None;self.io_evidence=None;self.buckets=buckets
         self.host_probe=host_probe or CachedHostProbe(proc_root=proc_root)
 
-    def __call__(self):
+    def resolve(self):
+        """Resolve the load scope and the one counted block layer once; returns (host, scope)."""
         host=self.host_probe();scope=load_scope_path(host)
         if self.io_evidence is None and scope:
             try:
                 mountinfo=(self.proc_root/'self/mountinfo').read_text();io_stat=(Path(scope)/'io.stat').read_text()
                 self.io_device,self.io_evidence=resolve_io_device(self.work_path,mountinfo,io_stat)
             except OSError as exc: self.io_evidence=dict(reason=repr(exc))
+        return host,scope
+
+    def __call__(self):
+        host,scope=self.resolve()
         snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets)
         snap['io_device_evidence']=self.io_evidence
         return snap
@@ -368,6 +373,50 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
         except (OSError,ValueError,IndexError,KeyError) as exc: missing.append(f'process {entry.name}: {exc}')
     result['complete']=not missing and host['host_id'] is not None and not host.get('missing')
     return result
+
+
+CPU_BURST_S=.002
+
+
+def group_bursts(samples):
+    """samples: [(t_s, foreign_io_bytes, foreign_cpu_s)] per interval -> maximal active runs."""
+    bursts,cur=[],None
+    for t,io,cpu in samples:
+        if io>0 or cpu>CPU_BURST_S:
+            if cur is None: cur=dict(start_s=t,end_s=t,io_bytes=0,cpu_s=0.)
+            cur['end_s']=t;cur['io_bytes']+=io;cur['cpu_s']+=cpu
+        elif cur is not None: bursts.append(cur);cur=None
+    if cur is not None: bursts.append(cur)
+    return bursts
+
+
+def settle(seconds, scope, buckets, io_device, *, clock=time.perf_counter, sleep=time.sleep):
+    """Wait `seconds` after a cache reset, reading only the root and bucket io.stat / cpu.stat files.
+
+    buckets needs 'harness' and 'system'. foreign = root - harness. Returns None when seconds <= 0.
+    """
+    if seconds<=0: return None
+    use=dict(harness=buckets['harness'],system=buckets['system'])
+    def read():
+        root,b,_=read_counter_set(scope,use,io_device,clock)
+        tot=lambda r,w: (r or 0)+(w or 0)
+        return (tot(root['cgroup_io_read_bytes'],root['cgroup_io_write_bytes']),root['cgroup_cpu_s'] or 0.,
+                tot(b['harness']['io_read_bytes'],b['harness']['io_write_bytes']),b['harness']['cpu_s'] or 0.,
+                tot(b['system']['io_read_bytes'],b['system']['io_write_bytes']))
+    start=clock();prev=read();samples=[];polls=1;sys0=prev[4]
+    while clock()-start<seconds:
+        sleep(max(0,min(.100,seconds-(clock()-start))));cur=read();polls+=1
+        samples.append((clock()-start,(cur[0]-prev[0])-(cur[2]-prev[2]),(cur[1]-prev[1])-(cur[3]-prev[3])));prev=cur
+    io_max=cpu_max=0.
+    for i,(t,_,_) in enumerate(samples):
+        j=i
+        while j>0 and t-samples[j][0]<1-1e-9: j-=1
+        span=t-samples[j][0]
+        if span>=1-1e-9:
+            io_max=max(io_max,sum(x[1] for x in samples[j+1:i+1])/span);cpu_max=max(cpu_max,sum(x[2] for x in samples[j+1:i+1])/span)
+    return dict(required_s=seconds,start_s=start,end_s=clock(),polls=polls,foreign_io_bytes=sum(x[1] for x in samples),
+                foreign_cpu_s=sum(x[2] for x in samples),system_io_bytes=prev[4]-sys0,max_1s_io_bytes_per_s=io_max,
+                max_1s_cpu_cores=cpu_max,bursts=group_bursts(samples))
 
 
 # Nominal interval is 0.100 s; a real sleep overshoots by a few ms. Operator ruling 2026-11-12.

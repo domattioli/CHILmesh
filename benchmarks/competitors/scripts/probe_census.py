@@ -12,19 +12,7 @@ from pathlib import Path
 from benchmarks.competitors import cgroups, machine
 from benchmarks.competitors.cache import reset_cache
 
-CPU_BURST_S = .002
-
-
-def group_bursts(samples):
-    """samples: [(t_s, foreign_io_bytes, foreign_cpu_s)] per interval -> list of bursts (maximal active runs)."""
-    bursts, cur = [], None
-    for t, io, cpu in samples:
-        if io > 0 or cpu > CPU_BURST_S:
-            if cur is None: cur = dict(start_s=t, end_s=t, io_bytes=0, cpu_s=0.)
-            cur['end_s'] = t; cur['io_bytes'] += io; cur['cpu_s'] += cpu
-        elif cur is not None: bursts.append(cur); cur = None
-    if cur is not None: bursts.append(cur)
-    return bursts
+group_bursts = machine.group_bursts
 
 
 def worst_window(samples, width=1.0):

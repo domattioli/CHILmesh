@@ -332,3 +332,24 @@ def test_unattributed_total():
     r = evaluate_load(bseries(root=lambda i: (0., 0, 1_000_000 if i == 12 else 0)), **KWB)
     assert r['scope']['attribution']['unattributed_total']['io_write_bytes'] == 1_000_000
     assert evaluate_load(bseries(), **KWB)['scope']['attribution']['unattributed_total']['io_read_bytes'] == 0
+
+
+def test_settle_reads_only_counter_files(tmp_path, monkeypatch):
+    from pathlib import Path
+    from benchmarks.competitors.machine import settle
+    proc, paths, host = _fake_host_tree(tmp_path)
+    log = []
+    real = Path.read_text
+    monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: (log.append(str(self)), real(self, *a, **k))[1])
+    now = [0.]
+
+    def sleep(dt):
+        now[0] += dt
+        if abs(now[0] - .3) < 1e-9:
+            (paths['root'] / 'io.stat').write_text('7:4 rbytes=5000 wbytes=1\n')
+
+    r = settle(1.5, paths['root'], {n: paths[n] for n in ('harness', 'system')}, '7:4', clock=lambda: now[0], sleep=sleep)
+    assert log and all(Path(p).name in ('io.stat', 'cpu.stat') and Path(p).parent in set(paths.values()) for p in log)
+    assert r['end_s'] - r['start_s'] >= 1.5 and r['required_s'] == 1.5 and r['polls'] >= 15
+    assert r['foreign_io_bytes'] == 4999 and len(r['bursts']) == 1
+    assert settle(0, paths['root'], {}, '7:4') is None

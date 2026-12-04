@@ -453,3 +453,12 @@ def test_cell_pools_repeats_differing_only_in_output_path():
     assert a["argv"][2] == "raw/r/output.json"
     c = dict(b, repeat_id="r3", repeat_index=2, execution_order=2, argv=["y", "--output", "raw/r3/output.json"])
     with pytest.raises(R.RecordError): R.check_fair_coverage([a, c], [("c", "cell", "s", "parse", "python")])
+
+
+def test_settle_shorter_than_policy_rejected():
+    data = successful_fair_data()
+    data["cache"]["settle"] = dict(required_s=.5, start_s=1.2, end_s=1.7, polls=5)
+    R.make_fair_record(**data)
+    data["cache"]["settle"] = dict(required_s=.5, start_s=1.2, end_s=1.5, polls=5)
+    with pytest.raises(R.RecordError, match="settle shorter than policy"): R.make_fair_record(**data)
+

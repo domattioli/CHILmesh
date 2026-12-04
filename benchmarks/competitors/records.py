@@ -308,6 +308,10 @@ def _validate_fair_record(rec):
         _require(c["success"] is True and c["cached_after_kib"] < c["cached_before_kib"] and c["cached_before_bytes"] == c["cached_before_kib"] * 1024 and c["cached_after_bytes"] == c["cached_after_kib"] * 1024, "invalid cache evidence")
         _require(c["reset_s"] < c["launch_s"] == t["launch_s"] and _utc(c["reset_utc"]), "cache reset must precede launch")
         _require(isinstance(c["operations"], list) and [x.get("operation") for x in c["operations"]] == ["sync", "drop_caches"] and all(x.get("exit_code") == 0 and _number(x.get("monotonic_s")) and _utc(x.get("utc")) for x in c["operations"]) and c["operations"][1].get("value") == "3", "invalid reset operations")
+        if c.get("settle") is not None:
+            st = c["settle"]
+            _require(isinstance(st, dict) and _number(st.get("required_s")) and _number(st.get("end_s")) and st["required_s"] > 0
+                     and st["end_s"] - c["reset_s"] >= st["required_s"] and st["end_s"] <= c["launch_s"], "settle shorter than policy")
         _require(c["operations"][0]["monotonic_s"] <= c["operations"][1]["monotonic_s"] <= c["reset_s"], "reset operation timestamps out of order")
         _require(load["detector_policy"] == {"cpu_percentage_points": 5, "io_bytes_per_s": 1048576}, "load detector policy changed")
         _require((load["scope"].get("attribution") or {}).get("mode") == "nested-cgroup", "load attribution is not nested-cgroup")
