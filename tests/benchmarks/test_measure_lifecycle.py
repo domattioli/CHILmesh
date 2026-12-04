@@ -33,6 +33,11 @@ p.result(dict(payload='x'*20000, materialization=True))
     assert len(r['adapter_result']['payload'])==20000
     assert r['measurement']['operation_elapsed_s'] < r['wall_s']
     assert r['termination']['reap_diagnostics']['reaped']
+    t=r['termination']
+    assert t['spawn_s'] is not None and t['launch_s'] <= t['spawn_s']
+    if r['measurement']['samples']:
+        first=r['measurement']['samples'][0]['monotonic_s']
+        assert first >= t['spawn_s'] and first-t['spawn_s'] < .020
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Linux procfs lifecycle')

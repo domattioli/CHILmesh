@@ -115,3 +115,26 @@ def test_sigkill_requires_attributable_counter_delta():
     assert termination_trigger(-9, before={'oom_kill':1}, after={'oom_kill':2}, attributable=False) == 'signal-unknown'
     assert termination_trigger(-9, before={'oom_kill':1}, after={'oom_kill':2}, attributable=True) == 'kernel-oom'
     assert termination_trigger(-9, before={'oom_kill':1}, after={'oom_kill':2}, attributable=True, limit='rss-limit') == 'rss-limit'
+
+
+def _lead_samples(first, end=1.1):
+    n = int(round((end - first) / .01)) + 1
+    return [dict(monotonic_s=first + i * .01, pid=42, rss_bytes=100, descendants=[]) for i in range(n)]
+
+
+def test_lead_measured_from_spawn():
+    from benchmarks.competitors.measure import summarize_samples
+    m = summarize_samples(_lead_samples(1.055), launch_s=1., spawn_s=1.050, start_s=1.065, end_s=1.095)
+    assert m['coverage'] and m['lead_reference'] == 'spawn_s' and m['lead_s'] == pytest.approx(.005)
+
+
+def test_lead_over_20ms_from_spawn_is_uncovered():
+    from benchmarks.competitors.measure import summarize_samples
+    m = summarize_samples(_lead_samples(1.075), launch_s=1., spawn_s=1.050, start_s=1.085, end_s=1.095)
+    assert 'uncovered boundary' in m['coverage_reasons']
+
+
+def test_lead_falls_back_to_launch_without_spawn():
+    from benchmarks.competitors.measure import summarize_samples
+    m = summarize_samples(_lead_samples(1.050), launch_s=1., start_s=1.065, end_s=1.095)
+    assert 'uncovered boundary' in m['coverage_reasons'] and m['lead_reference'] == 'launch_s'
