@@ -126,11 +126,12 @@ def teardown(root) -> dict:
     try:
         for name in (SYSTEM,HARNESS):
             if (root/name).exists(): _move_all(root/name,root)
-        try: (root/'cgroup.subtree_control').write_text('-io -memory')
-        except OSError as exc: return dict(done=False,reason=repr(exc))
         for d in [*root.glob(CHILD_PREFIX+'*'),root/HARNESS,root/SYSTEM]:
             try: d.rmdir()
             except OSError: pass
+        # Remove the directories first: a controller stays busy while sub-cgroups use it.
+        try: (root/'cgroup.subtree_control').write_text('-io -memory')
+        except OSError as exc: return dict(done=False,reason=repr(exc))
     except OSError as exc: return dict(done=False,reason=repr(exc))
     return dict(done=True,reason='')
 
