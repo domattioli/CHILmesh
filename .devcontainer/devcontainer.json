@@ -7,5 +7,7 @@
     "MKL_NUM_THREADS": "1",
     "NUMEXPR_NUM_THREADS": "1"
   },
+  "runArgs": ["--privileged"],
+  "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
   "hostRequirements": { "cpus": 16, "memory": "64gb" }
 }
