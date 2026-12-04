@@ -223,7 +223,7 @@ def _fake_netcdf(corrupt=None):
     class Variable:
         def __init__(self, name, dtype, shape): self.name = name; self.data = np.zeros(shape, dtype=dtype); self.dtype = self.data.dtype
         def __setitem__(self, key, value):
-            if corrupt and self.name == corrupt[0] and key[0] == corrupt[1]: value = np.asarray(value) + 1
+            if corrupt and self.name == corrupt[0] and (key[0] if isinstance(key, tuple) else key).start <= corrupt[1] < (key[0] if isinstance(key, tuple) else key).stop: value = np.asarray(value) + 1
             self.data[key] = value
         def __getitem__(self, key): return self.data[key]
     class Dataset:

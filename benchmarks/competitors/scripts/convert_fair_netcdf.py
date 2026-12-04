@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 REVISION = 'fair-netcdf-v1'
+BLOCK = 65536  # rows per netCDF call; scalar calls dominated runtime
 
 
 def _hash(path):
@@ -61,32 +62,54 @@ def convert(reference, reader, output, *, netcdf=None):
         for name, dtype in contract['variables'].items():
             dims = ('node',) if name in ('node_id', 'x', 'y', 'depth') else (dimension, pad_dim) if name == conn else (dimension,)
             ds.createVariable(name, dtype, dims, fill_value=False)
-        for index, row in enumerate(_rows(reference, 'nodes')):
-            ds['node_id'][index] = int(row[0]); ids.append(int(row[0]))
-            for name, value in zip(('x', 'y', 'depth'), row[1:]): ds[name][index] = float(value)
-        for index, row in enumerate(_rows(reference, 'elements')):
+        def flush_nodes(start, buf):
+            if not buf: return
+            stop = start + len(buf)
+            for column, name in enumerate(('node_id', 'x', 'y', 'depth')):
+                ds[name][start:stop] = [r[column] for r in buf]
+        start, buf = 0, []
+        for row in _rows(reference, 'nodes'):
+            ids.append(int(row[0]))
+            buf.append((int(row[0]), *map(float, row[1:])))
+            if len(buf) == BLOCK: flush_nodes(start, buf); start += len(buf); buf = []
+        flush_nodes(start, buf)
+
+        def flush_elements(start, buf):
+            if not buf: return
+            stop = start + len(buf)
+            ds['element_id'][start:stop] = [r[0] for r in buf]
+            ds['arity'][start:stop] = [r[1] for r in buf]
+            ds[conn][start:stop, :] = [r[2] for r in buf]
+        start, buf = 0, []
+        for row in _rows(reference, 'elements'):
             ident, arity, *nodes = map(int, row)
-            ds['element_id'][index], ds['arity'][index] = ident, arity
             if reader == 'thalassa':
                 nodes = [_row_index(ids, v) + 1 for v in nodes]
-            ds[conn][index, :] = nodes + [0] * (max_arity - arity)
+            buf.append((ident, arity, nodes + [0] * (max_arity - arity)))
+            if len(buf) == BLOCK: flush_elements(start, buf); start += len(buf); buf = []
+        flush_elements(start, buf)
     hashes = {}
     # Stream verification so STOFS does not require another mesh-sized object.
     with netcdf.Dataset(str(output), 'r') as ds:
         ds.set_auto_mask(False)
         if len(ds.dimensions['node']) != nn or len(ds.dimensions[dimension]) != ne:
             raise ValueError('converted dimension mismatch')
-        node_ids = [int(v) for v in ds['node_id'][:]] if reader == 'thalassa' else None
+        node_ids = ds['node_id'][:].tolist() if reader == 'thalassa' else None
         for name, expected_dtype in contract['variables'].items():
             if ds[name].dtype.kind != expected_dtype[0] or ds[name].dtype.itemsize != 8:
                 raise ValueError('converted dtype mismatch')
         for kind, expected_count in (('nodes', nn), ('elements', ne)):
             digest, count = hashlib.sha256(), 0
+            names = ('node_id', 'x', 'y', 'depth') if kind == 'nodes' else ('element_id', 'arity', conn)
+            block = {}
             for index, source in enumerate(_rows(reference, kind)):
+                offset = index % BLOCK
+                if offset == 0:
+                    block = {k: ds[k][index:index + BLOCK].tolist() for k in names}
                 if kind == 'nodes':
-                    row = [str(int(ds['node_id'][index])), *(repr(float(ds[k][index])) for k in ('x', 'y', 'depth'))]
+                    row = [str(int(block['node_id'][offset])), *(repr(float(block[k][offset])) for k in ('x', 'y', 'depth'))]
                 else:
-                    arity = int(ds['arity'][index]); cells = ds[conn][index].tolist()
+                    arity = int(block['arity'][offset]); cells = block[conn][offset]
                     if arity not in (3, 4) or any(v != 0 for v in cells[arity:]):
                         raise ValueError('converted arity/fill mismatch')
                     cells = cells[:arity]
@@ -94,7 +117,7 @@ def convert(reference, reader, output, *, netcdf=None):
                         if any(v < 1 or v > len(node_ids) for v in cells):
                             raise ValueError('converted element index out of range')
                         cells = [node_ids[v - 1] for v in cells]
-                    row = list(map(str, [int(ds['element_id'][index]), arity, *cells]))
+                    row = list(map(str, [int(block['element_id'][offset]), arity, *cells]))
                 if row != source: raise ValueError('converted content/ID mapping mismatch')
                 digest.update((('\n' if count else '') + ' '.join(row)).encode()); count += 1
             if count != expected_count: raise ValueError('converted count mismatch')
