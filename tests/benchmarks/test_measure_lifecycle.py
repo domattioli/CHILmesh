@@ -40,10 +40,17 @@ p.result(dict(payload='x'*20000, materialization=True))
 def test_group_kill_reaps_child_and_kills_descendant(tmp_path, trigger):
     pidfile=tmp_path/'pid'
     code="import subprocess,time,os; p=subprocess.Popen(['sleep','10']); open(%r,'w').write(str(p.pid)); time.sleep(10)" % str(pidfile)
+    def ready():
+        # File exists before the child's unclosed write is flushed.
+        return pidfile.exists() and pidfile.read_text().strip()!=''
     def sample(pid, **kw):
+        # Child startup can outlast timeout_s on a loaded runner; hold the
+        # sampler until the descendant exists so every trigger sees it.
+        deadline=time.monotonic()+20
+        while not ready() and time.monotonic()<deadline: time.sleep(.01)
         s=M.read_rss_sample(pid, **kw)
-        if trigger=='abort' and pidfile.exists(): raise KeyboardInterrupt
-        if trigger=='rss-limit': s['rss_bytes']=101 if pidfile.exists() and pidfile.read_text() else 0
+        if trigger=='abort' and ready(): raise KeyboardInterrupt
+        if trigger=='rss-limit' and ready(): s['rss_bytes']=101
         return s
     if trigger=='abort':
         with pytest.raises(KeyboardInterrupt):
