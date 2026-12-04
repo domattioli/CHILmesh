@@ -39,7 +39,7 @@ def _digest(value):
 
 
 SAMPLER_POLICY = {"version": "procfs-v1", "interval_s": .010, "max_gap_s": .020, "lead_reference": "spawn_s", "scope": "child-only", "unit": "bytes"}
-LOAD_POLICY = {"interval_s": .100, "pre_run_s": 1, "cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "io_child_fraction": 0.05, "allowlist": [], "scope": "cgroup-v2-namespace-root"}
+LOAD_POLICY = {"interval_s": .100, "pre_run_s": 1, "cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "allowlist": [], "scope": "cgroup-v2-namespace-root", "attribution": "nested-cgroup"}
 CACHE_POLICY = {"reset": "sync/drop_caches=3", "before_launch": True, "require_cached_decrease": True}
 MANIFEST_EVIDENCE = ("created_at", "chilmesh_git_sha", "host_id", "host_manifest", "runtime_manifest", "environment_manifests")
 HOST_FIELDS = ("host_id", "cpu_model", "logical_count", "affinity", "available_cores", "physical_ram_bytes", "kernel", "os", "cgroup_path", "cgroup_mount", "cpu_quota", "cpuset", "memory_limits", "raw_evidence")
@@ -372,6 +372,10 @@ def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manif
     from .machine import cgroup_snapshot
     counters=(cgroup_check or cgroup_snapshot)(host_manifest['cgroup_mount'])
     _require(counters.get('memory_events') is not None and 'oom_kill' in counters['memory_events'], 'memory.events unavailable; execution blocked')
+    if cgroup_check is None:
+        from . import cgroups
+        from .machine import load_scope_path
+        _require(cgroups.layout_status(load_scope_path(host_manifest))['ready'] is True, 'cgroup layout not ready; execution blocked')
     out_dir=Path(out_dir);attempts=out_dir/'attempts';attempts.mkdir(parents=True,exist_ok=True)
     # A common host path is mandatory across output directories by default.
     path=lock_path or '/tmp/chilmesh-fair-host.lock'
@@ -463,7 +467,7 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
     """Read-only host/cgroup/reset/load checks; never resets caches or launches tools."""
     from pathlib import Path
     from .machine import host_identity, cgroup_snapshot, load_scope_path
-    reasons=[]
+    reasons=[];cgroup_layout=None
     try:
         validate_manifest(manifest,require_ready=True)
         validate_lock_files(manifest['environment_manifests'])
@@ -478,6 +482,9 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
                 load=all(os.access('/proc/'+p,os.R_OK) for p in ('stat','loadavg','diskstats','self/stat','self/io'))
                     and bool(load_scope_path(manifest['host_manifest']))
                     and all(os.access(Path(load_scope_path(manifest['host_manifest']))/f,os.R_OK) for f in ('cpu.stat','io.stat')))
+            from . import cgroups
+            cgroup_layout=cgroups.layout_status(load_scope_path(manifest['host_manifest']))
+            capabilities['load']=capabilities['load'] and cgroup_layout['ready'] is True
         _require(all(capabilities.get(k) is True for k in ('cgroup','cache','load')), 'missing cgroup/cache/load capabilities')
         # Verify declared binaries bind the frozen base; no alternative interpreter.
         for path in [manifest['runtime_manifest']['executable']] + [e['executable'] for e in manifest['environment_manifests']]:
@@ -487,7 +494,7 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
                 _require(hashlib.file_digest(stream,'sha256').hexdigest()==manifest['runtime_manifest']['sha256'], 'base Python digest mismatch')
     except (OSError, ValueError, TypeError, KeyError) as exc:
         reasons.append(str(exc))
-    return dict(ready=not reasons,reasons=reasons,manifest_sha256=manifest.get('manifest_sha256'))
+    return dict(ready=not reasons,reasons=reasons,manifest_sha256=manifest.get('manifest_sha256'),cgroup_layout=cgroup_layout)
 
 
 def write_references(references, out_dir):

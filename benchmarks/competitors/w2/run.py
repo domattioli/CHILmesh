@@ -381,7 +381,31 @@ def fair_operation_records(identities, reference, results, *, conversions=None):
 
 def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_runtime,
                          artifact_dir, cache_reset=None, load_evidence=None, launcher=None,
-                         observer=None, conversion=None):
+                         observer=None, conversion=None, cgroup_layout=None):
+    """Create the child's own sub-cgroup (live runs only), measure, then always remove it."""
+    from .. import cgroups, machine
+    layout=cgroup_layout
+    if layout is None and load_evidence is None and observer is None:
+        scope=machine.load_scope_path(machine.host_identity())
+        layout=cgroups.layout_status(scope) if scope else None
+    child_cg=None
+    if layout and layout.get('ready') and load_evidence is None:
+        try: child_cg=cgroups.create_child(layout['root'],identity['repeat_id'])
+        except OSError: child_cg=None
+    if child_cg is not None and observer is None:
+        observer=machine.LoadObserver(reader=machine.SnapshotReader(
+            buckets=dict(child=child_cg,harness=layout['harness'],system=layout['system'])))
+    try:
+        return _measure_fair_attempt(identity,reference,command,mesh_class=mesh_class,expected_runtime=expected_runtime,
+            artifact_dir=artifact_dir,cache_reset=cache_reset,load_evidence=load_evidence,launcher=launcher,
+            observer=observer,conversion=conversion,child_cgroup=child_cg,layout=layout)
+    finally:
+        if child_cg is not None: cgroups.remove_child(child_cg)
+
+
+def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_runtime,
+                          artifact_dir, cache_reset=None, load_evidence=None, launcher=None,
+                          observer=None, conversion=None, child_cgroup=None, layout=None):
     """Common fresh-child path for CHILmesh workers and competitor scripts.
 
     The caller prepares references/conversions/commands before reset. Nothing in
@@ -405,7 +429,8 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
     try:
         measured=(launcher or run_measured)(command,timeout_s=limits['wall_s'],rss_limit_bytes=limits['rss_bytes'],
                                            env=env,cwd=str(REPO_ROOT),repeat_id=identity['repeat_id'],
-                                           artifact_dir=artifact_dir,load_observer=observer)
+                                           artifact_dir=artifact_dir,load_observer=observer,
+                                           **({'child_cgroup':child_cgroup} if child_cgroup is not None else {}))
     except KeyboardInterrupt:
         # The sampler kills/reaps in finally and saves partial controller evidence.
         # Consume it so the interrupted active attempt survives finalization.
@@ -427,7 +452,7 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
         load=evaluate_load(observer.observations,launch_s=launch if launch is not None else observer.clock(),
                            host_id=identity['host_id'],allocation=identity['host_allocation'],
                            allowed_pids=(os.getpid(),child['protocol'].get('pid')),
-                           child_cgroup=child['termination'].get('cgroup'),require_child_cgroup=True)
+                           child_cgroup=child['termination'].get('cgroup'),require_child_cgroup=True,layout=layout)
     child['load']=copy.deepcopy(load)
     actual=child.get('runtime') or {}
     keys=('version','implementation','implementation_fields','platform','architecture','realpath','sha256')
@@ -445,8 +470,9 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
               and all(o.get('exit_code')==0 for o in operations) and operations[1].get('value')=='3')
     load_ok=(load.get('verdict')=='clean' and load.get('host_id')==identity['host_id'] and load.get('allocation')==identity['host_allocation']
              and load.get('pre_run_s',0)>=1 and load.get('interval_s')==.100
-             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576,'io_child_fraction':0.05}
-             and (load.get('scope') or {}).get('source')=='cgroup-v2')
+             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576}
+             and (load.get('scope') or {}).get('source')=='cgroup-v2'
+             and ((load.get('scope') or {}).get('attribution') or {}).get('mode')=='nested-cgroup')
     memory_ok=(m.get('coverage') is True and t.get('memory_events_before') is not None
                and t.get('memory_events_after') is not None and t.get('memory_events_delta') is not None)
     memory_why=('RSS sample coverage incomplete: '+'; '.join(m.get('coverage_reasons') or ['coverage missing'])) if m.get('coverage') is not True else 'missing cgroup memory.events evidence'

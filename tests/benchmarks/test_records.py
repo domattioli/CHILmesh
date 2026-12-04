@@ -277,9 +277,10 @@ def successful_fair_data():
                          cached_before_kib=100, cached_after_kib=50, cached_before_bytes=102400, cached_after_bytes=51200,
                          reset_utc=utc, reset_s=1.2, launch_s=1.98, success=True)
     data["load"] = dict(pre_run_s=1, interval_s=.100, observations=[{"proc_stat": "cpu 0", "loadavg": "0", "diskstats": "0", "processes": []}],
-                        allowlist=[], detector_policy={"cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "io_child_fraction": 0.05}, verdict="clean",
+                        allowlist=[], detector_policy={"cpu_percentage_points": 5, "io_bytes_per_s": 1048576}, verdict="clean",
                         host_id="host", allocation=data["host_allocation"],
-                        scope=dict(source="cgroup-v2", path="/sys/fs/cgroup", hierarchical=True, statement="container cgroup only"))
+                        scope=dict(source="cgroup-v2", path="/sys/fs/cgroup", hierarchical=True, statement="container cgroup only",
+                                   attribution=dict(mode="nested-cgroup")))
     expected = dict(n_nodes=4, n_elems=2, node_sha256="c" * 64, element_sha256="d" * 64)
     data["output_verification"] = dict(expected, expected=expected.copy(), mapping_provenance={"node_ids": [10, 20, 40, 80], "element_ids": [7, 9]}, normalization_revision="binary64-repr-v1", reasons=[])
     data["termination"] = dict(launch_utc=utc, exit_utc=utc, launch_s=1.98, spawn_s=1.985, exit_s=2.03, returncode=0, signal=None,
@@ -397,6 +398,7 @@ def test_invalid_attempt_still_validates_available_evidence(section, field, valu
     ("cache", "operations", [dict(operation="sync", exit_code=0, monotonic_s=1.1, utc="2026-11-10T00:00:00Z"), dict(operation="drop_caches", value="3", exit_code=0, monotonic_s=1., utc="2026-11-10T00:00:00Z")]),
     ("load", "detector_policy", {"cpu_percentage_points": 99, "io_bytes_per_s": 999999999}),
     ("load", "scope", {"source": "proc"}),
+    ("load", "scope", {"source": "cgroup-v2", "attribution": {"mode": "proc"}}),
     ("termination", "limits", {"wall_s": 1, "rss_bytes": 1}),
     ("termination", "memory_events_delta", {"oom_kill": 3}),
 ])
