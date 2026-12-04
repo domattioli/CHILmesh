@@ -41,10 +41,17 @@ p.result(dict(payload='x'*20000, materialization=True))
 def test_group_kill_reaps_child_and_kills_descendant(tmp_path, trigger):
     pidfile=tmp_path/'pid'
     code="import subprocess,time,os; p=subprocess.Popen(['sleep','10']); open(%r,'w').write(str(p.pid)); time.sleep(10)" % str(pidfile)
+    def ready():
+        # File exists before the child's unclosed write is flushed.
+        return pidfile.exists() and pidfile.read_text().strip()!=''
     def sample(pid, **kw):
+        # Child startup can outlast timeout_s on a loaded runner; hold the
+        # sampler until the grandchild exists so every trigger sees it.
+        deadline=time.monotonic()+20
+        while not ready() and time.monotonic()<deadline: time.sleep(.01)
         s=M.read_rss_sample(pid, **kw)
-        if trigger=='abort' and pidfile.exists(): raise KeyboardInterrupt
-        if trigger=='rss-limit' and pidfile.exists(): s['rss_bytes']=101
+        if trigger=='abort' and ready(): raise KeyboardInterrupt
+        if trigger=='rss-limit' and ready(): s['rss_bytes']=101
         return s
     if trigger=='abort':
         with pytest.raises(KeyboardInterrupt):
@@ -55,7 +62,13 @@ def test_group_kill_reaps_child_and_kills_descendant(tmp_path, trigger):
         assert r['termination']['reap_diagnostics']['reaped'] and r['measurement']['samples']
     child=int(pidfile.read_text())
     status='/proc/%s/status'%child
-    assert not os.path.exists(status) or '\nState:\tZ' in open(status).read()
+    def gone():
+        try: return '\nState:\tZ' in open(status).read()
+        except FileNotFoundError: return True
+    # SIGKILL delivery to the orphaned grandchild is asynchronous.
+    deadline=time.monotonic()+5
+    while not gone() and time.monotonic()<deadline: time.sleep(.02)
+    assert gone()
 
 
 def test_launch_error_has_explicit_partial_evidence(tmp_path):
