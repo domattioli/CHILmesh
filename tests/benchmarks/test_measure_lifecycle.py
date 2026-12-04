@@ -212,7 +212,8 @@ with p.region(): time.sleep(.003)
 p.result(dict(materialization=True))
 '''
     for i in range(20):
-        r = M.run_measured([sys.executable, '-c', code], timeout_s=5, repeat_id='r%d' % i, artifact_dir=tmp_path)
+        (tmp_path / str(i)).mkdir()
+        r = M.run_measured([sys.executable, '-c', code], timeout_s=5, repeat_id='r%d' % i, artifact_dir=tmp_path / str(i))
         m = r['measurement']
         assert m['coverage'] is True, (i, m.get('coverage_reasons'))
         gaps = [b['monotonic_s'] - a['monotonic_s'] for a, b in zip(m['samples'], m['samples'][1:])]
