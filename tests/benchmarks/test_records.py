@@ -269,7 +269,7 @@ def successful_fair_data():
     data["measurement"] = dict(operation_elapsed_s=2.01-2., process_wall_s=2.03-1.98, rss_baseline_bytes=100,
                                rss_operation_peak_bytes=150, rss_whole_process_peak_bytes=150, rss_growth_bytes=50,
                                last_rss_bytes=140, wait4_lifetime_maxrss_bytes=None, missing={"wait4_lifetime_maxrss_bytes": "unavailable on this host"},
-                               policy_version="procfs-v1", interval_s=.010, scope="child-only", coverage=True, gaps=[.010, .010],
+                               policy_version="procfs-v2", interval_s=.010, scope="child-only", coverage=True, gaps=[.010, .010],
                                sample_count=3, samples=samples, samples_path="samples/r.json", samples_sha256="b" * 64)
     utc = "2026-11-10T00:00:00Z"
     data["cache"] = dict(operations=[dict(operation="sync", exit_code=0, monotonic_s=1., utc=utc),

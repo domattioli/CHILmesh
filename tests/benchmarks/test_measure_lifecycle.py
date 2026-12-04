@@ -193,3 +193,27 @@ def test_slow_observation_keeps_rss_gaps_under_limit(tmp_path):
     _sleeper_run(tmp_path, Obs(), log)
     times = [t for k, t in log if k == 's']
     assert max(b - a for a, b in zip(times, times[1:])) <= 0.020
+
+
+def test_sampler_policy_version():
+    from benchmarks.competitors import campaign
+    assert campaign.SAMPLER_POLICY['version'] == 'procfs-v2'
+    assert campaign.SAMPLER_POLICY['marker_samples'] == ['READY', 'START']
+    import inspect
+    assert "policy_version='procfs-v2'" in inspect.getsource(M)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux procfs lifecycle')
+def test_start_marker_sample_gives_short_region_a_sample(tmp_path):
+    code = '''from benchmarks.competitors.protocol import protocol_from_environment
+import time
+p=protocol_from_environment(); p.ready()
+with p.region(): time.sleep(.003)
+p.result(dict(materialization=True))
+'''
+    for i in range(20):
+        r = M.run_measured([sys.executable, '-c', code], timeout_s=5, repeat_id='r%d' % i, artifact_dir=tmp_path)
+        m = r['measurement']
+        assert m['coverage'] is True, (i, m.get('coverage_reasons'))
+        gaps = [b['monotonic_s'] - a['monotonic_s'] for a, b in zip(m['samples'], m['samples'][1:])]
+        assert all(0 <= g <= .020 for g in gaps)

@@ -74,7 +74,7 @@ def summarize_samples(samples, *, launch_s, start_s, end_s, spawn_s=None):
                   rss_whole_process_peak_bytes=peak(whole),
                   rss_growth_bytes=max(0,operation-baseline) if baseline is not None and operation is not None else None,
                   last_rss_bytes=samples[-1]['rss_bytes'] if samples else None, wait4_lifetime_maxrss_bytes=None,
-                  policy_version='procfs-v1', lead_reference='spawn_s' if spawn_s is not None else 'launch_s',
+                  policy_version='procfs-v2', lead_reference='spawn_s' if spawn_s is not None else 'launch_s',
                   lead_s=whole[0]['monotonic_s']-lead_from if whole else None, interval_s=.010, scope='child-only', coverage=not reasons,
                   coverage_reasons=reasons, gaps=gaps, sample_count=len(samples), samples=samples,
                   samples_path=None, samples_sha256=None)
@@ -207,12 +207,15 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                     msg=json.loads(line);state.accept(msg,received_s=time.perf_counter())
                                     event=msg['event'];protocol['receipt_timestamps'][event]=state.receipts[-1]
                                     protocol[event.lower()+'_s']=msg['monotonic_s'];protocol['clock']=msg['clock_metadata']
-                                    if event=='READY': sample();send('GO')
+                                    if event in ('READY','START'): sample()
+                                    if event=='READY': send('GO')
                                     if event=='END': send('ACK')
                                 except (ValueError,TypeError,KeyError) as exc:
                                     protocol_error=f'protocol failure: {exc}';break
                         if protocol_error: break
-                    time.sleep(min(.002,max(0,next_sample-time.perf_counter())))
+                    wait=min(.002,max(0,next_sample-time.perf_counter()))
+                    if state and sel.get_map(): sel.select(wait)
+                    else: time.sleep(wait)
                 after=cgroup_reader(proc.pid, previous=before)
                 if limit or protocol_error:
                     _kill_group(proc,termination)
