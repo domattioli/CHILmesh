@@ -107,7 +107,7 @@ def termination_trigger(returncode, *, before=None, after=None, attributable=Fal
 def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                  rss_limit_bytes=None, repeat_id=None, artifact_dir=None,
                  sample_reader=read_rss_sample, cgroup_reader=None, oom_attributable=False,
-                 load_observer=None):
+                 load_observer=None, child_cgroup=None):
     """Launch a fresh group; preserve partial evidence and reap on every exit.
 
     repeat_id enables the fair control protocol. result.json is an untruncated
@@ -115,6 +115,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
     """
     from .machine import child_cgroup_snapshot
     cgroup_reader = cgroup_reader or child_cgroup_snapshot
+    cg_fd = None
     directory = Path(artifact_dir) if artifact_dir is not None else Path(tempfile.mkdtemp(prefix='chilmesh-measure-'))
     directory.mkdir(parents=True, exist_ok=True)
     out_path, err_path, result_path = (directory/n for n in ('stdout.txt','stderr.txt','result.json'))
@@ -142,11 +143,17 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                  CHILMESH_RESULT_FD=str(structured.fileno()),CHILMESH_REPEAT_ID=repeat_id)
                 inherited=[child_in,child_out,structured.fileno()]
             try:
+                if child_cgroup is not None: cg_fd=os.open(os.path.join(child_cgroup,'cgroup.procs'),os.O_WRONLY)
+                # preexec_fn forces fork and is unsafe with threads; this controller starts none.
+                # The write moves the forked child into its cgroup before execve, so program loading is charged to it.
                 proc=subprocess.Popen(list(cmd),stdout=out,stderr=err,env=child_env,cwd=cwd,
-                                      start_new_session=True,pass_fds=inherited)
-            except OSError as exc:
+                                      start_new_session=True,pass_fds=inherited,
+                                      preexec_fn=(lambda: os.write(cg_fd,b'0')) if cg_fd is not None else None)
+            except (OSError,subprocess.SubprocessError) as exc:
                 result['reason']=f'could not start command: {exc}'
                 termination['launch_s']=None;termination['launch_utc']=None
+            finally:
+                if cg_fd is not None: os.close(cg_fd)
             if proc is not None:
                 spawn=time.perf_counter();termination['spawn_s']=spawn
                 def sample():
@@ -155,6 +162,12 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 sample()
                 if state:
                     for fd in (child_in,child_out): os.close(fd);fds.remove(fd)
+                if child_cgroup is not None:
+                    try: placed=(Path('/proc')/str(proc.pid)/'cgroup').read_text().strip().split('::',1)[-1].split(' ')[0]=='/'+Path(child_cgroup).name
+                    except OSError: placed=False
+                    from .machine import cgroup_snapshot
+                    cgroup_reader=lambda pid,previous=None: cgroup_snapshot(child_cgroup) if placed else dict(
+                        cgroup=None,memory_events=None,memory_peak_bytes=None,memory_peak_scope=None,missing={'cgroup':'child not in its assigned cgroup'})
                 before=cgroup_reader(proc.pid)
                 termination.update(cgroup=before.get('cgroup'),memory_events_before=before.get('memory_events'))
                 next_sample=time.perf_counter()+_POLL_S
@@ -214,7 +227,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 b,a=before.get('memory_events'),after.get('memory_events')
                 if b is not None and a is not None and set(b)==set(a) and all(a[k]>=b[k] for k in b):
                     termination['memory_events_delta']={k:a[k]-b[k] for k in b}
-                termination['trigger']=termination_trigger(proc.returncode,before=b,after=a,attributable=oom_attributable,limit=limit)
+                termination['trigger']=termination_trigger(proc.returncode,before=b,after=a,attributable=oom_attributable or child_cgroup is not None,limit=limit)
                 if state:
                     try:
                         state.finish()

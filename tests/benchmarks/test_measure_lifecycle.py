@@ -114,3 +114,36 @@ def test_cgroup_counters_integrate_termination(tmp_path,delta,attributable,expec
     assert r['termination']['trigger']==expected
     assert r['termination']['memory_events_delta']=={'oom_kill':delta}
     assert r['termination']['memory_peak_scope']=='shared cgroup lifetime'
+
+
+def test_child_cgroup_without_procs_file_fails_to_start(tmp_path):
+    from benchmarks.competitors.measure import run_measured
+    r = run_measured([sys.executable, '-c', 'pass'], timeout_s=10, artifact_dir=tmp_path / 'a', child_cgroup=str(tmp_path / 'nothing'))
+    assert r['status'] == 'failed' and r['reason'].startswith('could not start command')
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='needs /proc/<pid>/cgroup')
+def test_child_cgroup_unconfirmed_placement_is_none(tmp_path):
+    from benchmarks.competitors.measure import run_measured
+    cg = tmp_path / 'chilmesh-child-x'
+    cg.mkdir()
+    (cg / 'cgroup.procs').write_text('')
+    r = run_measured([sys.executable, '-c', 'pass'], timeout_s=10, artifact_dir=tmp_path / 'a', child_cgroup=str(cg))
+    assert (cg / 'cgroup.procs').read_text() == '0' and r['termination']['cgroup'] is None
+
+
+def test_live_child_cgroup_attribution(tmp_path):
+    """Runs only on a Codespace after `python -m benchmarks.competitors.cgroups setup`."""
+    from benchmarks.competitors import cgroups
+    from benchmarks.competitors.machine import host_identity, load_scope_path
+    scope = load_scope_path(host_identity()) if sys.platform == 'linux' else None
+    if not scope or not cgroups.layout_status(scope)['ready']:
+        pytest.skip('cgroup layout not set up')
+    from benchmarks.competitors.measure import run_measured
+    cg = cgroups.create_child(scope, 'live-test-' + str(os.getpid()))
+    try:
+        r = run_measured([sys.executable, '-c', 'import json'], timeout_s=30, artifact_dir=tmp_path / 'a', child_cgroup=cg)
+        assert r['termination']['cgroup'] == cg and r['termination']['memory_events_delta'] is not None
+        assert 'rbytes' in open(os.path.join(cg, 'io.stat')).read()
+    finally:
+        assert cgroups.remove_child(cg)['removed'] is True
