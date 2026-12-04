@@ -153,9 +153,9 @@ EVIDENCE_FIELDS = {
     "protocol": "pid process_group_id ready_s start_s end_s ack_s clock receipt_timestamps new_modules materialization",
     "measurement": "operation_elapsed_s process_wall_s rss_baseline_bytes rss_operation_peak_bytes rss_whole_process_peak_bytes rss_growth_bytes last_rss_bytes wait4_lifetime_maxrss_bytes policy_version interval_s scope coverage gaps sample_count samples samples_path samples_sha256",
     "cache": "operations cached_before_kib cached_after_kib cached_before_bytes cached_after_bytes reset_utc reset_s launch_s success",
-    "load": "pre_run_s interval_s observations allowlist detector_policy verdict host_id allocation",
+    "load": "pre_run_s interval_s observations allowlist detector_policy verdict host_id allocation scope",
     "output_verification": "n_nodes n_elems node_sha256 element_sha256 expected mapping_provenance normalization_revision reasons",
-    "termination": "launch_utc exit_utc launch_s exit_s returncode signal limits trigger cgroup memory_events_before memory_events_after memory_events_delta memory_peak_bytes memory_peak_scope kill_diagnostics reap_diagnostics stdout_path stdout_sha256 stderr_path stderr_sha256 stdout_tail stderr_tail",
+    "termination": "launch_utc exit_utc launch_s spawn_s exit_s returncode signal limits trigger cgroup memory_events_before memory_events_after memory_events_delta memory_peak_bytes memory_peak_scope kill_diagnostics reap_diagnostics stdout_path stdout_sha256 stderr_path stderr_sha256 stdout_tail stderr_tail",
 }
 MEASUREMENT_VALUES = ("operation_elapsed_s", "process_wall_s", "rss_baseline_bytes", "rss_operation_peak_bytes",
                       "rss_whole_process_peak_bytes", "rss_growth_bytes", "last_rss_bytes", "wait4_lifetime_maxrss_bytes")
@@ -310,6 +310,7 @@ def _validate_fair_record(rec):
         _require(isinstance(c["operations"], list) and [x.get("operation") for x in c["operations"]] == ["sync", "drop_caches"] and all(x.get("exit_code") == 0 and _number(x.get("monotonic_s")) and _utc(x.get("utc")) for x in c["operations"]) and c["operations"][1].get("value") == "3", "invalid reset operations")
         _require(c["operations"][0]["monotonic_s"] <= c["operations"][1]["monotonic_s"] <= c["reset_s"], "reset operation timestamps out of order")
         _require(load["detector_policy"] == {"cpu_percentage_points": 5, "io_bytes_per_s": 1048576}, "load detector policy changed")
+        _require(isinstance(load["scope"], dict) and load["scope"].get("source") == "cgroup-v2", "load scope is not cgroup-v2")
         _require(t["limits"] in ({"wall_s": 600, "rss_bytes": 8589934592}, {"wall_s": 1800, "rss_bytes": 51539607552}), "invalid watchdog limits")
         _require(load["pre_run_s"] >= 1 and load["interval_s"] == .100 and load["verdict"] == "clean" and bool(load["observations"]) and isinstance(load["allowlist"], list) and bool(load["detector_policy"]), "invalid load evidence")
         _require(load["host_id"] == rec["host_id"] and load["allocation"] == rec["host_allocation"], "host/allocation drift")

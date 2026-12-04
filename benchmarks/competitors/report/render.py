@@ -184,6 +184,13 @@ def fair_report(directory, *, published=False, rights=None, proposals=None):
                 f"{'stable' if summary['stable'] else 'unstable'}; {contract['reason']}."]
         if decision['allowed']:
             text.append(f"Rights: {decision['citation']} ({decision['ruling_date']}), {_escape(decision['scope'])}; evidence sha256 {decision['evidence_sha256']}.")
+        load0 = first.get('load') or {}
+        vm_cpu = [r['load']['vm_context']['cpu_cores_outside_scope_max'] for r in attempts if (r.get('load', {}).get('vm_context') or {}).get('cpu_cores_outside_scope_max') is not None]
+        vm_io = [r['load']['vm_context']['io_bytes_per_s_outside_scope_max'] for r in attempts if (r.get('load', {}).get('vm_context') or {}).get('io_bytes_per_s_outside_scope_max') is not None]
+        text.append(f"Load was checked inside the benchmark container only (cgroup {_escape(str((load0.get('scope') or {}).get('path')))}): "
+                    f"no unrelated CPU above 0.05 core or I/O above 1 MiB/s. Other activity on the same virtual machine was not evaluated; "
+                    f"the largest observed was {max(vm_cpu) if vm_cpu else 'n/a'} core and "
+                    f"{(max(vm_io) / 1048576) if vm_io else 'n/a'} MiB/s.")
         for metric in METRICS:
             s = summary['metrics'][metric]
             text.append(f"{metric} ({s['unit']}): raw {s['raw_values']}; n={s['n']}; median={s['median']}; "

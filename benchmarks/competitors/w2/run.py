@@ -426,7 +426,8 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
         observer.poll()
         load=evaluate_load(observer.observations,launch_s=launch if launch is not None else observer.clock(),
                            host_id=identity['host_id'],allocation=identity['host_allocation'],
-                           allowed_pids=(os.getpid(),child['protocol'].get('pid')))
+                           allowed_pids=(os.getpid(),child['protocol'].get('pid')),
+                           child_cgroup=child['termination'].get('cgroup'),require_child_cgroup=True)
     child['load']=copy.deepcopy(load)
     actual=child.get('runtime') or {}
     keys=('version','implementation','implementation_fields','platform','architecture','realpath','sha256')
@@ -444,11 +445,13 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
               and all(o.get('exit_code')==0 for o in operations) and operations[1].get('value')=='3')
     load_ok=(load.get('verdict')=='clean' and load.get('host_id')==identity['host_id'] and load.get('allocation')==identity['host_allocation']
              and load.get('pre_run_s',0)>=1 and load.get('interval_s')==.100
-             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576})
+             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576}
+             and (load.get('scope') or {}).get('source')=='cgroup-v2')
     memory_ok=(m.get('coverage') is True and t.get('memory_events_before') is not None
                and t.get('memory_events_after') is not None and t.get('memory_events_delta') is not None)
+    memory_why=('RSS sample coverage incomplete: '+'; '.join(m.get('coverage_reasons') or ['coverage missing'])) if m.get('coverage') is not True else 'missing cgroup memory.events evidence'
     child['measurement_validity']={k:{'valid':bool(ok),'reason':'' if ok else why} for k,ok,why in (
-        ('time',time_ok,'missing protocol/materialization or deferred imports'),('memory',memory_ok,'missing sampler/cgroup evidence'),
+        ('time',time_ok,'missing protocol/materialization or deferred imports'),('memory',memory_ok,memory_why),
         ('cache',cache_ok,'reset evidence failed or wrong ordering'),('load',load_ok,'unknown/contaminated load or host/allocation drift'),
         ('runtime',runtime_ok,'child build/digest/thread policy differs from frozen Python 3.11'))}
     if identity['operation']=='parse-netcdf' and conversion is not None:

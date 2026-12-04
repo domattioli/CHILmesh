@@ -38,8 +38,8 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-SAMPLER_POLICY = {"version": "procfs-v1", "interval_s": .010, "max_gap_s": .020, "scope": "child-only", "unit": "bytes"}
-LOAD_POLICY = {"interval_s": .100, "pre_run_s": 1, "cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "allowlist": []}
+SAMPLER_POLICY = {"version": "procfs-v1", "interval_s": .010, "max_gap_s": .020, "lead_reference": "spawn_s", "scope": "child-only", "unit": "bytes"}
+LOAD_POLICY = {"interval_s": .100, "pre_run_s": 1, "cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "allowlist": [], "scope": "cgroup-v2-namespace-root"}
 CACHE_POLICY = {"reset": "sync/drop_caches=3", "before_launch": True, "require_cached_decrease": True}
 MANIFEST_EVIDENCE = ("created_at", "chilmesh_git_sha", "host_id", "host_manifest", "runtime_manifest", "environment_manifests")
 HOST_FIELDS = ("host_id", "cpu_model", "logical_count", "affinity", "available_cores", "physical_ram_bytes", "kernel", "os", "cgroup_path", "cgroup_mount", "cpu_quota", "cpuset", "memory_limits", "raw_evidence")
@@ -462,7 +462,7 @@ def finalize_unstarted_campaign(manifest, out_dir, reason):
 def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capability_probe=None):
     """Read-only host/cgroup/reset/load checks; never resets caches or launches tools."""
     from pathlib import Path
-    from .machine import host_identity, cgroup_snapshot
+    from .machine import host_identity, cgroup_snapshot, load_scope_path
     reasons=[]
     try:
         validate_manifest(manifest,require_ready=True)
@@ -475,7 +475,9 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
             counters=cgroup_snapshot(mount)
             capabilities=dict(cgroup=counters.get('memory_events') is not None and 'oom_kill' in counters['memory_events'],
                 cache=os.access('/proc/sys/vm/drop_caches',os.W_OK),
-                load=all(os.access('/proc/'+p,os.R_OK) for p in ('stat','loadavg','diskstats','self/stat','self/io')))
+                load=all(os.access('/proc/'+p,os.R_OK) for p in ('stat','loadavg','diskstats','self/stat','self/io'))
+                    and bool(load_scope_path(manifest['host_manifest']))
+                    and all(os.access(Path(load_scope_path(manifest['host_manifest']))/f,os.R_OK) for f in ('cpu.stat','io.stat')))
         _require(all(capabilities.get(k) is True for k in ('cgroup','cache','load')), 'missing cgroup/cache/load capabilities')
         # Verify declared binaries bind the frozen base; no alternative interpreter.
         for path in [manifest['runtime_manifest']['executable']] + [e['executable'] for e in manifest['environment_manifests']]:

@@ -185,9 +185,9 @@ EVIDENCE_FIELDS = {
     "protocol": "pid process_group_id ready_s start_s end_s ack_s clock receipt_timestamps new_modules materialization",
     "measurement": "operation_elapsed_s process_wall_s rss_baseline_bytes rss_operation_peak_bytes rss_whole_process_peak_bytes rss_growth_bytes last_rss_bytes wait4_lifetime_maxrss_bytes policy_version interval_s scope coverage gaps sample_count samples samples_path samples_sha256",
     "cache": "operations cached_before_kib cached_after_kib cached_before_bytes cached_after_bytes reset_utc reset_s launch_s success",
-    "load": "pre_run_s interval_s observations allowlist detector_policy verdict host_id allocation",
+    "load": "pre_run_s interval_s observations allowlist detector_policy verdict host_id allocation scope",
     "output_verification": "n_nodes n_elems node_sha256 element_sha256 expected mapping_provenance normalization_revision reasons",
-    "termination": "launch_utc exit_utc launch_s exit_s returncode signal limits trigger cgroup memory_events_before memory_events_after memory_events_delta memory_peak_bytes memory_peak_scope kill_diagnostics reap_diagnostics stdout_path stdout_sha256 stderr_path stderr_sha256 stdout_tail stderr_tail",
+    "termination": "launch_utc exit_utc launch_s spawn_s exit_s returncode signal limits trigger cgroup memory_events_before memory_events_after memory_events_delta memory_peak_bytes memory_peak_scope kill_diagnostics reap_diagnostics stdout_path stdout_sha256 stderr_path stderr_sha256 stdout_tail stderr_tail",
 }
 _original_fair_data = fair_data
 
@@ -278,10 +278,11 @@ def successful_fair_data():
                          reset_utc=utc, reset_s=1.2, launch_s=1.98, success=True)
     data["load"] = dict(pre_run_s=1, interval_s=.100, observations=[{"proc_stat": "cpu 0", "loadavg": "0", "diskstats": "0", "processes": []}],
                         allowlist=[], detector_policy={"cpu_percentage_points": 5, "io_bytes_per_s": 1048576}, verdict="clean",
-                        host_id="host", allocation=data["host_allocation"])
+                        host_id="host", allocation=data["host_allocation"],
+                        scope=dict(source="cgroup-v2", path="/sys/fs/cgroup", hierarchical=True, statement="container cgroup only"))
     expected = dict(n_nodes=4, n_elems=2, node_sha256="c" * 64, element_sha256="d" * 64)
     data["output_verification"] = dict(expected, expected=expected.copy(), mapping_provenance={"node_ids": [10, 20, 40, 80], "element_ids": [7, 9]}, normalization_revision="binary64-repr-v1", reasons=[])
-    data["termination"] = dict(launch_utc=utc, exit_utc=utc, launch_s=1.98, exit_s=2.03, returncode=0, signal=None,
+    data["termination"] = dict(launch_utc=utc, exit_utc=utc, launch_s=1.98, spawn_s=1.985, exit_s=2.03, returncode=0, signal=None,
                                limits={"wall_s": 600, "rss_bytes": 8589934592}, trigger="none", cgroup="/fake",
                                memory_events_before={"oom_kill": 0}, memory_events_after={"oom_kill": 0}, memory_events_delta={"oom_kill": 0},
                                memory_peak_bytes=None, memory_peak_scope=None, kill_diagnostics=[], reap_diagnostics={"reaped": True},
@@ -395,6 +396,7 @@ def test_invalid_attempt_still_validates_available_evidence(section, field, valu
     ("protocol", "receipt_timestamps", {"READY": 0, "START": 0, "END": 0, "ACK": 0}),
     ("cache", "operations", [dict(operation="sync", exit_code=0, monotonic_s=1.1, utc="2026-11-10T00:00:00Z"), dict(operation="drop_caches", value="3", exit_code=0, monotonic_s=1., utc="2026-11-10T00:00:00Z")]),
     ("load", "detector_policy", {"cpu_percentage_points": 99, "io_bytes_per_s": 999999999}),
+    ("load", "scope", {"source": "proc"}),
     ("termination", "limits", {"wall_s": 1, "rss_bytes": 1}),
     ("termination", "memory_events_delta", {"oom_kill": 3}),
 ])
