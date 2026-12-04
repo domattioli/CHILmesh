@@ -243,13 +243,16 @@ def read_counter_set(scope, buckets, io_device=None, clock=time.perf_counter):
     """
     buckets=dict(buckets or {});start=clock()
     io={None:_io_counters(scope,io_device)};io.update({n:_io_counters(p,io_device) for n,p in buckets.items()})
+    # Evidence only: a second root read bounds the read lag. Every judgement uses the first root read.
+    r2=_io_counters(scope,io_device)
+    recheck=None if None in (r2[0],r2[1],io[None][0],io[None][1]) else (r2[0]+r2[1])-(io[None][0]+io[None][1])
     cpu={None:_cpu_counters(scope)};cpu.update({n:_cpu_counters(p) for n,p in buckets.items()})
     span=clock()-start
     def merged(name):
         rb,wb,itext,imiss=io[name];c,ctext,cmiss=cpu[name]
         return rb,wb,itext,c,ctext,cmiss+imiss
     rb,wb,itext,c,ctext,missing=merged(None)
-    root=dict(cgroup_cpu_s=c,cgroup_io_read_bytes=rb,cgroup_io_write_bytes=wb,cgroup_cpu_stat=ctext,cgroup_io_stat=itext,io_device=io_device,missing=missing)
+    root=dict(cgroup_cpu_s=c,cgroup_io_read_bytes=rb,cgroup_io_write_bytes=wb,cgroup_cpu_stat=ctext,cgroup_io_stat=itext,io_device=io_device,root_io_recheck_delta_bytes=recheck,missing=missing)
     out={}
     for n,p in buckets.items():
         rb,wb,_,c,_,missing=merged(n)
@@ -514,7 +517,8 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
         cpu_s=last['cgroup_cpu_s']-first['cgroup_cpu_s'],io_read_bytes=last['cgroup_io_read_bytes']-first['cgroup_io_read_bytes'],io_write_bytes=last['cgroup_io_write_bytes']-first['cgroup_io_write_bytes'])
     unattributed=None if root_total is None or any(t is None for t in totals) else {k:root_total[k]-sum(t[k] for t in totals) for k in root_total}
     obs_spans=[o['observation_span_s'] for o in observations if o.get('observation_span_s') is not None]
-    attribution=dict(mode='nested-cgroup',observation_span_s_max=max(obs_spans) if obs_spans else None,rule='foreign = scope total - harness cgroup - child cgroup, trailing 1 s',
+    rechecks=[o['root_io_recheck_delta_bytes'] for o in observations if o.get('root_io_recheck_delta_bytes') is not None]
+    attribution=dict(mode='nested-cgroup',root_io_recheck_delta_bytes_max=max(rechecks) if rechecks else None,observation_span_s_max=max(obs_spans) if obs_spans else None,rule='foreign = scope total - harness cgroup - child cgroup, trailing 1 s',
                      child=path_of('child'),harness=path_of('harness'),system=path_of('system'),controllers=['io','memory'],
                      reused_existing_layout=(layout or {}).get('reused_existing'),
                      foreign_cpu_cores_max=cpu_max,foreign_io_bytes_per_s_max=io_max,worst_io_window=io_worst,

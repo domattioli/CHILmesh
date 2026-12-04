@@ -291,10 +291,10 @@ def test_counters_read_back_to_back(tmp_path, monkeypatch):
     snap = load_snapshot(proc_root=proc, host_probe=lambda: host, cgroup_root=paths['root'], io_device='7:4',
                          buckets={n: str(paths[n]) for n in ('child', 'harness', 'system')})
     order = [p for p in log if str(tmp_path / 'proc' / '7') + '/' not in p and p.startswith(str(tmp_path)) and '/proc/' not in p]
-    assert [Path(p).parent.name + '/' + Path(p).name for p in order[:8]] == \
-        [f'{n}/io.stat' for n in ('root', 'child', 'harness', 'system')] + [f'{n}/cpu.stat' for n in ('root', 'child', 'harness', 'system')]
+    assert [Path(p).parent.name + '/' + Path(p).name for p in order[:9]] == \
+        [f'{n}/io.stat' for n in ('root', 'child', 'harness', 'system', 'root')] + [f'{n}/cpu.stat' for n in ('root', 'child', 'harness', 'system')]
     first_pid = next(i for i, p in enumerate(log) if p.startswith(str(proc / '7')))
-    assert all(log.index(p) < first_pid for p in order[:8])
+    assert all(log.index(p) < first_pid for p in order[:9])
     assert isinstance(snap['counter_read_span_s'], float) and snap['complete']
 
 

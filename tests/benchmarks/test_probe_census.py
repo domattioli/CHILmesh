@@ -24,3 +24,40 @@ def test_resident_pages_of_fresh_file(tmp_path):
     f.write_bytes(b'a' * 10000)
     res, total = resident_pages(str(f))
     assert total == 3 and 0 <= res <= total
+
+
+def test_recheck_delta_between_root_reads(tmp_path, monkeypatch):
+    from pathlib import Path
+    from benchmarks.competitors import machine
+    (tmp_path / 'cpu.stat').write_text('usage_usec 1000\n')
+    (tmp_path / 'io.stat').write_text('7:4 rbytes=1000 wbytes=0\n')
+    reads = []
+    real = Path.read_text
+
+    def read_text(self, *a, **kw):
+        if self == tmp_path / 'io.stat':
+            reads.append(1)
+            if len(reads) == 2: return '7:4 rbytes=1000 wbytes=131072\n'
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, 'read_text', read_text)
+    root, _, _ = machine.read_counter_set(tmp_path, {}, '7:4')
+    assert root['root_io_recheck_delta_bytes'] == 131072
+    assert root['cgroup_io_read_bytes'] == 1000 and root['cgroup_io_write_bytes'] == 0  # judgement uses the first read
+
+
+def test_census_burst_carries_system_io():
+    from benchmarks.competitors.scripts.probe_census import observe, summarise
+    rows = iter([(0, 0, 0, 0, 0, 0), (5000, .01, 0, 0, 5000, .01), (5000, .01, 0, 0, 5000, .01)])
+    extra = []
+    clock = iter(i * .1 for i in range(10))
+    s = observe(.15, lambda: next(rows), clock=lambda: next(clock), sleep=lambda x: None, extra=extra)
+    b = summarise(s, extra)['bursts']
+    assert len(b) == 1 and b[0]['system_io_bytes'] == 5000 and b[0]['comms'] == []
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='--names reads /proc on Linux')
+def test_init_comms_reads_own_process(tmp_path):
+    import os
+    from benchmarks.competitors.scripts.probe_census import init_comms
+    (tmp_path / 'cgroup.procs').write_text(str(os.getpid()))
+    assert str(os.getpid()) in init_comms(tmp_path)
