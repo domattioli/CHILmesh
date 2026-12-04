@@ -48,7 +48,12 @@ import hashlib
 import time
 from contextlib import contextmanager
 
-DETECTOR_POLICY = {'cpu_percentage_points': 5, 'io_bytes_per_s': 1048576}
+# Operator ruling 2026-12-04: unattributed cgroup I/O in a trailing 1 s window passes if it is at most
+# max(floor, IO_CHILD_FRACTION x the allowed processes' own read+write rate in that window). Kernel readahead and
+# counter timing skew of the child's own reads cannot be attributed per process.
+IO_FLOOR_BYTES_PER_S = 1048576
+IO_CHILD_FRACTION = 0.05
+DETECTOR_POLICY = {'cpu_percentage_points': 5, 'io_bytes_per_s': IO_FLOOR_BYTES_PER_S, 'io_child_fraction': IO_CHILD_FRACTION}
 IDLE_SERVICE_ALLOWLIST = ()
 
 
@@ -336,6 +341,7 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     io_evidence=next((o['io_device_evidence'] for o in observations if o.get('io_device_evidence')),None)
     sources=sorted({p.get('cpu_source') or 'stat' for o in observations for p in o['processes'].values()})
     allowed={str(i) for i in allowed_pids};window=[];events=[];unjudged=0;vm_cpu=vm_io=None
+    io_windows=0;io_resid_max=io_allow_max=0.;io_worst=None
     for a,b in zip(observations,observations[1:]):
         dt=b['monotonic_s']-a['monotonic_s']
         if dt<=0 or dt>LOAD_CADENCE_TOLERANCE_S+1e-8: unknown.append('load cadence gap');continue
@@ -367,12 +373,17 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
         if any(o.get(k) is None for o in (a,b) for k in keys): continue
         dc=b['cgroup_cpu_s']-a['cgroup_cpu_s'];dr=b['cgroup_io_read_bytes']-a['cgroup_io_read_bytes'];dw=b['cgroup_io_write_bytes']-a['cgroup_io_write_bytes']
         if dc<0 or dr<0 or dw<0: unknown.append('accounting counter reset');continue
-        window.append((dt,dc-acpu,max(0,dr-ar)+max(0,dw-aw)))
+        window.append((dt,dc-acpu,max(0,dr-ar)+max(0,dw-aw),ar+aw))
         while sum(w[0] for w in window[1:])>=1: window.pop(0)
         span=sum(w[0] for w in window)
         if span>=1-1e-9:
             if sum(w[1] for w in window)/span > .05+1e-9: contaminated.append('foreign cgroup CPU')
-            if sum(w[2] for w in window)/span > 1048576+1e-6: unknown.append('unattributed cgroup I/O')
+            resid=sum(w[2] for w in window)/span;own=sum(w[3] for w in window)/span
+            allow=max(IO_FLOOR_BYTES_PER_S,IO_CHILD_FRACTION*own)
+            io_windows+=1;io_resid_max=max(io_resid_max,resid);io_allow_max=max(io_allow_max,allow)
+            if io_worst is None or resid/allow>io_worst['residual_bytes_per_s']/io_worst['allowance_bytes_per_s']:
+                io_worst=dict(residual_bytes_per_s=resid,allowance_bytes_per_s=allow,allowed_process_io_bytes_per_s=own,monotonic_s=b['monotonic_s'])
+            if resid > allow+1e-6: unknown.append('unattributed cgroup I/O')
         if all(o.get(k) is not None for o in (a,b) for k in ('system_cpu_s','system_io_bytes')):
             c=(b['system_cpu_s']-a['system_cpu_s']-dc)/dt;i=(b['system_io_bytes']-a['system_io_bytes']-dr-dw)/dt
             vm_cpu=c if vm_cpu is None else max(vm_cpu,c);vm_io=i if vm_io is None else max(vm_io,i)
@@ -380,6 +391,9 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
                 allowlist=list(allowlist),detector_policy=dict(DETECTOR_POLICY),host_id=host_id,allocation=allocation,
                 scope=dict(source='cgroup-v2',path=scope_path,hierarchical=True,statement='container cgroup only; activity elsewhere on the VM is not evaluated',
                            io_device=io_device,io_device_evidence=io_evidence,cpu_sources=sources,
+                           io_attribution=dict(rule='residual <= max(floor, fraction x allowed-process read+write rate), trailing 1 s',
+                                               floor_bytes_per_s=IO_FLOOR_BYTES_PER_S,fraction=IO_CHILD_FRACTION,windows=io_windows,
+                                               residual_bytes_per_s_max=io_resid_max,window_allowance_bytes_per_s_max=io_allow_max,worst_window=io_worst),
                            io_statement='I/O is counted on one block layer (the device under the work directory); stacked devices each count the same read'),
                 unjudged_intervals=unjudged,foreign_process_events=events,
                 vm_context=dict(gating=False,cpu_cores_outside_scope_max=vm_cpu,io_bytes_per_s_outside_scope_max=vm_io,

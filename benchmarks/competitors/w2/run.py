@@ -445,7 +445,7 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
               and all(o.get('exit_code')==0 for o in operations) and operations[1].get('value')=='3')
     load_ok=(load.get('verdict')=='clean' and load.get('host_id')==identity['host_id'] and load.get('allocation')==identity['host_allocation']
              and load.get('pre_run_s',0)>=1 and load.get('interval_s')==.100
-             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576}
+             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576,'io_child_fraction':0.05}
              and (load.get('scope') or {}).get('source')=='cgroup-v2')
     memory_ok=(m.get('coverage') is True and t.get('memory_events_before') is not None
                and t.get('memory_events_after') is not None and t.get('memory_events_delta') is not None)

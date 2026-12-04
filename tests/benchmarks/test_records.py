@@ -277,7 +277,7 @@ def successful_fair_data():
                          cached_before_kib=100, cached_after_kib=50, cached_before_bytes=102400, cached_after_bytes=51200,
                          reset_utc=utc, reset_s=1.2, launch_s=1.98, success=True)
     data["load"] = dict(pre_run_s=1, interval_s=.100, observations=[{"proc_stat": "cpu 0", "loadavg": "0", "diskstats": "0", "processes": []}],
-                        allowlist=[], detector_policy={"cpu_percentage_points": 5, "io_bytes_per_s": 1048576}, verdict="clean",
+                        allowlist=[], detector_policy={"cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "io_child_fraction": 0.05}, verdict="clean",
                         host_id="host", allocation=data["host_allocation"],
                         scope=dict(source="cgroup-v2", path="/sys/fs/cgroup", hierarchical=True, statement="container cgroup only"))
     expected = dict(n_nodes=4, n_elems=2, node_sha256="c" * 64, element_sha256="d" * 64)

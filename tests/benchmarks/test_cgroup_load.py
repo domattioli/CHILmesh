@@ -159,4 +159,47 @@ def test_evaluate_load_reports_scope():
     from benchmarks.competitors.machine import evaluate_load
     r = evaluate_load(series(), **KW)
     assert r['scope']['source'] == 'cgroup-v2' and r['scope']['path'] == '/cg' and r['scope']['hierarchical'] is True
-    assert r['detector_policy'] == {'cpu_percentage_points': 5, 'io_bytes_per_s': 1048576}
+    assert r['detector_policy'] == {'cpu_percentage_points': 5, 'io_bytes_per_s': 1048576, 'io_child_fraction': 0.05}
+
+
+def heavy_child_series(cgroup_factor, child_rate=10_000_000):
+    """Child reads child_rate bytes per 0.1 s throughout; the cgroup charges cgroup_factor times that."""
+    data = series(cgroup_io_read_bytes=lambda i: int(i * child_rate * cgroup_factor))
+    for i, o in enumerate(data):
+        o['processes'] = {'1': child(read_bytes=i * child_rate, io_bytes=i * child_rate)}
+    return data
+
+
+def test_child_heavy_window_passes_within_fraction():
+    from benchmarks.competitors.machine import evaluate_load
+    r = evaluate_load(heavy_child_series(1.04), allowed_pids=(1,), **KW)  # 4 MiB/s-class residual, 4% of 100 MB/s
+    assert r['verdict'] == 'clean'
+    a = r['scope']['io_attribution']
+    assert a['fraction'] == 0.05 and a['floor_bytes_per_s'] == 1048576 and a['windows'] > 0
+    assert a['residual_bytes_per_s_max'] > a['floor_bytes_per_s']  # only the relative allowance admits it
+    assert a['window_allowance_bytes_per_s_max'] == pytest.approx(0.05 * 100_000_000, rel=.01)
+    assert a['worst_window']['residual_bytes_per_s'] <= a['worst_window']['allowance_bytes_per_s']
+
+
+def test_child_heavy_window_over_fraction_is_unknown():
+    from benchmarks.competitors.machine import evaluate_load
+    r = evaluate_load(heavy_child_series(1.07), allowed_pids=(1,), **KW)
+    assert r['verdict'] == 'unknown' and 'unattributed cgroup I/O' in r['reasons']
+
+
+def test_foreign_io_with_idle_child_is_not_forgiven():
+    from benchmarks.competitors.machine import evaluate_load
+    data = series(cgroup_io_read_bytes=lambda i: i * 300_000)  # 3 MB/s charged to the cgroup
+    for o in data:
+        o['processes'] = {'1': child()}
+    r = evaluate_load(data, allowed_pids=(1,), **KW)
+    assert r['verdict'] == 'unknown' and 'unattributed cgroup I/O' in r['reasons']
+    assert r['scope']['io_attribution']['window_allowance_bytes_per_s_max'] == 1048576
+
+
+def test_io_floor_still_applies_beside_small_child():
+    from benchmarks.competitors.machine import evaluate_load
+    data = series(cgroup_io_read_bytes=lambda i: i * 90_000 + i * 1_000)  # ~0.9 MiB/s, child reads 10 KB/s
+    for i, o in enumerate(data):
+        o['processes'] = {'1': child(read_bytes=i * 1_000, io_bytes=i * 1_000)}
+    assert evaluate_load(data, allowed_pids=(1,), **KW)['verdict'] == 'clean'

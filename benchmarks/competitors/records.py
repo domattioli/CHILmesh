@@ -309,7 +309,7 @@ def _validate_fair_record(rec):
         _require(c["reset_s"] < c["launch_s"] == t["launch_s"] and _utc(c["reset_utc"]), "cache reset must precede launch")
         _require(isinstance(c["operations"], list) and [x.get("operation") for x in c["operations"]] == ["sync", "drop_caches"] and all(x.get("exit_code") == 0 and _number(x.get("monotonic_s")) and _utc(x.get("utc")) for x in c["operations"]) and c["operations"][1].get("value") == "3", "invalid reset operations")
         _require(c["operations"][0]["monotonic_s"] <= c["operations"][1]["monotonic_s"] <= c["reset_s"], "reset operation timestamps out of order")
-        _require(load["detector_policy"] == {"cpu_percentage_points": 5, "io_bytes_per_s": 1048576}, "load detector policy changed")
+        _require(load["detector_policy"] == {"cpu_percentage_points": 5, "io_bytes_per_s": 1048576, "io_child_fraction": 0.05}, "load detector policy changed")
         _require(isinstance(load["scope"], dict) and load["scope"].get("source") == "cgroup-v2", "load scope is not cgroup-v2")
         _require(t["limits"] in ({"wall_s": 600, "rss_bytes": 8589934592}, {"wall_s": 1800, "rss_bytes": 51539607552}), "invalid watchdog limits")
         _require(load["pre_run_s"] >= 1 and load["interval_s"] == .100 and load["verdict"] == "clean" and bool(load["observations"]) and isinstance(load["allowlist"], list) and bool(load["detector_policy"]), "invalid load evidence")
