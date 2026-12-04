@@ -353,3 +353,33 @@ def test_settle_reads_only_counter_files(tmp_path, monkeypatch):
     assert r['end_s'] - r['start_s'] >= 1.5 and r['required_s'] == 1.5 and r['polls'] >= 15
     assert r['foreign_io_bytes'] == 4999 and len(r['bursts']) == 1
     assert settle(0, paths['root'], {}, '7:4') is None
+
+
+def _launch_gap_series(gap, n=25):
+    """Observations 0.1 s apart except the interval from t=1.0 to 1.0+gap (process creation sits inside it)."""
+    data = bseries(n)
+    for i, o in enumerate(data):
+        o['monotonic_s'] = i / 10 if i <= 10 else 1.0 + gap + (i - 11) * .1
+    return data
+
+
+def test_launch_interval_spans_process_creation():
+    from benchmarks.competitors.machine import evaluate_load
+    kw = dict(KWB, launch_s=1.02)
+    data = _launch_gap_series(.25)
+    assert 'load cadence gap' in evaluate_load(data, **kw)['reasons']
+    r = evaluate_load(data, spawn_s=1.25, **kw)
+    assert r['verdict'] == 'clean' and r['scope']['attribution']['launch_blocked_s'] == pytest.approx(.23)
+    assert r['scope']['attribution']['launch_interval_s'] == pytest.approx(.25)
+
+
+def test_mid_run_gap_and_oversized_block_still_fail():
+    from benchmarks.competitors.machine import evaluate_load
+    # the long interval does not contain launch..spawn (they sit earlier)
+    r = evaluate_load(_launch_gap_series(.25), spawn_s=.6, **dict(KWB, launch_s=.5))
+    assert 'load cadence gap' in r['reasons']
+    # blocked 0.6 s: the limit is capped at 0.5 s, so a 0.6 s interval is still a gap
+    r = evaluate_load(_launch_gap_series(.65), spawn_s=1.62, **dict(KWB, launch_s=1.02))
+    assert 'load cadence gap' in r['reasons']
+    r = evaluate_load(_launch_gap_series(.45), spawn_s=1.4, **dict(KWB, launch_s=1.02))
+    assert r['verdict'] == 'clean'

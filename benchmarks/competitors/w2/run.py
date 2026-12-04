@@ -466,7 +466,8 @@ def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_
         load=evaluate_load(observer.observations,launch_s=launch if launch is not None else observer.clock(),
                            host_id=identity['host_id'],allocation=identity['host_allocation'],
                            allowed_pids=(os.getpid(),child['protocol'].get('pid')),
-                           child_cgroup=child['termination'].get('cgroup'),require_child_cgroup=True,layout=layout)
+                           child_cgroup=child['termination'].get('cgroup'),require_child_cgroup=True,layout=layout,
+                           spawn_s=child['termination'].get('spawn_s'))
     child['load']=copy.deepcopy(load)
     actual=child.get('runtime') or {}
     keys=('version','implementation','implementation_fields','platform','architecture','realpath','sha256')

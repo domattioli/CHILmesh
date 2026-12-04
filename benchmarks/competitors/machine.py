@@ -431,7 +431,7 @@ def _bucket_total(first, last, name):
 
 
 def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE_SERVICE_ALLOWLIST,
-                  allowed_pids=(), child_cgroup=None, require_child_cgroup=False, layout=None):
+                  allowed_pids=(), child_cgroup=None, require_child_cgroup=False, layout=None, spawn_s=None):
     """Judge load charged to the container cgroup: foreign = scope total - harness cgroup - child cgroup.
 
     VM-wide counters are recorded as non-gating context. Per-process spikes are non-gating evidence (operator ruling 2026-12-04).
@@ -455,12 +455,16 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     io_evidence=next((o['io_device_evidence'] for o in observations if o.get('io_device_evidence')),None)
     sources=sorted({p.get('cpu_source') or 'stat' for o in observations for p in o['processes'].values()})
     allowed={str(i) for i in allowed_pids};window=[];events=[];pid_hits=[];vm_cpu=vm_io=None
-    io_windows=0;cpu_max=io_max=0.;io_worst=None
+    io_windows=0;cpu_max=io_max=0.;io_worst=None;launch_interval=None
     for a,b in zip(observations,observations[1:]):
         # A PID that fails inventory in two consecutive observations is not an exit race.
         if set(a.get('inventory_races') or ()) & set(b.get('inventory_races') or ()): unknown.append('process accounting unavailable')
         dt=b['monotonic_s']-a['monotonic_s']
-        if dt<=0 or dt>LOAD_CADENCE_TOLERANCE_S+1e-8: unknown.append('load cadence gap');continue
+        limit=LOAD_CADENCE_TOLERANCE_S
+        # The one interval holding process creation: the controller is blocked in Popen (operator ruling 2026-12-04).
+        if spawn_s is not None and a['monotonic_s']<=launch_s and b['monotonic_s']>=spawn_s and spawn_s>=launch_s:
+            limit=min(.500,limit+(spawn_s-launch_s));launch_interval=dt
+        if dt<=0 or dt>limit+1e-8: unknown.append('load cadence gap');continue
         def event(pid,p,kind): events.append(dict(pid=pid,name=p['name'],kind=kind,monotonic_s=b['monotonic_s'],cpu_s=p['cpu_s'],read_bytes=p.get('read_bytes'),write_bytes=p.get('write_bytes')))
         for pid,p in b['processes'].items():
             if pid in allowed: continue
@@ -513,6 +517,7 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
                      foreign_cpu_cores_max=cpu_max,foreign_io_bytes_per_s_max=io_max,worst_io_window=io_worst,
                      child_total=_bucket_total(first,last,'child'),system_total=_bucket_total(first,last,'system'),
                      harness_total=_bucket_total(first,last,'harness'),windows=io_windows,
+                     launch_interval_s=launch_interval,launch_blocked_s=None if spawn_s is None else spawn_s-launch_s,
                      inventory_races=sum(len(o.get('inventory_races') or ()) for o in observations),
                      counter_read_span_s_max=max(spans,default=None),unattributed_total=unattributed,
                      per_pid_hits=dict(gating=False,rule='one foreign PID above 0.05 core or 1 MiB/s in one 0.1 s interval',count=len(pid_hits),
