@@ -107,39 +107,12 @@ def test_probe_within_budget_is_clean_and_recorded():
     assert not any('disappeared' in x or 'new foreign' in x for x in r['reasons'])
 
 
-def test_probe_over_io_budget_is_unknown():
-    from benchmarks.competitors.machine import evaluate_load
-    r = evaluate_load(probe_series(2_300_000), **KW)
-    assert r['verdict'] == 'unknown' and 'unattributed cgroup I/O' in r['reasons']
 
 
-def test_child_dirtying_does_not_mask_foreign_reads():
-    from benchmarks.competitors.machine import evaluate_load
-    data = series()
-    for i in range(13):
-        w = 5_000_000 if i >= 11 else 0
-        data[i]['processes'] = {'1': child(write_bytes=w, io_bytes=w)}
-    for i in (11, 12):
-        data[i]['cgroup_io_read_bytes'] = 3_000_000
-    assert evaluate_load(data, allowed_pids=(1,), **KW)['verdict'] == 'unknown'
 
 
-def test_allowed_child_exit_interval_is_unjudged():
-    from benchmarks.competitors.machine import evaluate_load
-    data = series()
-    for i in range(12):
-        data[i]['processes'] = {'1': child()}
-    data[12]['cgroup_io_read_bytes'] = 200_000_000
-    data[12]['cgroup_cpu_s'] = 1.
-    r = evaluate_load(data, allowed_pids=(1,), **KW)
-    assert r['verdict'] == 'clean' and r['unjudged_intervals'] == 1
 
 
-def test_child_outside_scope_is_unknown():
-    from benchmarks.competitors.machine import evaluate_load
-    data = series()
-    for cg, verdict in (('/other', 'unknown'), (None, 'unknown'), ('/cg', 'clean'), ('/cg/job', 'clean')):
-        assert evaluate_load(data, child_cgroup=cg, require_child_cgroup=True, **KW)['verdict'] == verdict
 
 
 def test_negative_cgroup_delta_is_unknown():
@@ -155,51 +128,133 @@ def test_missing_io_counters_is_unknown():
     assert evaluate_load(data, **KW)['verdict'] == 'unknown'
 
 
-def test_evaluate_load_reports_scope():
+def bseries(n=13, root=None, child=None, harness=None, system=None):
+    """Observations 0.1 s apart; each argument maps the index to (cpu_s, read_bytes, write_bytes)."""
+    zero = lambda i: (0., 0, 0)
+    root, child, harness, system = root or zero, child or zero, harness or zero, system or zero
+    out = series(n)
+    for i, o in enumerate(out):
+        o.update(cgroup_cpu_s=root(i)[0], cgroup_io_read_bytes=root(i)[1], cgroup_io_write_bytes=root(i)[2])
+        o['buckets'] = {name: dict(path=f'/cg/{name}', cpu_s=f(i)[0], io_read_bytes=f(i)[1], io_write_bytes=f(i)[2], missing=[])
+                        for name, f in (('child', child), ('harness', harness), ('system', system))}
+    return out
+
+
+KWB = dict(KW, child_cgroup='/cg/child', require_child_cgroup=True)
+
+
+def test_snapshot_reader_reads_buckets(tmp_path):
+    from benchmarks.competitors.machine import SnapshotReader
+    proc = tmp_path / 'proc'
+    proc.mkdir()
+    for f, t in (('stat', 'cpu 1 0 1 0 0 0 0 0\n'), ('loadavg', '0 0 0 1/1 1\n'), ('diskstats', '')):
+        (proc / f).write_text(t)
+    paths = {}
+    for name, (cpu, rb) in dict(root=(5, 9), child=(1, 4), harness=(2, 3), system=(3, 2)).items():
+        d = tmp_path / name
+        d.mkdir()
+        (d / 'cpu.stat').write_text(f'usage_usec {cpu * 1000000}\n')
+        (d / 'io.stat').write_text(f'7:4 rbytes={rb} wbytes=1\n')
+        paths[name] = d
+    host = dict(host_id='h', affinity=[0], cpu_quota=None, cpuset=None, memory_limits=None, missing={},
+                raw_evidence={'mountinfo': f'1 2 0:3 / {paths["root"]} rw - cgroup2 cgroup rw'}, cgroup_mount=str(paths['root']))
+    reader = SnapshotReader(proc_root=proc, host_probe=lambda: host, buckets={k: str(paths[k]) for k in ('child', 'harness', 'system')})
+    reader.io_device, reader.io_evidence = '7:4', {}
+    snap = reader()
+    assert snap['buckets']['child']['cpu_s'] == 1 and snap['buckets']['harness']['io_read_bytes'] == 3 and snap['buckets']['system']['io_write_bytes'] == 1
+    (paths['child'] / 'io.stat').unlink()
+    assert reader()['complete'] is False
+
+
+def test_child_reads_matching_root_is_clean_with_zero_foreign():
     from benchmarks.competitors.machine import evaluate_load
-    r = evaluate_load(series(), **KW)
-    assert r['scope']['source'] == 'cgroup-v2' and r['scope']['path'] == '/cg' and r['scope']['hierarchical'] is True
-    assert r['detector_policy'] == {'cpu_percentage_points': 5, 'io_bytes_per_s': 1048576, 'io_child_fraction': 0.05}
+    f = lambda i: (0., i * 8_000_000, 0)
+    r = evaluate_load(bseries(root=f, child=f), allowed_pids=(1,), **KWB)
+    a = r['scope']['attribution']
+    assert r['verdict'] == 'clean' and a['mode'] == 'nested-cgroup' and a['foreign_io_bytes_per_s_max'] == pytest.approx(0, abs=1)
+    assert a['child_total']['io_read_bytes'] == 12 * 8_000_000 and 'io_attribution' not in r['scope']
 
 
-def heavy_child_series(cgroup_factor, child_rate=10_000_000):
-    """Child reads child_rate bytes per 0.1 s throughout; the cgroup charges cgroup_factor times that."""
-    data = series(cgroup_io_read_bytes=lambda i: int(i * child_rate * cgroup_factor))
-    for i, o in enumerate(data):
-        o['processes'] = {'1': child(read_bytes=i * child_rate, io_bytes=i * child_rate)}
-    return data
-
-
-def test_child_heavy_window_passes_within_fraction():
+def test_startup_residual_the_proc_counters_missed_is_clean():
     from benchmarks.competitors.machine import evaluate_load
-    r = evaluate_load(heavy_child_series(1.04), allowed_pids=(1,), **KW)  # 4 MiB/s-class residual, 4% of 100 MB/s
-    assert r['verdict'] == 'clean'
-    a = r['scope']['io_attribution']
-    assert a['fraction'] == 0.05 and a['floor_bytes_per_s'] == 1048576 and a['windows'] > 0
-    assert a['residual_bytes_per_s_max'] > a['floor_bytes_per_s']  # only the relative allowance admits it
-    assert a['window_allowance_bytes_per_s_max'] == pytest.approx(0.05 * 100_000_000, rel=.01)
-    assert a['worst_window']['residual_bytes_per_s'] <= a['worst_window']['allowance_bytes_per_s']
-
-
-def test_child_heavy_window_over_fraction_is_unknown():
-    from benchmarks.competitors.machine import evaluate_load
-    r = evaluate_load(heavy_child_series(1.07), allowed_pids=(1,), **KW)
-    assert r['verdict'] == 'unknown' and 'unattributed cgroup I/O' in r['reasons']
-
-
-def test_foreign_io_with_idle_child_is_not_forgiven():
-    from benchmarks.competitors.machine import evaluate_load
-    data = series(cgroup_io_read_bytes=lambda i: i * 300_000)  # 3 MB/s charged to the cgroup
+    step = lambda i: (0., 4_000_000 if i >= 11 else 0, 0)
+    data = bseries(root=step, child=step)
     for o in data:
-        o['processes'] = {'1': child()}
-    r = evaluate_load(data, allowed_pids=(1,), **KW)
-    assert r['verdict'] == 'unknown' and 'unattributed cgroup I/O' in r['reasons']
-    assert r['scope']['io_attribution']['window_allowance_bytes_per_s_max'] == 1048576
+        o['processes'] = {'1': child(read_bytes=0, io_bytes=0)}  # /proc/pid/io shows nothing
+    assert evaluate_load(data, allowed_pids=(1,), **KWB)['verdict'] == 'clean'
 
 
-def test_io_floor_still_applies_beside_small_child():
+def test_foreign_io_beside_busy_child_is_contaminated():
     from benchmarks.competitors.machine import evaluate_load
-    data = series(cgroup_io_read_bytes=lambda i: i * 90_000 + i * 1_000)  # ~0.9 MiB/s, child reads 10 KB/s
-    for i, o in enumerate(data):
-        o['processes'] = {'1': child(read_bytes=i * 1_000, io_bytes=i * 1_000)}
-    assert evaluate_load(data, allowed_pids=(1,), **KW)['verdict'] == 'clean'
+    r = evaluate_load(bseries(root=lambda i: (0., i * 10_500_000, 0), child=lambda i: (0., i * 10_000_000, 0)), **KWB)
+    assert r['verdict'] == 'contaminated' and 'foreign cgroup I/O' in r['reasons']
+
+
+def test_foreign_cpu_boundary_in_system_bucket():
+    from benchmarks.competitors.machine import evaluate_load
+    for rate, verdict in ((.06, 'contaminated'), (.05, 'clean')):
+        f = lambda i: (i * .1 * rate, 0, 0)
+        assert evaluate_load(bseries(root=f, system=f), **KWB)['verdict'] == verdict  # system is evidence, not subtracted
+
+
+def test_reap_interval_is_judged():
+    from benchmarks.competitors.machine import evaluate_load
+    f = lambda i: (i * .01, i * 1_000_000, 0)
+    data = bseries(root=f, child=f)
+    for i in range(12):
+        data[i]['processes'] = {'1': child()}
+    r = evaluate_load(data, allowed_pids=(1,), **KWB)
+    assert r['verdict'] == 'clean' and r['unjudged_intervals'] == 0
+
+
+def test_bucket_failures_are_unknown():
+    import copy
+    from benchmarks.competitors.machine import evaluate_load
+    base = bseries()
+    d = copy.deepcopy(base); del d[5]['buckets']['child']
+    assert evaluate_load(d, **KWB)['verdict'] == 'unknown'
+    d = copy.deepcopy(base); d[6]['buckets']['child']['path'] = '/cg/other'
+    assert 'cgroup bucket path changed' in evaluate_load(d, **KWB)['reasons']
+    for cg in ('/cg/other', None):
+        r = evaluate_load(base, **dict(KWB, child_cgroup=cg))
+        assert r['verdict'] == 'unknown' and 'measured child not in its cgroup' in r['reasons']
+
+
+def test_child_bucket_above_scope_total_is_unknown():
+    from benchmarks.competitors.machine import evaluate_load
+    r = evaluate_load(bseries(child=lambda i: (0., i * 5_000_000, 0)), **KWB)
+    assert r['verdict'] == 'unknown' and 'bucket counters exceed scope total' in r['reasons']
+
+
+def test_counter_skew_cancels():
+    from benchmarks.competitors.machine import evaluate_load
+    skew = lambda i: 10_000 if i % 2 else 0
+    base = lambda i: i * 8_000_000
+    r = evaluate_load(bseries(root=lambda i: (0., base(i), 0), child=lambda i: (0., base(i) + skew(i), 0)), **KWB)
+    assert r['verdict'] == 'clean'
+
+
+def test_policy_and_attribution_shape():
+    from benchmarks.competitors.machine import evaluate_load
+    r = evaluate_load(bseries(), **KWB)
+    assert r['detector_policy'] == {'cpu_percentage_points': 5, 'io_bytes_per_s': 1048576}
+    assert r['scope']['attribution']['mode'] == 'nested-cgroup' and 'io_attribution' not in r['scope']
+
+
+def test_per_pid_spike_within_bucket_budget_is_clean_and_recorded():
+    from benchmarks.competitors.machine import evaluate_load
+    data = bseries(root=lambda i: (0., 2_300_000 if i >= 11 else 0, 0), system=lambda i: (0., 2_300_000 if i >= 11 else 0, 0))
+    # 2.3 MB lands in one 0.1 s interval (23 MB/s) but the trailing second stays under 1 MiB/s only if spread; use a small spike
+    data = bseries(root=lambda i: (0., 900_000 if i >= 11 else 0, 0), system=lambda i: (0., 900_000 if i >= 11 else 0, 0))
+    data[11]['processes'] = {'500': dict(starttime=9, name='cat', cpu_s=0, io_bytes=0, read_bytes=0, write_bytes=0)}
+    data[12]['processes'] = {'500': dict(starttime=9, name='cat', cpu_s=.01, io_bytes=900_000, read_bytes=900_000, write_bytes=0)}
+    r = evaluate_load(data, **KW)
+    hits = r['scope']['attribution']['per_pid_hits']
+    assert r['verdict'] == 'clean' and hits['gating'] is False and hits['count'] == 1 and hits['events'][0]['name'] == 'cat'
+
+
+def test_bucket_over_budget_is_contaminated_regardless_of_pid_rule():
+    from benchmarks.competitors.machine import evaluate_load
+    f = lambda i: (0., i * 300_000, 0)
+    r = evaluate_load(bseries(root=f, system=f), **KW)
+    assert r['verdict'] == 'contaminated' and r['reasons'] == ['foreign cgroup I/O']

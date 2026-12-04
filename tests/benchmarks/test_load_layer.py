@@ -1,7 +1,7 @@
 """Operator ruling 2026-12-04: one block layer, schedstat CPU, baseline strictly over one second."""
 import pytest
 
-from test_cgroup_load import KW, child, series
+from test_cgroup_load import KW, KWB, bseries, child, series
 
 STACKED = ('7:3 rbytes=3733569536 wbytes=12697600 rios=1 wios=1\n'
            '7:4 rbytes=2601955328 wbytes=43130880 rios=1 wios=1\n8:16 rbytes=237568 wbytes=490336256\n')
@@ -39,6 +39,7 @@ def test_double_layer_reads_do_not_contaminate_when_one_layer_counted():
         r = i * 5_000_000
         text = f'7:3 rbytes={int(r * 1.46)} wbytes=0\n7:4 rbytes={r} wbytes=0\n'
         data[i]['processes'] = {'1': child(read_bytes=r, io_bytes=r)}
+        data[i]['buckets']['child'].update(io_read_bytes=r)
         data[i].update(cgroup_io_read_bytes=parse_io_stat(text)['7:4'][0], io_device='7:4', cgroup_io_stat=text)
     r = evaluate_load(data, allowed_pids=(1,), **KW)
     assert r['verdict'] == 'clean' and r['scope']['io_device'] == '7:4'
@@ -46,7 +47,7 @@ def test_double_layer_reads_do_not_contaminate_when_one_layer_counted():
     for o in data:  # counting both layers (the old behaviour) is what produced the residual
         rows = parse_io_stat(o['cgroup_io_stat'])
         o['cgroup_io_read_bytes'] = rows['7:3'][0] + rows['7:4'][0]
-    assert evaluate_load(data, allowed_pids=(1,), **KW)['verdict'] == 'unknown'
+    assert evaluate_load(data, allowed_pids=(1,), **KW)['verdict'] == 'contaminated'
 
 
 def test_io_layer_change_between_observations_is_unknown():
@@ -95,16 +96,13 @@ def test_schedstat_sums_threads_and_falls_back_to_stat(tmp_path):
 
 
 def test_sub_tick_cpu_is_measured_not_rounded():
-    """4.5 ms/interval of allowed CPU matches the cgroup exactly; a source switch mid-run is unknown."""
+    """4.5 ms/interval of child CPU matches the cgroup exactly."""
     from benchmarks.competitors.machine import evaluate_load
     data = series(cgroup_cpu_s=lambda i: i * .0045)
     for i, o in enumerate(data):
+        o['buckets']['child']['cpu_s'] = i * .0045
         o['processes'] = {'1': dict(child(), cpu_s=i * .0045, cpu_source='schedstat')}
     assert evaluate_load(data, allowed_pids=(1,), **KW)['verdict'] == 'clean'
-    for o in data[6:]:
-        o['processes']['1']['cpu_source'] = 'stat'
-    r = evaluate_load(data, allowed_pids=(1,), **KW)
-    assert r['verdict'] == 'unknown' and 'cpu source changed' in r['reasons']
 
 
 def test_baseline_waits_strictly_over_one_second_from_first_observation():

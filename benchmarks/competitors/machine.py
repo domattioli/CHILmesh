@@ -48,12 +48,11 @@ import hashlib
 import time
 from contextlib import contextmanager
 
-# Operator ruling 2026-12-04: unattributed cgroup I/O in a trailing 1 s window passes if it is at most
-# max(floor, IO_CHILD_FRACTION x the allowed processes' own read+write rate in that window). Kernel readahead and
-# counter timing skew of the child's own reads cannot be attributed per process.
+# Operator ruling 2026-12-04: the measured child runs in its own sub-cgroup and the controller in another; foreign
+# load is the container total minus those two. No allowance proportional to the child's own I/O.
 IO_FLOOR_BYTES_PER_S = 1048576
-IO_CHILD_FRACTION = 0.05
-DETECTOR_POLICY = {'cpu_percentage_points': 5, 'io_bytes_per_s': IO_FLOOR_BYTES_PER_S, 'io_child_fraction': IO_CHILD_FRACTION}
+DETECTOR_POLICY = {'cpu_percentage_points': 5, 'io_bytes_per_s': IO_FLOOR_BYTES_PER_S}
+HARNESS_CGROUP = 'chilmesh-harness'
 IDLE_SERVICE_ALLOWLIST = ()
 
 
@@ -99,6 +98,16 @@ def child_cgroup_snapshot(pid, *, previous=None, proc_root='/proc'):
         return dict(cgroup=None,memory_events=None,memory_peak_bytes=None,memory_peak_scope=None,missing={'cgroup':str(exc)})
 
 
+def allocation_mount(mount, scope):
+    """The container's limits live on the scope cgroup; a harness leaf made by cgroups.setup has none of its own."""
+    if mount and scope and Path(mount).name==HARNESS_CGROUP and Path(mount).parent==Path(scope): return scope
+    return mount
+
+
+def _scope_of(raw_mountinfo, mount):
+    return load_scope_path(dict(raw_evidence={'mountinfo':raw_mountinfo},cgroup_mount=mount))
+
+
 def host_identity(*, proc_root='/proc'):
     """Retain raw allocation facts; unavailable fields remain explicit nulls."""
     root=Path(proc_root);raw={};missing={}
@@ -115,12 +124,13 @@ def host_identity(*, proc_root='/proc'):
     host_id=hashlib.sha256((raw['boot']+'\n'+raw['container']).encode()).hexdigest() if raw['boot'] and raw['container'] else None
     try: cgroup_path,mount=resolve_cgroup(raw['container'] or '', raw['mountinfo'] or '')
     except ValueError: cgroup_path=mount=None
+    alloc=allocation_mount(mount,_scope_of(raw['mountinfo'],mount))
     # Keep only the cgroup mount lines: other mounts (overlay snapshots, bind mounts) change while a container
     # runs and are not part of the CPU/memory allocation.
     if raw['mountinfo'] is not None:
         raw['mountinfo']='\n'.join(line for line in raw['mountinfo'].splitlines() if ' - cgroup' in line)
     for key in ('cpu.max','cpuset.cpus.effective','memory.max','memory.high'):
-        try: raw[key]=(Path(mount)/key).read_text().strip() if mount else None
+        try: raw[key]=(Path(alloc)/key).read_text().strip() if alloc else None
         except OSError: raw[key]=None
         if raw[key] is None: missing[key]='allocation counter unavailable'
     try: affinity=sorted(os.sched_getaffinity(0))
@@ -221,10 +231,19 @@ def cgroup_load_counters(path, io_device=None):
     return out
 
 
+def bucket_counters(path, io_device=None):
+    """One sub-cgroup's CPU and I/O totals (the same single block layer as the root)."""
+    c=cgroup_load_counters(path,io_device)
+    return dict(path=str(path),cpu_s=c['cgroup_cpu_s'],io_read_bytes=c['cgroup_io_read_bytes'],io_write_bytes=c['cgroup_io_write_bytes'],missing=c['missing'])
+
+
 class SnapshotReader:
-    """load_snapshot with the I/O layer resolved once, a host probe that re-reads only volatile files."""
-    def __init__(self, *, work_path=REPO_ROOT, proc_root='/proc', host_probe=None):
-        self.work_path,self.proc_root=work_path,Path(proc_root);self.io_device=None;self.io_evidence=None
+    """load_snapshot with the I/O layer resolved once, a host probe that re-reads only volatile files.
+
+    buckets: {'child': path, 'harness': path, 'system': path}; read after the root, in that fixed order.
+    """
+    def __init__(self, *, work_path=REPO_ROOT, proc_root='/proc', host_probe=None, buckets=None):
+        self.work_path,self.proc_root=work_path,Path(proc_root);self.io_device=None;self.io_evidence=None;self.buckets=buckets
         self.host_probe=host_probe or CachedHostProbe(proc_root=proc_root)
 
     def __call__(self):
@@ -236,6 +255,9 @@ class SnapshotReader:
             except OSError as exc: self.io_evidence=dict(reason=repr(exc))
         snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device)
         snap['io_device_evidence']=self.io_evidence
+        snap['buckets']={name:bucket_counters(path,self.io_device) for name,path in (self.buckets or {}).items()}
+        for name,b in snap['buckets'].items():
+            if b['missing']: snap['missing'].extend(f'{name} bucket {m}' for m in b['missing']);snap['complete']=False
         return snap
 
 
@@ -253,6 +275,8 @@ class CachedHostProbe:
             try: raw[key]=path.read_text()
             except OSError: raw[key]=None
         mount=host['cgroup_mount']
+        # Cached from the first call: raw mountinfo there keeps the cgroup2 lines needed to find the scope.
+        mount=allocation_mount(mount,load_scope_path(host))
         for key in self.VOLATILE:
             try: raw[key]=(Path(mount)/key).read_text().strip() if mount else None
             except OSError: raw[key]=None
@@ -319,9 +343,19 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
 LOAD_CADENCE_TOLERANCE_S=.150
 
 
+def _bucket_total(first, last, name):
+    a,b=((o.get('buckets') or {}).get(name) for o in (first,last))
+    keys=('cpu_s','io_read_bytes','io_write_bytes')
+    if not a or not b or any(a.get(k) is None or b.get(k) is None for k in keys): return None
+    return {k:b[k]-a[k] for k in keys}
+
+
 def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE_SERVICE_ALLOWLIST,
-                  allowed_pids=(), child_cgroup=None, require_child_cgroup=False):
-    """Judge load charged to the container cgroup; VM-wide counters are recorded as non-gating context."""
+                  allowed_pids=(), child_cgroup=None, require_child_cgroup=False, layout=None):
+    """Judge load charged to the container cgroup: foreign = scope total - harness cgroup - child cgroup.
+
+    VM-wide counters are recorded as non-gating context. Per-process spikes are non-gating evidence (operator ruling 2026-12-04).
+    """
     observations=list(observations);unknown=[];contaminated=[]
     before=[o for o in observations if o['monotonic_s']<=launch_s]
     if not before or launch_s-before[0]['monotonic_s'] < 1-1e-9: unknown.append('missing one-second baseline')
@@ -333,29 +367,18 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     scope_path=next(iter(scopes)) if len(scopes)==1 else None
     if len(scopes)>1: unknown.append('load scope changed')
     if require_child_cgroup:
-        base=(scope_path or '').rstrip('/')
-        if not scope_path or not child_cgroup or not (child_cgroup==scope_path or child_cgroup.startswith(base+'/')): unknown.append('measured child outside load scope')
+        if not child_cgroup or not observations or any(((o.get('buckets') or {}).get('child') or {}).get('path')!=child_cgroup for o in observations):
+            unknown.append('measured child not in its cgroup')
     devices={o.get('io_device') for o in observations}
     if len(devices)>1: unknown.append('I/O block layer changed')
     io_device=next(iter(devices)) if len(devices)==1 else None
     io_evidence=next((o['io_device_evidence'] for o in observations if o.get('io_device_evidence')),None)
     sources=sorted({p.get('cpu_source') or 'stat' for o in observations for p in o['processes'].values()})
-    allowed={str(i) for i in allowed_pids};window=[];events=[];unjudged=0;vm_cpu=vm_io=None
-    io_windows=0;io_resid_max=io_allow_max=0.;io_worst=None
+    allowed={str(i) for i in allowed_pids};window=[];events=[];pid_hits=[];vm_cpu=vm_io=None
+    io_windows=0;cpu_max=io_max=0.;io_worst=None
     for a,b in zip(observations,observations[1:]):
         dt=b['monotonic_s']-a['monotonic_s']
         if dt<=0 or dt>LOAD_CADENCE_TOLERANCE_S+1e-8: unknown.append('load cadence gap');continue
-        acpu=ar=aw=0;expected_exit=False
-        for pid in allowed:
-            old,new=a['processes'].get(pid),b['processes'].get(pid)
-            if new and (not old or old['starttime']!=new['starttime']):
-                acpu+=new['cpu_s'];ar+=new['read_bytes'];aw+=new['write_bytes']
-            elif old and new:
-                if old.get('cpu_source')!=new.get('cpu_source'): unknown.append('cpu source changed');continue
-                d=(new['cpu_s']-old['cpu_s'],new['read_bytes']-old['read_bytes'],new['write_bytes']-old['write_bytes'])
-                if min(d)<0: unknown.append('accounting counter reset')
-                else: acpu+=d[0];ar+=d[1];aw+=d[2]
-            elif old and not new: expected_exit=True
         def event(pid,p,kind): events.append(dict(pid=pid,name=p['name'],kind=kind,monotonic_s=b['monotonic_s'],cpu_s=p['cpu_s'],read_bytes=p.get('read_bytes'),write_bytes=p.get('write_bytes')))
         for pid,p in b['processes'].items():
             if pid in allowed: continue
@@ -365,37 +388,52 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
             cpu=p['cpu_s']-old['cpu_s'];io=p['io_bytes']-old['io_bytes']
             if cpu<0 or io<0: unknown.append('accounting counter reset');continue
             if p['name'] in allowlist: continue
-            if cpu/dt > .05+1e-9 or io/dt > 1048576+1e-6: contaminated.append(f'foreign PID {pid} CPU/I/O')
+            if cpu/dt > .05+1e-9 or io/dt > 1048576+1e-6: pid_hits.append(dict(pid=pid,name=p['name'],monotonic_s=b['monotonic_s'],cpu_cores=cpu/dt,io_bytes_per_s=io/dt))
         for pid in set(a['processes'])-set(b['processes']):
             if pid not in allowed: event(pid,a['processes'][pid],'exited')
-        if expected_exit: unjudged+=1;continue
         keys=('cgroup_cpu_s','cgroup_io_read_bytes','cgroup_io_write_bytes')
         if any(o.get(k) is None for o in (a,b) for k in keys): continue
+        ba,bb=a.get('buckets') or {},b.get('buckets') or {}
+        sub=('cpu_s','io_read_bytes','io_write_bytes')
+        if not all(n in ba and n in bb and all(x[n].get(k) is not None for x in (ba,bb) for k in sub) for n in ('child','harness')):
+            unknown.append('cgroup bucket accounting unavailable');continue
+        if any(ba[n].get('path')!=bb[n].get('path') for n in ('child','harness')):
+            unknown.append('cgroup bucket path changed');continue
         dc=b['cgroup_cpu_s']-a['cgroup_cpu_s'];dr=b['cgroup_io_read_bytes']-a['cgroup_io_read_bytes'];dw=b['cgroup_io_write_bytes']-a['cgroup_io_write_bytes']
-        if dc<0 or dr<0 or dw<0: unknown.append('accounting counter reset');continue
-        window.append((dt,dc-acpu,max(0,dr-ar)+max(0,dw-aw),ar+aw))
+        d={n:[bb[n][k]-ba[n][k] for k in sub] for n in ('child','harness')}
+        if min([dc,dr,dw]+d['child']+d['harness'])<0: unknown.append('accounting counter reset');continue
+        f_cpu=dc-d['harness'][0]-d['child'][0]
+        f_io=(dr-d['harness'][1]-d['child'][1])+(dw-d['harness'][2]-d['child'][2])
+        window.append((dt,f_cpu,f_io))
         while sum(w[0] for w in window[1:])>=1: window.pop(0)
         span=sum(w[0] for w in window)
         if span>=1-1e-9:
-            if sum(w[1] for w in window)/span > .05+1e-9: contaminated.append('foreign cgroup CPU')
-            resid=sum(w[2] for w in window)/span;own=sum(w[3] for w in window)/span
-            allow=max(IO_FLOOR_BYTES_PER_S,IO_CHILD_FRACTION*own)
-            io_windows+=1;io_resid_max=max(io_resid_max,resid);io_allow_max=max(io_allow_max,allow)
-            if io_worst is None or resid/allow>io_worst['residual_bytes_per_s']/io_worst['allowance_bytes_per_s']:
-                io_worst=dict(residual_bytes_per_s=resid,allowance_bytes_per_s=allow,allowed_process_io_bytes_per_s=own,monotonic_s=b['monotonic_s'])
-            if resid > allow+1e-6: unknown.append('unattributed cgroup I/O')
+            cpu_rate=sum(w[1] for w in window)/span;io_rate=sum(w[2] for w in window)/span
+            io_windows+=1;cpu_max=max(cpu_max,cpu_rate);io_max=max(io_max,io_rate)
+            if io_worst is None or io_rate>io_worst['foreign_bytes_per_s']: io_worst=dict(foreign_bytes_per_s=io_rate,monotonic_s=b['monotonic_s'])
+            if cpu_rate > .05+1e-9: contaminated.append('foreign cgroup CPU')
+            if io_rate > IO_FLOOR_BYTES_PER_S+1e-6: contaminated.append('foreign cgroup I/O')
+            if cpu_rate < -.05 or io_rate < -IO_FLOOR_BYTES_PER_S: unknown.append('bucket counters exceed scope total')
         if all(o.get(k) is not None for o in (a,b) for k in ('system_cpu_s','system_io_bytes')):
             c=(b['system_cpu_s']-a['system_cpu_s']-dc)/dt;i=(b['system_io_bytes']-a['system_io_bytes']-dr-dw)/dt
             vm_cpu=c if vm_cpu is None else max(vm_cpu,c);vm_io=i if vm_io is None else max(vm_io,i)
+    first,last=(observations[0],observations[-1]) if observations else ({},{})
+    first_buckets=first.get('buckets') or {}
+    def path_of(name): return (first_buckets.get(name) or {}).get('path')
+    attribution=dict(mode='nested-cgroup',rule='foreign = scope total - harness cgroup - child cgroup, trailing 1 s',
+                     child=path_of('child'),harness=path_of('harness'),system=path_of('system'),controllers=['io','memory'],
+                     reused_existing_layout=(layout or {}).get('reused_existing'),
+                     foreign_cpu_cores_max=cpu_max,foreign_io_bytes_per_s_max=io_max,worst_io_window=io_worst,
+                     child_total=_bucket_total(first,last,'child'),system_total=_bucket_total(first,last,'system'),
+                     harness_total=_bucket_total(first,last,'harness'),windows=io_windows,
+                     per_pid_hits=dict(gating=False,rule='one foreign PID above 0.05 core or 1 MiB/s in one 0.1 s interval',count=len(pid_hits),
+                                       max_cpu_cores=max([h['cpu_cores'] for h in pid_hits],default=0.),max_io_bytes_per_s=max([h['io_bytes_per_s'] for h in pid_hits],default=0.),events=pid_hits))
     return dict(pre_run_s=launch_s-before[0]['monotonic_s'] if before else 0,interval_s=.100,observations=observations,
                 allowlist=list(allowlist),detector_policy=dict(DETECTOR_POLICY),host_id=host_id,allocation=allocation,
                 scope=dict(source='cgroup-v2',path=scope_path,hierarchical=True,statement='container cgroup only; activity elsewhere on the VM is not evaluated',
-                           io_device=io_device,io_device_evidence=io_evidence,cpu_sources=sources,
-                           io_attribution=dict(rule='residual <= max(floor, fraction x allowed-process read+write rate), trailing 1 s',
-                                               floor_bytes_per_s=IO_FLOOR_BYTES_PER_S,fraction=IO_CHILD_FRACTION,windows=io_windows,
-                                               residual_bytes_per_s_max=io_resid_max,window_allowance_bytes_per_s_max=io_allow_max,worst_window=io_worst),
+                           io_device=io_device,io_device_evidence=io_evidence,cpu_sources=sources,attribution=attribution,
                            io_statement='I/O is counted on one block layer (the device under the work directory); stacked devices each count the same read'),
-                unjudged_intervals=unjudged,foreign_process_events=events,
+                unjudged_intervals=0,foreign_process_events=events,
                 vm_context=dict(gating=False,cpu_cores_outside_scope_max=vm_cpu,io_bytes_per_s_outside_scope_max=vm_io,
                                 note='VM-wide /proc/stat and /proc/diskstats; stacked devices are double-counted'),
                 verdict='contaminated' if contaminated else ('unknown' if unknown else 'clean'),reasons=sorted(set(contaminated+unknown)))
