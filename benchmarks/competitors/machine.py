@@ -158,33 +158,124 @@ def load_scope_path(host):
     return host.get('cgroup_mount')
 
 
-def cgroup_load_counters(path):
-    """Container-cgroup CPU and I/O totals (hierarchical, include exited processes)."""
-    out=dict(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None,cgroup_cpu_stat=None,cgroup_io_stat=None,missing=[])
+def parse_io_stat(text):
+    """io.stat text to {'maj:min': (rbytes, wbytes)}; absent keys count as zero."""
+    out={}
+    for line in text.splitlines():
+        fields=line.split()
+        if not fields: continue
+        kv=dict(t.split('=',1) for t in fields[1:] if '=' in t)
+        out[fields[0]]=(int(kv.get('rbytes',0)),int(kv.get('wbytes',0)))
+    return out
+
+
+def resolve_io_device(work_path, mountinfo, io_stat, *, stat_dev=None):
+    """Pick the ONE block layer whose io.stat row is counted: the device under the measured work directory.
+
+    Stacked block devices (a loop device on a loop device, as on Codespaces) each count the same read in
+    io.stat, so summing rows overstates I/O. The device that holds the filesystem of the work directory is the
+    layer whose bytes match the processes' own /proc/<pid>/io. Resolution order: the directory's st_dev, then
+    the major:minor of the longest mount point that contains it. Returns (device, evidence); device is None
+    when the result is not a row of io.stat (ambiguous), and the load verdict is then unknown.
+    """
+    rows=parse_io_stat(io_stat or '')
+    path=os.path.realpath(work_path);evidence=dict(work_path=path,candidates=sorted(rows),source=None,mountinfo_line=None)
+    if stat_dev is None:
+        try: dev=os.stat(path).st_dev;stat_dev=f'{os.major(dev)}:{os.minor(dev)}'
+        except OSError: stat_dev=None
+    if stat_dev in rows: evidence['source']='st_dev';return stat_dev,evidence
+    best=None
+    for line in (mountinfo or '').splitlines():
+        fields=line.split(' - ')[0].split()
+        if len(fields)<5: continue
+        mount=fields[4]
+        if path==mount or path.startswith(mount.rstrip('/')+'/'):
+            if best is None or len(mount)>=len(best[0]): best=(mount,fields[2],line)
+    if best and best[1] in rows:
+        evidence.update(source='mountinfo',mountinfo_line=best[2]);return best[1],evidence
+    evidence['reason']=f'work directory device {stat_dev or best and best[1]} is not an io.stat row'
+    return None,evidence
+
+
+def cgroup_load_counters(path, io_device=None):
+    """Container-cgroup CPU total and ONE block layer's I/O (hierarchical, include exited processes)."""
+    out=dict(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None,cgroup_cpu_stat=None,cgroup_io_stat=None,io_device=io_device,missing=[])
     path=Path(path)
     try:
         text=(path/'cpu.stat').read_text();out['cgroup_cpu_stat']=text
         out['cgroup_cpu_s']=int(next(l.split()[1] for l in text.splitlines() if l.startswith('usage_usec')))/1e6
     except (OSError,ValueError,StopIteration,IndexError) as exc: out['cgroup_cpu_s']=None;out['missing'].append(f'cpu.stat: {exc!r}')
     try:
-        text=(path/'io.stat').read_text();out['cgroup_io_stat']=text;r=w=0
-        for line in text.splitlines():
-            kv=dict(t.split('=',1) for t in line.split()[1:] if '=' in t)
-            r+=int(kv.get('rbytes',0));w+=int(kv.get('wbytes',0))
-        out['cgroup_io_read_bytes'],out['cgroup_io_write_bytes']=r,w
+        text=(path/'io.stat').read_text();out['cgroup_io_stat']=text
+        if io_device is None: out['missing'].append('io.stat: block layer unresolved')
+        else:
+            rows=parse_io_stat(text)
+            # An idle device may be absent from io.stat until its first I/O: that is zero, not unknown.
+            out['cgroup_io_read_bytes'],out['cgroup_io_write_bytes']=rows.get(io_device,(0,0))
     except (OSError,ValueError) as exc: out['missing'].append(f'io.stat: {exc!r}')
     return out
 
 
-def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None):
+class SnapshotReader:
+    """load_snapshot with the I/O layer resolved once, a host probe that re-reads only volatile files."""
+    def __init__(self, *, work_path=REPO_ROOT, proc_root='/proc', host_probe=None):
+        self.work_path,self.proc_root=work_path,Path(proc_root);self.io_device=None;self.io_evidence=None
+        self.host_probe=host_probe or CachedHostProbe(proc_root=proc_root)
+
+    def __call__(self):
+        host=self.host_probe();scope=load_scope_path(host)
+        if self.io_evidence is None and scope:
+            try:
+                mountinfo=(self.proc_root/'self/mountinfo').read_text();io_stat=(Path(scope)/'io.stat').read_text()
+                self.io_device,self.io_evidence=resolve_io_device(self.work_path,mountinfo,io_stat)
+            except OSError as exc: self.io_evidence=dict(reason=repr(exc))
+        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device)
+        snap['io_device_evidence']=self.io_evidence
+        return snap
+
+
+class CachedHostProbe:
+    """host_identity once; later calls re-read only boot id, cgroup membership and the allocation files."""
+    VOLATILE=('cpu.max','cpuset.cpus.effective','memory.max','memory.high')
+
+    def __init__(self, *, proc_root='/proc'):
+        self.proc_root=Path(proc_root);self.base=None
+
+    def __call__(self):
+        if self.base is None: self.base=host_identity(proc_root=self.proc_root);return self.base
+        host=dict(self.base);raw=dict(host['raw_evidence']);root=self.proc_root
+        for key,path in (('boot',root/'sys/kernel/random/boot_id'),('container',root/'self/cgroup')):
+            try: raw[key]=path.read_text()
+            except OSError: raw[key]=None
+        mount=host['cgroup_mount']
+        for key in self.VOLATILE:
+            try: raw[key]=(Path(mount)/key).read_text().strip() if mount else None
+            except OSError: raw[key]=None
+        host['raw_evidence']=raw
+        host['host_id']=hashlib.sha256((raw['boot']+'\n'+raw['container']).encode()).hexdigest() if raw['boot'] and raw['container'] else None
+        quota=raw['cpu.max'];host['cpu_quota']={'raw':quota} if quota else None;host['cpuset']=raw['cpuset.cpus.effective']
+        host['memory_limits']={'max':raw['memory.max'],'high':raw['memory.high']} if raw['memory.max'] else None
+        return host
+
+
+def read_process_cpu(entry, tail, hz):
+    """Whole-process CPU seconds and its source: schedstat run time (ns), else tick-rounded stat."""
+    try:
+        if int(tail[17])==1: ns=int((entry/'schedstat').read_text().split()[0])
+        else: ns=sum(int((t/'schedstat').read_text().split()[0]) for t in (entry/'task').iterdir())
+        return ns/1e9,'schedstat'
+    except (OSError,ValueError,IndexError): return (int(tail[11])+int(tail[12]))/hz,'stat'
+
+
+def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None):
     root=Path(proc_root);host=host_probe();missing=[]
     result=dict(monotonic_s=clock(),host_id=host['host_id'],allocation={k:host[k] for k in ('affinity','cpu_quota','cpuset','memory_limits')},
                 processes={},complete=True,missing=missing)
     scope=cgroup_root or load_scope_path(host);result['scope_path']=str(scope) if scope else None
     if scope:
-        counters=cgroup_load_counters(scope);missing.extend(counters.pop('missing'));result.update(counters)
+        counters=cgroup_load_counters(scope,io_device);missing.extend(counters.pop('missing'));result.update(counters)
     else:
-        result.update(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None);missing.append('load scope cgroup unresolved')
+        result.update(cgroup_cpu_s=None,cgroup_io_read_bytes=None,cgroup_io_write_bytes=None,io_device=io_device);missing.append('load scope cgroup unresolved')
     for key,file in (('proc_stat','stat'),('loadavg','loadavg'),('diskstats','diskstats')):
         try: result[key]=(root/file).read_text()
         except OSError as exc: result[key]=None;missing.append(str(exc))
@@ -209,8 +300,9 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
         try:
             stat=(entry/'stat').read_text();tail=stat[stat.rfind(')')+2:].split()
             io={k:int(v) for k,v in (line.split(':') for line in (entry/'io').read_text().splitlines())}
+            cpu_s,cpu_source=read_process_cpu(entry,tail,hz)
             result['processes'][entry.name]=dict(name=stat[stat.find('(')+1:stat.rfind(')')],starttime=int(tail[19]),
-                                                cpu_s=(int(tail[11])+int(tail[12]))/hz,io_bytes=io['read_bytes']+io['write_bytes'],
+                                                cpu_s=cpu_s,cpu_source=cpu_source,io_bytes=io['read_bytes']+io['write_bytes'],
                                                 read_bytes=io['read_bytes'],write_bytes=io['write_bytes'])
         except FileNotFoundError: missing.append(f'process {entry.name} disappeared during inventory')
         except (OSError,ValueError,IndexError,KeyError) as exc: missing.append(f'process {entry.name}: {exc}')
@@ -238,6 +330,11 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     if require_child_cgroup:
         base=(scope_path or '').rstrip('/')
         if not scope_path or not child_cgroup or not (child_cgroup==scope_path or child_cgroup.startswith(base+'/')): unknown.append('measured child outside load scope')
+    devices={o.get('io_device') for o in observations}
+    if len(devices)>1: unknown.append('I/O block layer changed')
+    io_device=next(iter(devices)) if len(devices)==1 else None
+    io_evidence=next((o['io_device_evidence'] for o in observations if o.get('io_device_evidence')),None)
+    sources=sorted({p.get('cpu_source') or 'stat' for o in observations for p in o['processes'].values()})
     allowed={str(i) for i in allowed_pids};window=[];events=[];unjudged=0;vm_cpu=vm_io=None
     for a,b in zip(observations,observations[1:]):
         dt=b['monotonic_s']-a['monotonic_s']
@@ -248,6 +345,7 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
             if new and (not old or old['starttime']!=new['starttime']):
                 acpu+=new['cpu_s'];ar+=new['read_bytes'];aw+=new['write_bytes']
             elif old and new:
+                if old.get('cpu_source')!=new.get('cpu_source'): unknown.append('cpu source changed');continue
                 d=(new['cpu_s']-old['cpu_s'],new['read_bytes']-old['read_bytes'],new['write_bytes']-old['write_bytes'])
                 if min(d)<0: unknown.append('accounting counter reset')
                 else: acpu+=d[0];ar+=d[1];aw+=d[2]
@@ -257,6 +355,7 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
             if pid in allowed: continue
             old=a['processes'].get(pid)
             if not old or old['starttime']!=p['starttime']: event(pid,p,'new');continue
+            if old.get('cpu_source')!=p.get('cpu_source'): unknown.append('cpu source changed');continue
             cpu=p['cpu_s']-old['cpu_s'];io=p['io_bytes']-old['io_bytes']
             if cpu<0 or io<0: unknown.append('accounting counter reset');continue
             if p['name'] in allowlist: continue
@@ -279,7 +378,9 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
             vm_cpu=c if vm_cpu is None else max(vm_cpu,c);vm_io=i if vm_io is None else max(vm_io,i)
     return dict(pre_run_s=launch_s-before[0]['monotonic_s'] if before else 0,interval_s=.100,observations=observations,
                 allowlist=list(allowlist),detector_policy=dict(DETECTOR_POLICY),host_id=host_id,allocation=allocation,
-                scope=dict(source='cgroup-v2',path=scope_path,hierarchical=True,statement='container cgroup only; activity elsewhere on the VM is not evaluated'),
+                scope=dict(source='cgroup-v2',path=scope_path,hierarchical=True,statement='container cgroup only; activity elsewhere on the VM is not evaluated',
+                           io_device=io_device,io_device_evidence=io_evidence,cpu_sources=sources,
+                           io_statement='I/O is counted on one block layer (the device under the work directory); stacked devices each count the same read'),
                 unjudged_intervals=unjudged,foreign_process_events=events,
                 vm_context=dict(gating=False,cpu_cores_outside_scope_max=vm_cpu,io_bytes_per_s_outside_scope_max=vm_io,
                                 note='VM-wide /proc/stat and /proc/diskstats; stacked devices are double-counted'),
@@ -287,17 +388,21 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
 
 
 class LoadObserver:
-    def __init__(self, *, reader=load_snapshot, clock=time.perf_counter, sleep=time.sleep):
-        self.reader,self.clock,self.sleep=reader,clock,sleep
+    def __init__(self, *, reader=None, clock=time.perf_counter, sleep=time.sleep):
+        self.reader,self.clock,self.sleep=reader or SnapshotReader(),clock,sleep
         self.observations=[];self.next_s=None
 
     def poll(self):
         now=self.clock()
         if self.next_s is None or now>=self.next_s-1e-9:
-            self.observations.append(self.reader());self.next_s=now+.100
+            self.observations.append(self.reader())
+            # Anchored schedule: a late poll shortens the next interval instead of shifting every later one.
+            self.next_s=now+.100 if self.next_s is None else max(self.next_s+.100,now+.050)
 
     def baseline(self):
-        start=self.clock();self.poll()
-        while self.clock()-start < 1:
-            self.sleep(min(.100,1-(self.clock()-start)));self.poll()
+        """Poll every 0.1 s until the span from the first observation is strictly more than 1 s, plus one more poll."""
+        self.poll();first=self.observations[-1]['monotonic_s']
+        while self.clock()-first <= 1:
+            self.sleep(max(0,min(.100,self.next_s-self.clock())) or .001);self.poll()
+        self.sleep(max(0,self.next_s-self.clock()));self.poll()
         return self.observations

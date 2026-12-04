@@ -27,13 +27,16 @@ def test_cgroup_load_counters_parse(tmp_path):
     from benchmarks.competitors.machine import cgroup_load_counters
     (tmp_path / 'cpu.stat').write_text('usage_usec 1500000\nuser_usec 1\n')
     (tmp_path / 'io.stat').write_text('8:0 rbytes=10 wbytes=5 rios=1\n8:16 rbytes=1 wbytes=2\n9:0\n')
+    c = cgroup_load_counters(tmp_path, '8:0')
+    assert (c['cgroup_cpu_s'], c['cgroup_io_read_bytes'], c['cgroup_io_write_bytes'], c['missing']) == (1.5, 10, 5, [])
+    assert cgroup_load_counters(tmp_path, '8:16')['cgroup_io_read_bytes'] == 1
     c = cgroup_load_counters(tmp_path)
-    assert (c['cgroup_cpu_s'], c['cgroup_io_read_bytes'], c['cgroup_io_write_bytes'], c['missing']) == (1.5, 11, 7, [])
+    assert c['cgroup_io_read_bytes'] is None and c['missing']
     (tmp_path / 'io.stat').write_text('')
-    c = cgroup_load_counters(tmp_path)
+    c = cgroup_load_counters(tmp_path, '8:0')
     assert (c['cgroup_io_read_bytes'], c['cgroup_io_write_bytes']) == (0, 0)
     (tmp_path / 'io.stat').unlink()
-    c = cgroup_load_counters(tmp_path)
+    c = cgroup_load_counters(tmp_path, '8:0')
     assert c['cgroup_io_read_bytes'] is None and c['cgroup_io_write_bytes'] is None and c['missing']
     (tmp_path / 'cpu.stat').unlink()
     c = cgroup_load_counters(tmp_path)
@@ -56,10 +59,11 @@ def test_load_snapshot_reads_scope(tmp_path):
     (cg / 'cpu.stat').write_text('usage_usec 2000000\n')
     (cg / 'io.stat').write_text('8:0 rbytes=100 wbytes=50\n')
     host = dict(host_id='h', affinity=[0], cpu_quota=None, cpuset=None, memory_limits=None, missing={}, raw_evidence={})
-    snap = load_snapshot(proc_root=proc, host_probe=lambda: host, cgroup_root=cg)
+    snap = load_snapshot(proc_root=proc, host_probe=lambda: host, cgroup_root=cg, io_device='8:0')
     assert (snap['scope_path'], snap['cgroup_cpu_s'], snap['cgroup_io_read_bytes'], snap['cgroup_io_write_bytes']) == (str(cg), 2.0, 100, 50)
     pr = snap['processes']['7']
     assert (pr['read_bytes'], pr['write_bytes'], pr['io_bytes']) == (11, 22, 33)
+    assert pr['cpu_source'] == 'stat' and pr['cpu_s'] == 0.03  # no schedstat file: tick fallback, recorded
     (cg / 'io.stat').unlink()
     snap = load_snapshot(proc_root=proc, host_probe=lambda: host, cgroup_root=cg)
     assert snap['complete'] is False
