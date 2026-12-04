@@ -60,6 +60,8 @@ def _move_all(src, dst):
             except ProcessLookupError: pass
             except OSError as exc:
                 if exc.errno not in (errno.ESRCH,): raise
+    left=_pids(src/'cgroup.procs')
+    if left: raise OSError(errno.EBUSY,f'{src} still holds {len(left)} processes')
 
 
 def setup(root, *, proc_root='/proc') -> dict:
@@ -123,16 +125,22 @@ def remove_child(path) -> dict:
 def teardown(root) -> dict:
     root=Path(root)
     if not (root/SYSTEM).exists(): return dict(done=False,reason='layout was not ours (no init cgroup)')
+    for d in root.glob(CHILD_PREFIX+'*'):
+        try: d.rmdir()
+        except OSError as exc: return dict(done=False,reason=f'children: {d.name}: {exc!r}')
+    # A cgroup with controllers in subtree_control cannot hold processes, so the controllers go first.
+    try: (root/'cgroup.subtree_control').write_text('-io -memory')
+    except OSError as exc:
+        busy=[p.name for p in root.iterdir() if p.is_dir() and (_read(p/'cgroup.subtree_control') or '').strip()]
+        return dict(done=False,reason=f'controllers: {exc!r}; sub-cgroups with controllers: {busy}')
     try:
         for name in (SYSTEM,HARNESS):
             if (root/name).exists(): _move_all(root/name,root)
-        for d in [*root.glob(CHILD_PREFIX+'*'),root/HARNESS,root/SYSTEM]:
-            try: d.rmdir()
-            except OSError: pass
-        # Remove the directories first: a controller stays busy while sub-cgroups use it.
-        try: (root/'cgroup.subtree_control').write_text('-io -memory')
-        except OSError as exc: return dict(done=False,reason=repr(exc))
-    except OSError as exc: return dict(done=False,reason=repr(exc))
+    except OSError as exc: return dict(done=False,reason=f'move: {exc!r}')
+    for name in (HARNESS,SYSTEM):
+        try: (root/name).rmdir()
+        except FileNotFoundError: pass
+        except OSError as exc: return dict(done=False,reason=f'remove: {name}: {exc!r}; pids {_pids(root/name/"cgroup.procs")}')
     return dict(done=True,reason='')
 
 

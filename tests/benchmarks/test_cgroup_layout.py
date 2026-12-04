@@ -76,3 +76,88 @@ def test_allocation_mount_and_host_identity(tmp_path):
     (proc / 'self/mountinfo').write_text(f'1 2 0:3 / {root} rw - cgroup2 cgroup rw\n')
     host = host_identity(proc_root=proc)
     assert host['missing'] == {} and host['cpu_quota'] == {'raw': 'max 100000'} and host['cpuset'] == '0-3'
+
+
+def _teardown_tree(tmp_path, child_pid=''):
+    root = tmp_path / 'td'
+    for name, pid in (('init', '11'), ('chilmesh-harness', '22'), ('chilmesh-child-x', child_pid)):
+        (root / name).mkdir(parents=True)
+        (root / name / 'cgroup.procs').write_text(pid)
+    (root / 'cgroup.procs').write_text('')
+    (root / 'cgroup.subtree_control').write_text('io memory')
+    return root
+
+
+def _fake_kernel(monkeypatch, root, log, *, busy_controllers=False):
+    """write_text logs; a procs write moves the pid out of its source; rmdir tolerates fake files."""
+    real_write = type(root).write_text
+    real_rmdir = type(root).rmdir
+
+    def write_text(self, text, *a, **kw):
+        log.append((self.name, self.parent.name, text))
+        if self.name == 'cgroup.subtree_control' and busy_controllers:
+            raise OSError(16, 'busy')
+        if self == root / 'cgroup.procs':
+            for d in root.iterdir():
+                f = d / 'cgroup.procs'
+                if d.is_dir() and f.exists() and text in f.read_text().split():
+                    real_write(f, '')
+        return real_write(self, text, *a, **kw)
+
+    def rmdir(self):
+        log.append(('rmdir', self.name, ''))
+        for f in self.iterdir():
+            f.unlink()
+        real_rmdir(self)
+
+    monkeypatch.setattr(type(root), 'write_text', write_text)
+    monkeypatch.setattr(type(root), 'rmdir', rmdir)
+
+
+def test_teardown_disables_controllers_before_moving(tmp_path, monkeypatch):
+    root = _teardown_tree(tmp_path)
+    log = []
+    _fake_kernel(monkeypatch, root, log)
+    out = cgroups.teardown(root)
+    assert out['done'] is True, out
+    names = [(n, p) for n, p, _ in log]
+    ctl = names.index(('cgroup.subtree_control', 'td'))
+    moves = [i for i, (n, p) in enumerate(names) if (n, p) == ('cgroup.procs', 'td')]
+    assert moves and ctl < moves[0]
+    rm = [i for i, (n, p) in enumerate(names) if n == 'rmdir' and p in ('init', 'chilmesh-harness')]
+    assert len(rm) == 2 and min(rm) > moves[-1]
+
+
+def test_teardown_reports_stage_on_busy(tmp_path, monkeypatch):
+    root = _teardown_tree(tmp_path)
+    log = []
+    _fake_kernel(monkeypatch, root, log, busy_controllers=True)
+    out = cgroups.teardown(root)
+    assert out['done'] is False and out['reason'].startswith('controllers:')
+    assert not [1 for n, p, _ in log if (n, p) == ('cgroup.procs', 'td')]
+
+
+def test_teardown_refuses_populated_child(tmp_path, monkeypatch):
+    root = _teardown_tree(tmp_path, child_pid='33')
+    log = []
+    _fake_kernel(monkeypatch, root, log)
+    real_rmdir = type(root).rmdir
+
+    def rmdir(self):
+        if self.name.startswith('chilmesh-child-'):
+            raise OSError(16, 'busy')
+        real_rmdir(self)
+    monkeypatch.setattr(type(root), 'rmdir', rmdir)
+    out = cgroups.teardown(root)
+    assert out['done'] is False and out['reason'].startswith('children:')
+
+
+def test_move_all_raises_when_source_stays_populated(tmp_path, monkeypatch):
+    src, dst = tmp_path / 'a', tmp_path / 'b'
+    for d in (src, dst):
+        d.mkdir()
+    (src / 'cgroup.procs').write_text('5')
+    monkeypatch.setattr(cgroups.time, 'sleep', lambda s: None, raising=False)
+    with pytest.raises(OSError) as ei:
+        cgroups._move_all(src, dst)
+    assert ei.value.errno == 16
