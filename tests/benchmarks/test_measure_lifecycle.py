@@ -158,3 +158,38 @@ def test_final_observation_taken_at_reap_before_controller_json(tmp_path):
 
     M.run_measured([sys.executable, '-c', 'pass'], timeout_s=2, repeat_id='r', artifact_dir=tmp_path, load_observer=Fake())
     assert calls.count(('final', False)) == 1 and sum(1 for c in calls if c != 'poll') == 1
+
+
+def _sleeper_run(tmp_path, observer, log):
+    def sample(pid, **kw):
+        log.append(('s', time.perf_counter()))
+        return M.read_rss_sample(pid, **kw)
+    return M.run_measured([sys.executable, '-c', 'import time;time.sleep(.3)'], timeout_s=5, repeat_id='r',
+                          sample_reader=sample, artifact_dir=tmp_path, load_observer=observer)
+
+
+def test_load_poll_follows_an_rss_sample(tmp_path):
+    log = []
+
+    class Obs:
+        def poll(self): log.append(('o', time.perf_counter()))
+
+    _sleeper_run(tmp_path, Obs(), log)
+    polls = [i for i, e in enumerate(log) if e[0] == 'o']
+    assert polls
+    for i in polls:
+        assert i > 0 and log[i - 1][0] == 's' and log[i][1] - log[i - 1][1] < 0.003
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='needs procfs RSS samples')
+def test_slow_observation_keeps_rss_gaps_under_limit(tmp_path):
+    log, n = [], [0]
+
+    class Obs:
+        def poll(self):
+            n[0] += 1
+            if n[0] % 10 == 0: time.sleep(.012)
+
+    _sleeper_run(tmp_path, Obs(), log)
+    times = [t for k, t in log if k == 's']
+    assert max(b - a for a, b in zip(times, times[1:])) <= 0.020

@@ -288,9 +288,11 @@ class SnapshotReader:
         return host,scope
 
     def __call__(self):
+        t0=time.perf_counter()
         host,scope=self.resolve()
         snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets)
         snap['io_device_evidence']=self.io_evidence
+        snap['observation_span_s']=time.perf_counter()-t0
         return snap
 
 
@@ -511,7 +513,8 @@ def evaluate_load(observations, *, launch_s, host_id, allocation, allowlist=IDLE
     root_total=None if any(first.get(k) is None or last.get(k) is None for k in ('cgroup_cpu_s','cgroup_io_read_bytes','cgroup_io_write_bytes')) else dict(
         cpu_s=last['cgroup_cpu_s']-first['cgroup_cpu_s'],io_read_bytes=last['cgroup_io_read_bytes']-first['cgroup_io_read_bytes'],io_write_bytes=last['cgroup_io_write_bytes']-first['cgroup_io_write_bytes'])
     unattributed=None if root_total is None or any(t is None for t in totals) else {k:root_total[k]-sum(t[k] for t in totals) for k in root_total}
-    attribution=dict(mode='nested-cgroup',rule='foreign = scope total - harness cgroup - child cgroup, trailing 1 s',
+    obs_spans=[o['observation_span_s'] for o in observations if o.get('observation_span_s') is not None]
+    attribution=dict(mode='nested-cgroup',observation_span_s_max=max(obs_spans) if obs_spans else None,rule='foreign = scope total - harness cgroup - child cgroup, trailing 1 s',
                      child=path_of('child'),harness=path_of('harness'),system=path_of('system'),controllers=['io','memory'],
                      reused_existing_layout=(layout or {}).get('reused_existing'),
                      foreign_cpu_cores_max=cpu_max,foreign_io_bytes_per_s_max=io_max,worst_io_window=io_worst,

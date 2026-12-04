@@ -193,8 +193,8 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                 samples.pop();usage=usage_now;proc.returncode=os.waitstatus_to_exitcode(status)
                                 termination['reap_diagnostics']={'reaped':True};break
                         limit=limit_trigger(now-launch,s['rss_bytes'],wall_s=timeout_s,rss_bytes=rss_limit_bytes)
+                        if load_observer is not None: load_observer.poll()  # right after a sample: the observation gets the whole 10 ms
                     else: limit=limit_trigger(now-launch,None,wall_s=timeout_s,rss_bytes=rss_limit_bytes)
-                    if load_observer is not None: load_observer.poll()
                     if limit: break
                     if state:
                         for key,_ in sel.select(0):
