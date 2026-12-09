@@ -1,0 +1,85 @@
+name: Fair benchmark (small meshes, trial)
+
+# Trial of the spec 007 fair comparison on a free standard hosted runner.
+# Manual only. Runs on ubuntu-latest (free for public repositories); no larger
+# runner, self-hosted runner or cloud VM is used. The harness runs inside a
+# privileged container with a private cgroup namespace so the cgroup layout
+# matches the Codespace prep container (docker/Dockerfile.fair).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke = Shinnecock only; full = Shinnecock, ENPAC2003, WNAT_Hagen"
+        type: choice
+        options: [smoke, full]
+        default: smoke
+
+permissions:
+  contents: read
+
+jobs:
+  fair-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      IMAGE: chilmesh-fair
+      NAME: fair
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build prep image
+        run: docker build -f docker/Dockerfile.fair -t "$IMAGE" .
+
+      - name: Start privileged container
+        run: |
+          docker run -d --name "$NAME" --privileged --cgroupns=private \
+            -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e NUMEXPR_NUM_THREADS=1 \
+            "$IMAGE"
+          docker exec "$NAME" bash -c 'cat /proc/self/cgroup; nproc; free -b | head -2; uname -r'
+
+      - name: Prepare, preflight and run
+        env:
+          VALENCE_TOKEN: ${{ secrets.VALENCE_TOKEN }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$MODE" = full ]; then
+            MESHES="ShinnecockInlet_coarse.14 EasternPacific_ENPAC2003.14 WNAT_Hagen.14"
+          else
+            MESHES="ShinnecockInlet_coarse.14"
+          fi
+          # One exec so every step shares the harness cgroup layout. Token is
+          # forwarded by name only and is never printed.
+          docker exec -i -e VALENCE_TOKEN -e MESHES="$MESHES" -e CHILMESH_RUN_BENCH=1 \
+            -w /workspace "$NAME" bash -s <<'INNER'
+          set -uo pipefail
+          export CHILMESH_FAIR_PYTHON=/usr/local/bin/python3.11
+          py=$CHILMESH_FAIR_PYTHON
+          D=/workspace/.scratch/fair/campaign
+          mkdir -p "$D"
+          $py -m benchmarks.competitors.cgroups setup || exit 1
+          mesh_args=()
+          for m in $MESHES; do mesh_args+=(--mesh "$m"); done
+          $py -m benchmarks.competitors.scripts.prepare_fair_campaign --out-dir "$D" "${mesh_args[@]}" || exit 1
+          bash benchmarks/competitors/scripts/run_fair_codespace.sh --preflight --manifest "$D/campaign.json" --out "$D/run" || echo "preflight exit $?"
+          rm -rf "$D/run/.controller-lock"
+          bash benchmarks/competitors/scripts/run_fair_codespace.sh --run --manifest "$D/campaign.json" --out "$D/run"
+          echo "run exit $?"
+          $py -m benchmarks.competitors fair-report --campaign "$D/run" > "$D/report.md" 2>&1 || true
+          $py -m benchmarks.competitors.cgroups teardown || true
+          INNER
+
+      - name: Collect results
+        if: always()
+        run: |
+          mkdir -p out
+          docker exec "$NAME" tar -C /workspace/.scratch/fair -cz campaign 2>/dev/null | tar -xz -C out || true
+          docker logs "$NAME" > out/container.log 2>&1 || true
+          # Never publish downloaded Valence meshes; keep evidence only.
+          rm -rf out/campaign/meshes out/campaign/converted
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fair-bench-${{ inputs.mode }}-${{ github.run_id }}
+          path: out
+          retention-days: 7
