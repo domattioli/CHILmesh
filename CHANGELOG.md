@@ -14,6 +14,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `CHILmesh.interior_angles` uses `atan2` instead of `arccos`, so corners near 180 degrees keep full precision (an element with a corner 3e-9 degrees from straight was off by 7e-3 degrees). The new keyword `reflex=True` reports reflex corners of non-convex quads above 180 degrees, in [0, 360), per element orientation. The default output stays in [0, 180] ([#322](https://github.com/domattioli/CHILmesh/issues/322)).
 
 ### Changed
+- Corner angles of zero-length edges now read 0 degrees where they used to read 90 (the old epsilon guard is gone). Quality metrics follow: `min_angle` of a quad with a repeated vertex drops from 45 to 0 degrees, and `max_angle` of a collapsed quad drops from 90 to 0 degrees.
 - `chilmesh-cpp` 0.6.1: ships the 1.7.0 licence text and the Python 3.11 floor. macOS arm64 wheels now build on `macos-15`, since the `macos-14` runner no longer starts.
 
 ## [1.7.0] — 2026-11-14

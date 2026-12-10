@@ -95,3 +95,15 @@ def test_reflex_matches_default_on_convex_and_triangles():
     quad = _quad_mesh([(0, 0), (2, 0), (2, 1), (0, 1)])
     np.testing.assert_allclose(quad.interior_angles(reflex=True), 90.0)
     np.testing.assert_allclose(quad.interior_angles(), 90.0)
+
+
+def test_zero_length_edge_corner_angles_read_zero():
+    """Repeated vertex: corners at a zero-length edge read 0, not 90 (old epsilon)."""
+    from chilmesh.CHILmesh import CHILmesh
+    from chilmesh.quality import _quad_quality
+
+    quad = [(0, 0), (1, 0), (1, 0), (0, 1)]
+    xy = np.array(quad, dtype=float)[None]
+    np.testing.assert_allclose(CHILmesh._corner_angles(xy)[0], [90, 0, 0, 45], atol=1e-9)
+    v = [np.array(p, dtype=float) for p in quad]
+    assert _quad_quality(*v, "min_angle") == 0.0

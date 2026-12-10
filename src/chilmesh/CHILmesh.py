@@ -1821,7 +1821,9 @@ class CHILmesh(CHILmeshPlotMixin):
                 between the two edges, in [0, 180]. If True, each element is
                 read counter-clockwise (clockwise elements are mirrored) and a
                 reflex corner of a non-convex quad is reported above 180, in
-                [0, 360).
+                [0, 360). The polygon must be simple (no bowtie, nonzero
+                area); otherwise the orientation sign, and so the reflex
+                result, is arbitrary.
 
         Returns:
             Array of interior angles (degrees) with shape (n_elems, 3) for
