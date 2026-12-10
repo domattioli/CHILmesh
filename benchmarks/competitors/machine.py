@@ -184,13 +184,23 @@ def parse_io_stat(text):
     return out
 
 
-def resolve_io_device(work_path, mountinfo, io_stat, *, stat_dev=None):
+def _parent_disk(dev, sys_root='/sys'):
+    """MAJ:MIN of the whole disk holding partition `dev`, or None when `dev` is not a partition."""
+    try:
+        node=(Path(sys_root)/'dev'/'block'/dev).resolve()
+        if not (node/'partition').exists(): return None
+        return (node.parent/'dev').read_text().strip()
+    except OSError: return None
+
+
+def resolve_io_device(work_path, mountinfo, io_stat, *, stat_dev=None, sys_root='/sys'):
     """Pick the ONE block layer whose io.stat row is counted: the device under the measured work directory.
 
     Stacked block devices (a loop device on a loop device, as on Codespaces) each count the same read in
     io.stat, so summing rows overstates I/O. The device that holds the filesystem of the work directory is the
     layer whose bytes match the processes' own /proc/<pid>/io. Resolution order: the directory's st_dev, then
-    the major:minor of the longest mount point that contains it. Returns (device, evidence); device is None
+    the major:minor of the longest mount point that contains it, then (for a partition) its parent whole disk
+    through sysfs, since io.stat lists only whole disks. Returns (device, evidence); device is None
     when the result is not a row of io.stat (ambiguous), and the load verdict is then unknown.
     """
     rows=parse_io_stat(io_stat or '')
@@ -208,6 +218,10 @@ def resolve_io_device(work_path, mountinfo, io_stat, *, stat_dev=None):
             if best is None or len(mount)>=len(best[0]): best=(mount,fields[2],line)
     if best and best[1] in rows:
         evidence.update(source='mountinfo',mountinfo_line=best[2]);return best[1],evidence
+    for cand in (stat_dev, best and best[1]):
+        parent=_parent_disk(cand,sys_root) if cand else None
+        if parent and parent in rows:
+            evidence.update(source='parent-disk',partition=cand,mountinfo_line=best[2] if best else None);return parent,evidence
     evidence['reason']=f'work directory device {stat_dev or best and best[1]} is not an io.stat row'
     return None,evidence
 

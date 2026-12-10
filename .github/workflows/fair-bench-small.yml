@@ -4,7 +4,9 @@ name: Fair benchmark (small meshes, trial)
 # Manual only. Runs on ubuntu-latest (free for public repositories); no larger
 # runner, self-hosted runner or cloud VM is used. The harness runs inside a
 # privileged container with a private cgroup namespace so the cgroup layout
-# matches the Codespace prep container (docker/Dockerfile.fair).
+# matches the Codespace prep container (docker/Dockerfile.fair). The checkout is
+# bind-mounted at /workspace so the work directory sits on the host disk, not on
+# docker overlay (overlay has no io.stat row, so the load gate would be unknown).
 on:
   workflow_dispatch:
     inputs:
@@ -33,6 +35,7 @@ jobs:
       - name: Start privileged container
         run: |
           docker run -d --name "$NAME" --privileged --cgroupns=private \
+            -v "$GITHUB_WORKSPACE":/workspace \
             -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e NUMEXPR_NUM_THREADS=1 \
             "$IMAGE"
           docker exec "$NAME" bash -c 'cat /proc/self/cgroup; nproc; free -b | head -2; uname -r'
