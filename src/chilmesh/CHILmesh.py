@@ -3384,6 +3384,20 @@ def _quad_corners_ok(px, py) -> bool:
     return True
 
 
+def _fort14_hdr_ibtype(hdr: list):
+    """IBTYPE from a boundary header's second token, or None.
+
+    A missing or non-integer token (``75 ! Number of nodes``, ``292 = ...``)
+    is trailing prose, so IBTYPEE is absent. (#334)
+    """
+    if len(hdr) < 2:
+        return None
+    try:
+        return int(hdr[1])
+    except ValueError:
+        return None
+
+
 def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict) -> int:
     """Parse the NOPE block, appending to ``segments``; returns the next index.
 
@@ -3396,7 +3410,7 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict)
     for _ in range(nope):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = int(hdr[1]) if len(hdr) > 1 else None  # IBTYPEE (#309)
+        ibtype = _fort14_hdr_ibtype(hdr)  # IBTYPEE (#309)
         nodes, i = _read_fort14_node_list(lines, i, n_seg)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
@@ -3409,7 +3423,7 @@ def _read_fort14_flow_segments(lines: list, i: int, segments: list) -> int:
     for _ in range(nbou):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = int(hdr[1]) if len(hdr) > 1 else None
+        ibtype = _fort14_hdr_ibtype(hdr)
         nodes, i = _read_fort14_node_list(lines, i, n_seg)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
