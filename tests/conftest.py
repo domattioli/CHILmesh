@@ -61,3 +61,38 @@ def fresh_mesh(request):
 def fixture_name(request):
     """Yield the bare fixture name for tests that want to load it lazily."""
     return request.param
+
+
+# --- big meshes for perf equivalence tests (never committed) ----------------
+BIG_MESH_NAMES = [
+    "ShinnecockInlet_coarse.14",
+    "WNAT_Hagen.14",
+    "EasternPacific_ENPAC2003.14",
+]
+_BIG_CACHE: dict = {}
+
+
+@pytest.fixture(params=BIG_MESH_NAMES)
+def big_mesh_path(request):
+    """Path of a large fort.14 read from ``CHILMESH_BIG_MESH_DIR``; skip if absent."""
+    import os
+    from pathlib import Path
+
+    root = os.environ.get("CHILMESH_BIG_MESH_DIR")
+    if not root:
+        pytest.skip("CHILMESH_BIG_MESH_DIR is not set")
+    p = Path(root) / request.param
+    if not p.is_file():
+        pytest.skip(f"{p} not found")
+    return p
+
+
+@pytest.fixture
+def big_mesh(big_mesh_path):
+    """Cached big mesh (adjacencies built, no layers). Call ``.copy()`` to mutate."""
+    from chilmesh import CHILmesh
+
+    if big_mesh_path not in _BIG_CACHE:
+        _BIG_CACHE[big_mesh_path] = CHILmesh.read_from_fort14(
+            big_mesh_path, compute_layers=False, compute_adjacencies=True)
+    return _BIG_CACHE[big_mesh_path]

@@ -23,6 +23,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Corner angles of zero-length edges now read 0 degrees where they used to read 90 (the old epsilon guard is gone). Quality metrics follow: `min_angle` of a quad with a repeated vertex drops from 45 to 0 degrees, and `max_angle` of a collapsed quad drops from 90 to 0 degrees.
 - `chilmesh-cpp` 0.6.1: ships the 1.7.0 licence text and the Python 3.11 floor. macOS arm64 wheels now build on `macos-15`, since the `macos-14` runner no longer starts.
 
+### Performance
+
 ## [1.7.0] — 2026-11-14
 
 ### Fixed
