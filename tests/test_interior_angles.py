@@ -47,3 +47,51 @@ def test_quad_angles_no_nan_on_degenerate_quad():
     # And the quality computation must still zero this element out.
     quality, _, _ = mesh.elem_quality()
     assert quality[0] == 0.0, f"elem_quality should reject degenerate quad, got {quality[0]}"
+
+
+# ---- #322: atan2 precision near 180 deg and opt-in reflex corners ----------
+
+def _quad_mesh(pts):
+    pts = np.asarray(pts, dtype=float)
+    pts = np.column_stack([pts, np.zeros(len(pts))]) if pts.shape[1] == 2 else pts
+    return CHILmesh(np.array([[0, 1, 2, 3]]), pts, compute_layers=False, validate=False)
+
+
+def test_near_180_corner_keeps_precision():
+    eps = 1e-9
+    mesh = _quad_mesh([(0, 0), (1, 0), (2, eps), (1, 1)])
+    ang = mesh.interior_angles()[0]
+    # Corner 1 sits between (-1, 0) and (1, eps): 180 deg minus eps radians.
+    deficit = 180.0 - ang[1]
+    assert deficit == pytest.approx(np.degrees(eps), rel=1e-6)
+    assert deficit > 0
+
+
+def test_reflex_quad_default_stays_unsigned():
+    mesh = _quad_mesh([(0, 0), (2, 0), (0.5, 0.5), (0, 2)])
+    ang = mesh.interior_angles()[0]
+    assert ang.max() <= 180.0
+    # The reflex corner is reported by its unsigned edge angle, as before.
+    assert ang[2] == pytest.approx(np.degrees(np.arccos(-0.6)))
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_reflex_quad_reports_above_180(flip):
+    pts = [(0, 0), (2, 0), (0.5, 0.5), (0, 2)]
+    mesh = _quad_mesh(pts[::-1] if flip else pts)
+    ang = mesh.interior_angles(reflex=True)[0]
+    assert ang.sum() == pytest.approx(360.0)
+    assert (ang > 180.0).sum() == 1
+    # Corner (0.5, 0.5): the edge angle is acos(-0.6); the interior side is 360 minus it.
+    assert ang.max() == pytest.approx(360.0 - np.degrees(np.arccos(-0.6)))
+
+
+def test_reflex_matches_default_on_convex_and_triangles():
+    for name in FIXTURES:
+        mesh = getattr(chilmesh.examples, name)()
+        np.testing.assert_allclose(
+            mesh.interior_angles(reflex=True), mesh.interior_angles(), atol=1e-9
+        )
+    quad = _quad_mesh([(0, 0), (2, 0), (2, 1), (0, 1)])
+    np.testing.assert_allclose(quad.interior_angles(reflex=True), 90.0)
+    np.testing.assert_allclose(quad.interior_angles(), 90.0)

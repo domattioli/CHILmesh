@@ -148,11 +148,8 @@ def _quad_quality(
             v_edge1 = v_next - v_curr
             v_edge2 = v_prev - v_curr
 
-            n1 = np.linalg.norm(v_edge1) + 1e-12
-            n2 = np.linalg.norm(v_edge2) + 1e-12
-
-            dot = np.clip(np.dot(v_edge1 / n1, v_edge2 / n2), -1.0, 1.0)
-            angles_deg[j] = np.degrees(np.arccos(dot))
+            # atan2 stays accurate near 180 deg, matching CHILmesh.interior_angles
+            angles_deg[j] = np.degrees(np.arctan2(abs(v_edge1[0] * v_edge2[1] - v_edge1[1] * v_edge2[0]), np.dot(v_edge1, v_edge2)))
 
         # Check degenerate: angle sum <= 359.99
         if np.sum(angles_deg) <= 359.99:
@@ -178,10 +175,8 @@ def _quad_quality(
             v_prev = verts[(j - 1) % 4]
             v_edge1 = v_next - v_curr
             v_edge2 = v_prev - v_curr
-            n1 = np.linalg.norm(v_edge1) + 1e-12
-            n2 = np.linalg.norm(v_edge2) + 1e-12
-            dot = np.clip(np.dot(v_edge1 / n1, v_edge2 / n2), -1.0, 1.0)
-            angles_deg[j] = np.degrees(np.arccos(dot))
+            # atan2 stays accurate near 180 deg, matching CHILmesh.interior_angles
+            angles_deg[j] = np.degrees(np.arctan2(abs(v_edge1[0] * v_edge2[1] - v_edge1[1] * v_edge2[0]), np.dot(v_edge1, v_edge2)))
         if np.sum(angles_deg) <= 359.99:
             return 1.0
         angle_max = np.max(angles_deg)
@@ -204,10 +199,8 @@ def _quad_quality(
             v_prev = verts[(j - 1) % 4]
             v_edge1 = v_next - v_curr
             v_edge2 = v_prev - v_curr
-            n1 = np.linalg.norm(v_edge1) + 1e-12
-            n2 = np.linalg.norm(v_edge2) + 1e-12
-            dot = np.clip(np.dot(v_edge1 / n1, v_edge2 / n2), -1.0, 1.0)
-            angles[j] = np.arccos(dot)
+            # atan2 stays accurate near 180 deg, matching CHILmesh.interior_angles
+            angles[j] = np.arctan2(abs(v_edge1[0] * v_edge2[1] - v_edge1[1] * v_edge2[0]), np.dot(v_edge1, v_edge2))
         return float(angles.min() if metric == "min_angle" else angles.max())
     else:
         # For other metrics, split quad into two triangles and take min
