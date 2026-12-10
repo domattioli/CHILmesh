@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from test_machine_evidence import observation
@@ -43,6 +45,7 @@ def test_cgroup_load_counters_parse(tmp_path):
     assert c['cgroup_cpu_s'] is None and len(c['missing']) == 2
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='load snapshot calls os.sysconf(SC_CLK_TCK); no Windows equivalent (Linux-only feature)')
 def test_load_snapshot_reads_scope(tmp_path):
     from benchmarks.competitors.machine import load_snapshot
     proc = tmp_path / 'proc'
@@ -143,6 +146,7 @@ def bseries(n=13, root=None, child=None, harness=None, system=None):
 KWB = dict(KW, child_cgroup='/cg/child', require_child_cgroup=True)
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='load snapshot calls os.sysconf(SC_CLK_TCK); no Windows equivalent (Linux-only feature)')
 def test_snapshot_reader_reads_buckets(tmp_path):
     from benchmarks.competitors.machine import SnapshotReader
     proc = tmp_path / 'proc'
@@ -281,6 +285,7 @@ def _fake_host_tree(tmp_path, pids=('7',)):
     return proc, paths, host
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='load snapshot calls os.sysconf(SC_CLK_TCK); no Windows equivalent (Linux-only feature)')
 def test_counters_read_back_to_back(tmp_path, monkeypatch):
     from pathlib import Path
     from benchmarks.competitors.machine import load_snapshot
@@ -306,6 +311,7 @@ def test_bucket_lag_bound():
     assert r['verdict'] == 'clean'
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='load snapshot calls os.sysconf(SC_CLK_TCK); no Windows equivalent (Linux-only feature)')
 def test_inventory_race_is_evidence(tmp_path):
     from benchmarks.competitors.machine import evaluate_load, load_snapshot
     proc, paths, host = _fake_host_tree(tmp_path, pids=('7', '8'))

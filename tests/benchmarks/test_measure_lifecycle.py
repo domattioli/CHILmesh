@@ -162,8 +162,9 @@ def test_final_observation_taken_at_reap_before_controller_json(tmp_path):
 
 def _sleeper_run(tmp_path, observer, log):
     def sample(pid, **kw):
-        log.append(('s', time.perf_counter()))
-        return M.read_rss_sample(pid, **kw)
+        result = M.read_rss_sample(pid, **kw)
+        log.append(('s', time.perf_counter()))  # stamp at return: the gap measures the harness, not the read
+        return result
     return M.run_measured([sys.executable, '-c', 'import time;time.sleep(.3)'], timeout_s=5, repeat_id='r',
                           sample_reader=sample, artifact_dir=tmp_path, load_observer=observer)
 
