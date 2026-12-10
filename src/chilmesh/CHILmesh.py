@@ -53,7 +53,8 @@ class CHILmesh(CHILmeshPlotMixin):
     - Fast Init: Optional layerization for <2s bulk loading (compute_layers=False)
     - Metadata: Node count, element count, element type, bounding box (Valence compatible)
     - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
-    - File I/O: Read/write ADCIRC `.fort.14` (lossless roundtrip) and SMS `.2dm`
+    - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
+      barrier back nodes, heights and coefficients are not kept, see `fort14_io.read_fort14_raw`) and SMS `.2dm`
       (geometry + topology only — boundary/nodestring metadata is not serialized)
     - Analysis: Layers (concentric layer peel), element quality, interior angles
 
@@ -1749,13 +1750,16 @@ class CHILmesh(CHILmeshPlotMixin):
 
         return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
 
-    def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, _progress=None) -> bool:
+    def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False, _progress=None) -> bool:
         """
         Export the current mesh to ADCIRC .fort.14 format.
 
         Parameters:
             filename: Path to save the file
             grid_name: Optional title for the mesh (if None, uses mesh.grid_name or "CHILmesh")
+            strict: If True, raise ``ValueError`` instead of warning when the
+                write would lose data (barrier or weir flow segments, ``NS``
+                nodestring segments). Default False warns with ``UserWarning``.
 
         Returns:
             ``True`` on success.
@@ -1771,11 +1775,11 @@ class CHILmesh(CHILmeshPlotMixin):
             saved = self.grid_name
             self.grid_name = grid_name
             try:
-                write_fort14(self, filename, _progress=_progress)
+                write_fort14(self, filename, strict=strict, _progress=_progress)
             finally:
                 self.grid_name = saved
         else:
-            write_fort14(self, filename, _progress=_progress)
+            write_fort14(self, filename, strict=strict, _progress=_progress)
         return True
 
     @staticmethod
@@ -3422,13 +3426,39 @@ def _read_fort14_boundary_segments(lines: list, i: int) -> tuple:
     return segments, state["present"]
 
 
-def _write_fort14_boundaries(f, mesh) -> None:
+def _fort14_loss_messages(segs) -> list:
+    """Describe the segments a fort.14 write cannot keep (barrier flow, nodestring)."""
+    from .fort14_io import _IBTYPE_1SIDED_BARRIER, _IBTYPE_2SIDED_BARRIER
+    barrier = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
+    hint = "use fort14_io.read_fort14_raw / write_fort14_raw to keep them"
+    msgs = []
+    for k, s in enumerate(segs):
+        if s["kind"] == "flow" and s.get("ibtype") in barrier:
+            msgs.append(
+                f"boundary segment {k} has ibtype {s['ibtype']} (barrier): the back "
+                f"nodes, heights and coefficients are not written; {hint}")
+        elif s["kind"] == "nodestring":
+            msgs.append(
+                f"boundary segment {k} is a nodestring (from a .2dm file) and is "
+                f"dropped: fort.14 has no nodestring record; {hint}")
+    return msgs
+
+
+def _write_fort14_boundaries(f, mesh, strict: bool = False) -> None:
     """Write the NOPE/NBOU block to the open file ``f``.
 
     Always emitted — a canonical fort.14 carries the trailing block even with
     zero open/flow segments (written 0/0/0/0). (#216)
+
+    Barrier flow segments lose their back nodes, heights and coefficients, and
+    ``nodestring`` segments are dropped. Each emits a ``UserWarning``; with
+    ``strict=True`` the first raises ``ValueError`` instead.
     """
     segs = getattr(mesh, 'boundary_segments', None) or []
+    for msg in _fort14_loss_messages(segs):
+        if strict:
+            raise ValueError(f"write_fort14: {msg}")
+        warnings.warn(f"write_fort14: {msg}", UserWarning, stacklevel=2)
     open_segs = [s for s in segs if s["kind"] == "open"]
     flow_segs = [s for s in segs if s["kind"] == "flow"]
 
@@ -3461,13 +3491,16 @@ def _write_fort14_boundaries(f, mesh) -> None:
 _PROGRESS_CHUNK = 20000
 
 
-def write_fort14(mesh, filename: str, *, _progress=None) -> bool:
+def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None) -> bool:
     """
     Write a CHILmesh to ADCIRC fort.14 format.
 
     Parameters:
         mesh: CHILmesh object to save.
         filename: Output file path.
+        strict: If True, raise ``ValueError`` (before writing) instead of
+            warning when a barrier flow segment or a nodestring segment would
+            lose data.
 
     Returns:
         ``True`` on success. (#216)
@@ -3476,13 +3509,23 @@ def write_fort14(mesh, filename: str, *, _progress=None) -> bool:
         Node, element, and boundary records (NOPE/NBOU) are written. The
         trailing NOPE/NBOU boundary block is **always** emitted — a canonical
         ADCIRC fort.14 carries it even when the mesh has zero boundary
-        segments (written as ``0``/``0``/``0``/``0``). Segments present on
-        ``mesh.boundary_segments`` are written losslessly. (#216)
+        segments (written as ``0``/``0``/``0``/``0``). Open and plain flow
+        segments on ``mesh.boundary_segments`` keep their node lists and
+        ibtype. The write is not lossless for barrier flow segments (ibtype 3,
+        13, 23, 4, 24, 64, 5, 25): the back nodes, heights and coefficients
+        are not written. ``nodestring`` segments are dropped. Both emit a
+        ``UserWarning`` (``ValueError`` with ``strict=True``). Use
+        ``fort14_io.read_fort14_raw`` / ``write_fort14_raw`` to keep them.
+        (#216)
 
     Example:
         >>> write_fort14(mesh, "output.14")
         True
     """
+    if strict:
+        msgs = _fort14_loss_messages(getattr(mesh, 'boundary_segments', None) or [])
+        if msgs:
+            raise ValueError(f"write_fort14: {msgs[0]}")
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
         _write_fort14_stream(mesh, f, _progress=_progress)
     return True
