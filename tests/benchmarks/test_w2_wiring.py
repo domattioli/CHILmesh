@@ -526,7 +526,8 @@ def test_us2_rejects_conditions_drift(fair_fixture,tmp_path,drift):
     assert rec['outcome']=='invalid'
 
 
-def test_us2_full_schedule_joins_common_measurement_and_records(fair_fixture,tmp_path):
+def test_us2_full_schedule_joins_common_measurement_and_records(fair_fixture,tmp_path,monkeypatch):
+    import benchmarks.competitors.campaign as _camp; monkeypatch.setitem(_camp.CACHE_POLICY,'settle_s',0)  # synthetic cache has no settle
     from test_campaign import ready_manifest,runtime,locked_environment
     from test_records import successful_fair_data
     from benchmarks.competitors import campaign as C,records as R

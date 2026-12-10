@@ -74,6 +74,11 @@ def _fair(args):
     if args.command == 'fair-run' and os.environ.get('CHILMESH_RUN_BENCH') != '1':
         print(GATE_MESSAGE, file=sys.stderr)
         return 2
+    if args.command in ('fair-preflight', 'fair-run'):
+        from . import cgroups
+        from .machine import host_identity, load_scope_path
+        scope = load_scope_path(host_identity())
+        if scope: cgroups.enter_harness(scope)
     try:
         if args.command == 'fair-report':
             from .report.render import fair_report

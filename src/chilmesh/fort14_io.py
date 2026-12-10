@@ -14,6 +14,7 @@ Additive module on the ``fort13_io`` / ``fort15_io`` precedent.
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -27,21 +28,31 @@ _IBTYPE_2SIDED_BARRIER = frozenset({4, 24, 64, 5, 25})
 
 
 def _lead_int(tokens, idx):
-    """Return int(tokens[idx]) if that token is an integer literal, else None.
+    """IBTYPE-style integer from ``tokens[idx]``, or None.
 
-    Tolerates ADCIRC headers with trailing prose ('24 = Number of nodes ...')
-    by extracting only the leading integer token and discarding the rest.
+    Shared by ``read_fort14_raw`` and ``CHILmesh.read_from_fort14`` so both
+    agree (#334). A token that starts with a non-numeric character (``!``,
+    ``=``, a letter) is a trailing comment: None. A numeric-looking token
+    parses as an integer, accepting float form (``0.0``, ``1.0e0``). A
+    numeric-looking token that does not parse (``2x``, ``0!c``) warns and
+    reads as None.
     """
     if idx >= len(tokens):
         return None
     tok = tokens[idx]
+    if not tok or tok[0] not in "+-.0123456789":
+        return None
     try:
         return int(tok)
-    except (TypeError, ValueError):
-        try:
-            return int(float(tok))
-        except (TypeError, ValueError):
-            return None
+    except ValueError:
+        pass
+    try:
+        return int(float(tok))
+    except (ValueError, OverflowError):
+        warnings.warn(
+            f"fort.14 boundary header token {tok!r} is not an integer IBTYPE; reading it as None",
+            UserWarning, stacklevel=2)
+        return None
 
 
 class Fort14ParseError(ValueError):
@@ -74,6 +85,41 @@ class FlowBoundary:
 
 
 @dataclass
+class Fort14ReportEntry:
+    """One finding of an opt-in fort.14 field report (#311).
+
+    ``status`` is ``"missing"`` (the file lacks a field the format defines and
+    the field stays missing), ``"defaulted"`` (a default value is filled in) or
+    ``"dropped"`` (the file carries data the reader does not keep). ``index``
+    lists the 0-based positions (segment, node or element row) concerned.
+    """
+    block: str
+    field: str
+    status: str
+    count: int = 1
+    index: list = field(default_factory=list)
+    detail: str = ""
+
+
+@dataclass
+class Fort14Report:
+    """Opt-in field report for a fort.14 read (#311).
+
+    Entries are ordered with ``IBTYPEE`` first, then by block order in the
+    file. An empty ``entries`` list means nothing was missing, defaulted or
+    dropped.
+    """
+    entries: list = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.entries)
+
+    def by_block(self, block: str) -> list:
+        """Return the entries that belong to ``block``."""
+        return [e for e in self.entries if e.block == block]
+
+
+@dataclass
 class Fort14Raw:
     """Faithful in-memory record of an ADCIRC fort.14 file."""
     grid_name: str
@@ -86,6 +132,7 @@ class Fort14Raw:
     open_boundaries: list = field(default_factory=list)
     flow_boundaries: list = field(default_factory=list)
     boundaries_present: bool = False  # True iff a NOPE/NBOU block was physically parsed (#259)
+    report: Optional["Fort14Report"] = field(default=None, compare=False)  # set only by report=True (#311)
 
 
 class _Cursor:
@@ -273,7 +320,113 @@ def _read_boundary_block(lines: list, i: int, path) -> tuple:
     return open_boundaries, flow_boundaries
 
 
-def read_fort14_raw(filename, parse_boundaries: bool = True) -> Fort14Raw:
+def _truncation_entries(lines: list, raw: Fort14Raw) -> list:
+    """Entries for boundary blocks whose declared counts exceed the rows present.
+
+    The boundary parser stops quietly at end of file; this re-walks the block
+    and compares each declared count (NOPE, NBOU, per-segment node counts)
+    with what was read.
+    """
+    out: list = []
+
+    def _count(pos: int):
+        try:
+            return int(lines[pos].split()[0])
+        except (IndexError, ValueError):
+            return None
+
+    pos = 2 + raw.n_nodes + raw.n_elems
+    for block, label, segs in (
+            ("open_boundaries", "NOPE", raw.open_boundaries),
+            ("flow_boundaries", "NBOU", raw.flow_boundaries)):
+        declared = _count(pos)
+        if declared is None:
+            if block == "open_boundaries":
+                out.append(Fort14ReportEntry(
+                    block, label, "missing", 1, [], "boundary block is truncated; count line absent"))
+            break
+        if declared > len(segs):
+            out.append(Fort14ReportEntry(
+                block, label, "missing", declared - len(segs), [],
+                f"{label} declares {declared} segments but {len(segs)} are present"))
+        short = []
+        pos += 2  # count line and total-node line
+        for k, seg in enumerate(segs):
+            want = _count(pos)
+            if want is not None and want > len(seg.nodes):
+                short.append(k)
+            pos += 1 + len(seg.nodes)
+        if short:
+            out.append(Fort14ReportEntry(
+                block, "nodes", "missing", len(short), short,
+                "segment has fewer node rows than its header declares"))
+    return out
+
+
+def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort14Report:
+    """Build the field report for a parsed file (#311).
+
+    ``mesh_level=True`` adds the entries for data that ``CHILmesh.read_from_fort14``
+    discards (id columns, flow-boundary extra columns) on top of the raw ones.
+    """
+    ibt: list = []
+    rest: list = []
+    add = rest.append
+
+    # IBTYPEE first: open-boundary segments without the second header token.
+    miss = [k for k, b in enumerate(raw.open_boundaries) if b.ibtype is None]
+    if miss:
+        ibt.append(Fort14ReportEntry(
+            "open_boundaries", "IBTYPEE", "missing", len(miss), miss,
+            "segment header has no IBTYPEE; stays missing on write"))
+
+    # Nodes: depth column absent (reader fills 0.0), extra columns ignored.
+    short, long_ = [], []
+    for k in range(raw.n_nodes):
+        if 2 + k >= len(lines):
+            break
+        n = len(lines[2 + k].split())
+        if n < 4:
+            short.append(k)
+        elif n > 4:
+            long_.append(k)
+    if short:
+        add(Fort14ReportEntry("nodes", "DP", "defaulted", len(short), short,
+                              "no depth column; 0.0 used"))
+    if long_:
+        add(Fort14ReportEntry("nodes", "extra_columns", "dropped", len(long_), long_,
+                              "columns after depth are not kept"))
+
+    if not raw.boundaries_present:
+        add(Fort14ReportEntry("boundaries", "NOPE/NBOU", "missing", 1, [],
+                              "no boundary block; written as 0/0/0/0"))
+
+    if raw.boundaries_present:
+        for entry in _truncation_entries(lines, raw):
+            add(entry)
+
+    miss = [k for k, b in enumerate(raw.flow_boundaries) if b.ibtype is None]
+    if miss:
+        add(Fort14ReportEntry("flow_boundaries", "IBTYPE", "missing", len(miss), miss,
+                              "segment header has no IBTYPE; stays missing on write"))
+
+    if mesh_level:
+        if raw.node_ids != list(range(1, raw.n_nodes + 1)):
+            add(Fort14ReportEntry("nodes", "node_id", "dropped", raw.n_nodes, [],
+                                  "ids are not 1..NP; the mesh keeps row order only"))
+        if raw.elem_ids != list(range(1, raw.n_elems + 1)):
+            add(Fort14ReportEntry("elements", "element_id", "dropped", raw.n_elems, [],
+                                  "ids are not 1..NE; the mesh keeps row order only"))
+        extra = [k for k, b in enumerate(raw.flow_boundaries)
+                 if any(b.node_extra)]
+        if extra:
+            add(Fort14ReportEntry("flow_boundaries", "node_extra_columns", "dropped",
+                                  len(extra), extra,
+                                  "barrier/weir columns are not kept by the mesh reader"))
+    return Fort14Report(ibt + rest)
+
+
+def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = False) -> Fort14Raw:
     """Read an ADCIRC fort.14 preserving ids, winding, arity, and boundaries.
 
     Parameters:
@@ -286,6 +439,11 @@ def read_fort14_raw(filename, parse_boundaries: bool = True) -> Fort14Raw:
         Fort14ParseError: on a malformed header, node/element block, or
             boundary block. A legacy mesh with no boundary block is accepted
             (empty ``open_boundaries`` / ``flow_boundaries``).
+
+    ``report`` (default False): when True, ``Fort14Raw.report`` holds a
+    :class:`Fort14Report` listing missing, defaulted and dropped fields per
+    block, ``IBTYPEE`` first. When False the attribute is ``None`` and the
+    result is unchanged. (#311)
 
     Note:
         ``boundaries_present`` is ``True`` only when a NOPE/NBOU block was
@@ -317,12 +475,15 @@ def read_fort14_raw(filename, parse_boundaries: bool = True) -> Fort14Raw:
         boundaries_present = True
         open_boundaries, flow_boundaries = _read_boundary_block(lines, i, path)
 
-    return Fort14Raw(
+    raw = Fort14Raw(
         grid_name=grid_name, n_nodes=n_nodes, n_elems=n_elems,
         node_ids=node_ids, coords=coords, elem_ids=elem_ids, elements=elements,
         open_boundaries=open_boundaries, flow_boundaries=flow_boundaries,
         boundaries_present=boundaries_present,
     )
+    if report:
+        raw.report = _build_report(lines, raw)
+    return raw
 
 
 def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
@@ -370,6 +531,6 @@ def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
 
 
 __all__ = [
-    "Fort14Raw", "OpenBoundary", "FlowBoundary",
+    "Fort14Raw", "OpenBoundary", "FlowBoundary", "Fort14Report", "Fort14ReportEntry",
     "read_fort14_raw", "write_fort14_raw", "Fort14ParseError",
 ]

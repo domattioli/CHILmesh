@@ -168,6 +168,9 @@ def build(args, *, host=None, runtime=None, fetch=None, environments=None, runne
 
 
 def main(argv=None):
+    from benchmarks.competitors import cgroups
+    scope = machine.load_scope_path(machine.host_identity())
+    if scope: cgroups.enter_harness(scope)  # host_id hashes the cgroup path: enter before any host_identity call
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--campaign-id", default="fair-" + datetime.now(timezone.utc).strftime("%Y%m%d"))

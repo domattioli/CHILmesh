@@ -5,6 +5,7 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._progress import track as _track
+from .fort14_io import _lead_int as _fort14_lead_int
 
 import numpy as np
 from scipy.spatial import Delaunay, cKDTree
@@ -53,7 +54,8 @@ class CHILmesh(CHILmeshPlotMixin):
     - Fast Init: Optional layerization for <2s bulk loading (compute_layers=False)
     - Metadata: Node count, element count, element type, bounding box (Valence compatible)
     - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
-    - File I/O: Read/write ADCIRC `.fort.14` (lossless roundtrip) and SMS `.2dm`
+    - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
+      barrier back nodes, heights and coefficients are not kept, see `fort14_io.read_fort14_raw`) and SMS `.2dm`
       (geometry + topology only — boundary/nodestring metadata is not serialized)
     - Analysis: Layers (concentric layer peel), element quality, interior angles
 
@@ -305,6 +307,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         # Public properties
         self.grid_name = grid_name
+        self.last_fort14_report = None
         self.points = points
         self.connectivity_list = connectivity
         self.boundary_condition = None
@@ -1671,13 +1674,94 @@ class CHILmesh(CHILmeshPlotMixin):
             version,
         )
 
-    def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, _progress=None) -> bool:
+    def write_to_gr3(self, filename: str, title: Opt[str] = None, boundaries: bool = True) -> dict:
+        """Write the mesh as a SCHISM ``hgrid.gr3`` file and return a loss report.
+
+        Layout, per the SCHISM manual hgrid.gr3 section
+        (https://schism-dev.github.io/schism/master/input-output/hgrid.html):
+        a title line; ``NE NP``; ``NP`` rows ``id x y depth``; ``NE`` rows
+        ``id nv n1..nv`` with ``nv`` 3 or 4 (mixed tri/quad kept); then, when
+        ``boundaries`` is true, the open-boundary block (``NOPE``, ``NETA``,
+        one node list per segment) and the land-boundary block (``NBOU``,
+        ``NVEL``, per segment ``n flag`` with flag 0 = land, 1 = island).
+
+        Depth: SCHISM depth is positive below the datum, the same sign as the
+        ADCIRC fort.14 ``DP`` column (SCHISM manual, hgrid.gr3). ``points[:, 2]``
+        is written unchanged, with no sign flip.
+
+        Ids are written as consecutive ``1..N``. When the mesh carries
+        non-sequential ``source_node_ids`` or ``source_element_ids`` (set by
+        :meth:`read_from_gr3`), the report holds the ``{old: new}`` maps.
+
+        IBTYPE mapping: ``open`` segments become open boundaries. Land and flow
+        segments become land boundaries: island types 1, 11, 21 get flag 1,
+        every other type (including ``None``) gets flag 0. Weir, barrier and
+        pipe types 3, 4, 5, 13, 23, 24, 25, 64 are written as their main node
+        string with flag 0; the paired back-node and the attribute columns are
+        dropped and each drop is listed. The runtime fort.14 reader keeps only
+        the main node column, so those columns are already absent from a mesh
+        read from fort.14.
+
+        Parameters:
+            filename: Output path.
+            title: Title line (default ``grid_name`` or ``"CHILmesh"``).
+            boundaries: Write the boundary block (default True).
+
+        Returns:
+            Dict with keys ``renumbered_nodes`` (bool), ``node_id_map``,
+            ``renumbered_elements`` (bool), ``element_id_map``,
+            ``boundary_type_map`` (list of ``{segment, ibtype, gr3_kind,
+            gr3_flag}``) and ``dropped`` (list of ``{segment, ibtype, what,
+            reason}``). Also stored as ``self.last_gr3_report``.
+
+        Note:
+            The boundary block was checked only by CHILmesh's own reader round
+            trip, not by SCHISM; no SCHISM reader is installed in the
+            development environment.
+
+        Example:
+            >>> import os, tempfile
+            >>> from chilmesh import examples
+            >>> mesh = examples.donut()
+            >>> p = os.path.join(tempfile.mkdtemp(), "hgrid.gr3")
+            >>> report = mesh.write_to_gr3(p)
+            >>> report["renumbered_nodes"], mesh.last_gr3_report is report
+            (False, True)
+            >>> CHILmesh.read_from_gr3(p).n_elems == mesh.n_elems
+            True
+
+        Tested by: tests/test_gr3_io.py.
+        """
+        from . import gr3_io
+
+        report = gr3_io.write_gr3(self, filename, title=title, boundaries=boundaries)
+        self.last_gr3_report = report
+        return report
+
+    @classmethod
+    def read_from_gr3(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
+        """Read a SCHISM ``hgrid.gr3`` file (see :meth:`write_to_gr3`).
+
+        Non-sequential node and element ids are mapped to positions and kept
+        as ``source_node_ids`` / ``source_element_ids``. The boundary block is
+        optional: open segments read as kind ``"open"``, land segments as kind
+        ``"flow"`` with ``ibtype`` 0 (land) or 1 (island). Depth is read
+        unchanged into ``points[:, 2]``.
+        """
+        from . import gr3_io
+
+        return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+
+    def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False, _progress=None) -> bool:
         """
         Export the current mesh to ADCIRC .fort.14 format.
 
         Parameters:
             filename: Path to save the file
             grid_name: Optional title for the mesh (if None, uses mesh.grid_name or "CHILmesh")
+            strict: If True, raise ``ValueError`` instead of warning when the
+                write would lose data (barrier or weir flow segments, ``NS``
+                nodestring segments). Default False warns with ``UserWarning``.
 
         Returns:
             ``True`` on success.
@@ -1688,25 +1772,72 @@ class CHILmesh(CHILmeshPlotMixin):
             A write is read-only on the mesh: a custom ``grid_name`` applies
             to the OUTPUT header only and never mutates ``self`` — mutating a
             shared/cached instance poisoned later tests (xdist-ordering flake).
+
+        Note:
+            Node and element ids are written as 1..N in mesh order. A mesh read
+            from a file with sparse or non-sequential ids keeps the file ids in
+            ``source_node_ids`` / ``source_element_ids``, but this writer does
+            not reproduce them and reports no map (only :meth:`write_to_gr3`
+            reports one). Use ``fort14_io.read_fort14_raw`` /
+            ``write_fort14_raw`` to keep the original ids.
         """
         if grid_name is not None and grid_name != self.grid_name:
             saved = self.grid_name
             self.grid_name = grid_name
             try:
-                write_fort14(self, filename, _progress=_progress)
+                write_fort14(self, filename, strict=strict, _progress=_progress, _stacklevel=3)
             finally:
                 self.grid_name = saved
         else:
-            write_fort14(self, filename, _progress=_progress)
+            write_fort14(self, filename, strict=strict, _progress=_progress, _stacklevel=3)
         return True
 
-    def interior_angles(self, elem_ids=None) -> np.ndarray:
+    @staticmethod
+    def _corner_angles(xy: np.ndarray, reflex: bool = False) -> np.ndarray:
+        """Corner angles in degrees for polygons ``xy`` of shape (n, k, 2).
+
+        Uses ``atan2(cross, dot)``, which stays accurate near 180 degrees where
+        ``arccos`` loses about half its digits. With ``reflex=False`` the angle
+        between the two edges is returned in [0, 180]. With ``reflex=True`` each
+        polygon is read in its counter-clockwise sense (a clockwise polygon is
+        mirrored) and the interior angle is returned in [0, 360), so a reflex
+        corner reports more than 180.
+        """
+        k = xy.shape[1]
+        if reflex:
+            nxt = np.roll(xy, -1, axis=1)
+            area2 = (xy[..., 0] * nxt[..., 1] - nxt[..., 0] * xy[..., 1]).sum(axis=1)
+            orient = np.where(area2 < 0, -1.0, 1.0)
+        angles = np.zeros(xy.shape[:2])
+        for j in range(k):
+            e_next = xy[:, (j + 1) % k, :] - xy[:, j, :]
+            e_prev = xy[:, (j - 1) % k, :] - xy[:, j, :]
+            cross = e_next[:, 0] * e_prev[:, 1] - e_next[:, 1] * e_prev[:, 0]
+            dot = (e_next * e_prev).sum(axis=1)
+            if reflex:
+                ang = np.degrees(np.arctan2(orient * cross, dot))
+                angles[:, j] = np.mod(ang, 360.0)
+            else:
+                angles[:, j] = np.degrees(np.arctan2(np.abs(cross), dot))
+        return angles
+
+    def interior_angles(self, elem_ids=None, reflex: bool = False) -> np.ndarray:
         """
         Calculate interior angles of mesh elements.
+
+        Angles come from ``atan2(cross, dot)``, so they stay accurate near 180
+        degrees (``arccos`` is ill-conditioned there).
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
                 If None, all elements are evaluated.
+            reflex: If False (default), each angle is the unsigned angle
+                between the two edges, in [0, 180]. If True, each element is
+                read counter-clockwise (clockwise elements are mirrored) and a
+                reflex corner of a non-convex quad is reported above 180, in
+                [0, 360). The polygon must be simple (no bowtie, nonzero
+                area); otherwise the orientation sign, and so the reflex
+                result, is arbitrary.
 
         Returns:
             Array of interior angles (degrees) with shape (n_elems, 3) for
@@ -1719,19 +1850,8 @@ class CHILmesh(CHILmeshPlotMixin):
         elem_ids = np.asarray(elem_ids)
 
         if self.connectivity_list.shape[1] == 3:
-            # Pure triangular mesh — vectorised over all elements,
-            # inner loop only over 3 vertices (constant).
             verts = self.connectivity_list[elem_ids]   # (n, 3)
-            xy = self.points[verts, :2]                # (n, 3, 2)
-            angles = np.zeros((len(elem_ids), 3))
-            for j in range(3):
-                v1 = xy[:, (j + 1) % 3, :] - xy[:, j, :]  # (n, 2)
-                v2 = xy[:, (j - 1) % 3, :] - xy[:, j, :]  # (n, 2)
-                n1 = np.linalg.norm(v1, axis=1, keepdims=True) + 1e-12
-                n2 = np.linalg.norm(v2, axis=1, keepdims=True) + 1e-12
-                dot = np.clip(((v1 / n1) * (v2 / n2)).sum(axis=1), -1.0, 1.0)
-                angles[:, j] = np.degrees(np.arccos(dot))
-            return angles
+            return self._corner_angles(self.points[verts, :2], reflex)
 
         # 4-column connectivity
         rows = self.connectivity_list[elem_ids]        # (n, 4)
@@ -1749,23 +1869,11 @@ class CHILmesh(CHILmeshPlotMixin):
 
         if tri_mask.any():
             xy = self.points[rows[tri_mask, :3], :2]   # (n_tri, 3, 2)
-            for j in range(3):
-                v1 = xy[:, (j + 1) % 3, :] - xy[:, j, :]
-                v2 = xy[:, (j - 1) % 3, :] - xy[:, j, :]
-                n1 = np.linalg.norm(v1, axis=1, keepdims=True) + 1e-12
-                n2 = np.linalg.norm(v2, axis=1, keepdims=True) + 1e-12
-                dot = np.clip(((v1 / n1) * (v2 / n2)).sum(axis=1), -1.0, 1.0)
-                angles[tri_mask, j] = np.degrees(np.arccos(dot))
+            angles[tri_mask, :3] = self._corner_angles(xy, reflex)
 
         if quad_mask.any():
             xy = self.points[rows[quad_mask], :2]      # (n_quad, 4, 2)
-            for j in range(4):
-                v1 = xy[:, (j + 1) % 4, :] - xy[:, j, :]
-                v2 = xy[:, (j - 1) % 4, :] - xy[:, j, :]
-                n1 = np.linalg.norm(v1, axis=1, keepdims=True) + 1e-12
-                n2 = np.linalg.norm(v2, axis=1, keepdims=True) + 1e-12
-                dot = np.clip(((v1 / n1) * (v2 / n2)).sum(axis=1), -1.0, 1.0)
-                angles[quad_mask, j] = np.degrees(np.arccos(dot))
+            angles[quad_mask, :4] = self._corner_angles(xy, reflex)
 
         return angles
 
@@ -2860,12 +2968,13 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_adjacencies=compute_adjacencies,
         )
 
-    def save(self, filename: str, *, crs: Opt[str] = None, limits=None) -> None:
+    def save(self, filename: str, *, crs: Opt[str] = None, limits=None,
+             strict: bool = False) -> None:
         """
         Save the mesh to a file.
 
         Supported formats: ADCIRC fort.14 (`.14`, `.fort14`), SMS 2dm (`.2dm`),
-        experimental `.chil` container.
+        SCHISM hgrid (`.gr3`), experimental `.chil` container.
 
         Parameters:
             filename: Output file path (format inferred from extension).
@@ -2873,6 +2982,10 @@ class CHILmesh(CHILmeshPlotMixin):
                 ``"unknown"``). Coordinates are not transformed. Any other
                 target with a non-None ``crs`` raises ``ValueError``.
             limits: ``chil_io.ChilLimits`` for a `.chil` target; ignored otherwise.
+            strict: For `.14`, `.fort14` and `.chil` targets, raise ``ValueError``
+                before any file is created when the write would lose barrier
+                data or nodestring segments (default: warn once). Ignored for
+                `.2dm` and `.gr3`.
 
         Raises:
             ValueError: If the file format is not recognized, or ``crs`` is
@@ -2892,13 +3005,16 @@ class CHILmesh(CHILmeshPlotMixin):
             raise ValueError("crs is only supported for a .chil target")
         if is_chil:
             from . import chil_io
-            chil_io.save_chil(self, filename, crs=crs, limits=limits)
+            chil_io.save_chil(self, filename, crs=crs, limits=limits, strict=strict,
+                              _stacklevel=3)
         elif suffix in (".14", ".fort14"):
-            write_fort14(self, filename)
+            write_fort14(self, filename, strict=strict, _stacklevel=3)
         elif suffix == ".2dm":
             self.write_to_2dm(filename)
+        elif suffix == ".gr3":
+            self.write_to_gr3(filename)
         else:
-            raise ValueError(f"Unrecognized file format: {suffix!r}. Supported: .14, .fort14, .2dm, .chil")
+            raise ValueError(f"Unrecognized file format: {suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
     @classmethod
     def load(cls, filename: str, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, *, limits=None) -> "CHILmesh":
@@ -2906,7 +3022,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Load a mesh from a file.
 
         Supported formats: ADCIRC fort.14 (`.14`, `.fort14`), SMS 2dm (`.2dm`),
-        experimental `.chil` container.
+        SCHISM hgrid (`.gr3`), experimental `.chil` container.
 
         Parameters:
             filename: Input file path.
@@ -2936,8 +3052,10 @@ class CHILmesh(CHILmeshPlotMixin):
             return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
         elif path.suffix == ".2dm":
             return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+        elif path.suffix == ".gr3":
+            return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
         else:
-            raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .chil")
+            raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
     def write_to_2dm(self, filename: str, *, nodestrings: bool = True) -> None:
         """Write mesh to SMS 2dm format.
@@ -2947,6 +3065,11 @@ class CHILmesh(CHILmeshPlotMixin):
         segment in ``boundary_segments``. Node order is kept and the last node
         of each string is negative (SMS convention). Meshes without boundary
         segments write no NS cards.
+
+        Node and element ids are written as 1..N in mesh order. Sparse or
+        non-sequential ids read from a file stay in ``source_node_ids`` /
+        ``source_element_ids`` and are not reproduced; no id map is reported
+        (only :meth:`write_to_gr3` reports one).
 
         Example:
             >>> import os, tempfile
@@ -2994,6 +3117,14 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_layers: If False, skip layerization for fast init.
             compute_adjacencies: See :meth:`read_from_fort14`. (#192)
 
+        Node ids need not run 1..N. Elements and ``NS`` strings are remapped
+        through the ids in file order; when the ids are not 1..N the file ids
+        are kept in ``source_node_ids`` / ``source_element_ids``.
+
+        Raises:
+            ValueError: duplicate node id, or an element or nodestring that
+                references an unknown node id.
+
         Returns:
             A CHILmesh instance. ``NS`` nodestring cards fill
             ``boundary_segments`` (kind ``"nodestring"``, 0-based node ids,
@@ -3002,6 +3133,7 @@ class CHILmesh(CHILmeshPlotMixin):
         filename = Path(filename)
         nodes = {}
         elems = []
+        elem_ids: list = []
         strings: list = []
         cur_ns: list = []
         has_mixed = False
@@ -3016,17 +3148,21 @@ class CHILmesh(CHILmeshPlotMixin):
                 if parts[0] == 'E3T':
                     # E3T: elem_id n1 n2 n3 material_id
                     # Take only vertex indices (parts[2:5]), skip material_id
-                    vertices = [int(float(x)) - 1 for x in parts[2:5]]
+                    vertices = [int(float(x)) for x in parts[2:5]]
                     elems.append(vertices)
+                    elem_ids.append(int(parts[1]))
                     has_tri = True
                 elif parts[0] == 'E4Q':
                     # E4Q: elem_id n1 n2 n3 n4 material_id
                     # Take only vertex indices (parts[2:6]), skip material_id
-                    vertices = [int(float(x)) - 1 for x in parts[2:6]]
+                    vertices = [int(float(x)) for x in parts[2:6]]
                     elems.append(vertices)
+                    elem_ids.append(int(parts[1]))
                     has_quad = True
                 elif parts[0] == 'ND':
-                    nid = int(parts[1]) - 1
+                    nid = int(parts[1])
+                    if nid in nodes:
+                        raise _MeshIdError(f"2dm duplicate node id {nid}")
                     nodes[nid] = [float(x) for x in parts[2:]]
                 elif parts[0] == 'NS':
                     # NS: up to 10 node ids per card; a negative id ends the string.
@@ -3036,11 +3172,11 @@ class CHILmesh(CHILmeshPlotMixin):
                         except ValueError:
                             break
                         if v < 0:
-                            cur_ns.append(-v - 1)
+                            cur_ns.append(-v)
                             strings.append(cur_ns)
                             cur_ns = []
                         else:
-                            cur_ns.append(v - 1)
+                            cur_ns.append(v)
                 # all other cards (BEG, GM, BCP, MAT, ...) are ignored
         if cur_ns:
             strings.append(cur_ns)
@@ -3051,10 +3187,23 @@ class CHILmesh(CHILmeshPlotMixin):
         # Check if mixed-element mesh
         has_mixed = has_tri and has_quad
 
-        n_verts = max(nodes.keys()) + 1
-        pts = np.zeros((n_verts, 3))
-        for nid, coords in nodes.items():
-            pts[nid] = coords if len(coords) == 3 else coords + [0.0]
+        # Ids need not run 1..N: map each id to its file-order index.
+        node_ids = list(nodes.keys())
+        n_nodes = len(node_ids)
+        order, node_src, pos = _plan_ids(node_ids, "2dm")
+        pts = np.zeros((n_nodes, 3))
+        for k, coords in enumerate(nodes.values()):
+            pts[k] = coords if len(coords) == 3 else coords + [0.0]
+        if order is not None:
+            pts = pts[order]
+        for k, elem in enumerate(elems):
+            elems[k] = [_lookup_id(pos, n_nodes, v, f"element {elem_ids[k]}", "2dm")
+                        for v in elem]
+        strings = [[_lookup_id(pos, n_nodes, v, "nodestring", "2dm") for v in ns]
+                   for ns in strings]
+        elem_order, elem_src, _ = _plan_ids(elem_ids, "2dm", "element")
+        if elem_src is not None:
+            elems = [elems[j] for j in elem_order]
 
         # Handle padding for mixed-element meshes
         if has_mixed:
@@ -3075,6 +3224,7 @@ class CHILmesh(CHILmeshPlotMixin):
             {"kind": "nodestring", "ibtype": None, "nodes": np.array(ns, dtype=int)}
             for ns in strings if len(ns) >= 2
         ]
+        _set_source_ids(mesh, node_src, elem_src)
         return mesh
 
     @classmethod
@@ -3085,6 +3235,7 @@ class CHILmesh(CHILmeshPlotMixin):
         compute_adjacencies: Opt[bool] = None,
         *,
         _progress=None,
+        report: bool = False,
     ) -> "CHILmesh":
         """
         Read mesh from ADCIRC fort.14 format.
@@ -3097,16 +3248,42 @@ class CHILmesh(CHILmeshPlotMixin):
                 ``compute_layers=False`` for a fast adjacency-only load, or
                 False with ``compute_layers=False`` for a bare conn+pts mesh.
                 Forced True when ``compute_layers=True``. (#192)
+            report: If True, also set ``mesh.last_fort14_report`` to a
+                :class:`~chilmesh.fort14_io.Fort14Report` listing missing,
+                defaulted and dropped fields per block, ``IBTYPEE`` first.
+                The return value is unchanged. Default False sets nothing.
+                The report covers reads only: it says what this reader
+                missed, defaulted or dropped, and nothing about what a
+                write would emit. (#311)
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
             NOPE (open) and NBOU (flow) boundary records.
+
+        Node ids need not run 1..N. Elements and boundary node lists are
+        remapped through the ids in file order; when the ids are not 1..N the
+        file ids are kept in ``source_node_ids`` / ``source_element_ids``.
+
+        Raises:
+            ValueError: duplicate node id, or an element or boundary that
+                references an unknown node id.
         """
         filename = Path(filename)
         with open(filename, encoding='utf-8') as f:
             lines = f.readlines()
-        return cls._from_fort14_lines(
+        mesh = cls._from_fort14_lines(
             lines, compute_layers, compute_adjacencies, _progress=_progress)
+        if report:
+            from .fort14_io import _build_report, read_fort14_raw
+            try:
+                raw = read_fort14_raw(filename)
+                mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
+            except Exception as e:  # the report must never fail a load that succeeded
+                from .fort14_io import Fort14Report, Fort14ReportEntry
+                mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
+                    "file", "parse", "dropped", 1, [],
+                    f"report failed: {type(e).__name__}: {e}")])
+        return mesh
 
     @classmethod
     def _from_fort14_lines(
@@ -3125,10 +3302,19 @@ class CHILmesh(CHILmeshPlotMixin):
 
         with _track("Reading fort.14", "record", n_verts + n_elems,
                     past="Read", _progress=_progress) as _t:
-            pts, i = _read_fort14_points(lines, i, n_verts)
+            node_ids: list = []
+            elem_ids: list = []
+            pts, i = _read_fort14_points(lines, i, n_verts, node_ids)
+            node_ids = np.fromiter(map(int, node_ids), np.int64, len(node_ids))
+            order, node_src, pos = _plan_ids(node_ids, "fort.14")
+            if order is not None:
+                pts = pts[order]
             _t.tick(n_verts)
-            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts)
+            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids)
             _t.tick(n_elems)
+            elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
+            if elem_src is not None:
+                conn = conn[elem_order]
 
         mesh = cls(
             connectivity=conn,
@@ -3139,10 +3325,12 @@ class CHILmesh(CHILmeshPlotMixin):
         )
 
         # --- parse boundary segments (#129) ---
-        boundary_segments, boundaries_present = _read_fort14_boundary_segments(lines, i)
+        boundary_segments, boundaries_present = _read_fort14_boundary_segments(
+            lines, i, (pos, n_verts))
 
         mesh.boundary_segments = boundary_segments
         mesh.boundaries_present = boundaries_present
+        _set_source_ids(mesh, node_src, elem_src)
 
         # Default compute_adjacencies follows compute_layers (mirrors __init__).
         if compute_adjacencies is None:
@@ -3161,23 +3349,87 @@ class CHILmesh(CHILmeshPlotMixin):
         return mesh
 
 
-def _read_fort14_points(lines: list, i: int, n_verts: int) -> tuple:
+# Default id map for direct helper calls: dense ids, no upper bound.
+_NO_NMAP = (None, 1 << 62)
+
+
+class _MeshIdError(ValueError):
+    """A node id in a mesh file is duplicated, unknown or out of range.
+
+    Raised by the fort.14 and 2dm readers; never swallowed by the boundary
+    reader. Messages name the file format (``fort.14`` or ``2dm``).
+    """
+
+
+def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
+    """Classify file ids; return ``(order, source_ids, pos)``.
+
+    * ids exactly ``1..N`` in order: ``(None, None, None)``.
+    * ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1`` is
+      the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * truly sparse ids: rows in sorted-id order, ``source_ids`` the sorted ids,
+      ``pos`` an ``{id: index}`` dict.
+
+    A duplicate node id raises :class:`_MeshIdError`; repeated element ids keep
+    file order with no ``source_ids``.
+    """
+    ids = np.asarray(ids, dtype=np.int64)
+    n = len(ids)
+    ref = np.arange(1, n + 1)
+    if np.array_equal(ids, ref):
+        return None, None, None
+    order = np.argsort(ids, kind="stable")
+    srt = ids[order]
+    dup = np.flatnonzero(srt[1:] == srt[:-1])
+    if len(dup):
+        if kind == "element":
+            return None, None, None  # repeated element ids: keep file order
+        raise _MeshIdError(f"{fmt} duplicate {kind} id {int(srt[dup[0]])}")
+    if np.array_equal(srt, ref):
+        return order, None, None
+    return order, srt, {int(v): k for k, v in enumerate(srt)}
+
+
+def _lookup_id(pos, n: int, nid: int, what: str, fmt: str) -> int:
+    """Index of file node id ``nid``: via ``pos`` if sparse, else ``nid - 1``."""
+    if pos is None:
+        if 1 <= nid <= n:
+            return nid - 1
+    elif nid in pos:
+        return pos[nid]
+    raise _MeshIdError(f"{fmt} {what} references unknown node id {nid}")
+
+
+def _set_source_ids(mesh, node_src, elem_src) -> None:
+    """Record sorted file ids on ``mesh`` only for truly sparse ids."""
+    if node_src is not None:
+        mesh.source_node_ids = np.asarray(node_src, dtype=np.int64)
+    if elem_src is not None:
+        mesh.source_element_ids = np.asarray(elem_src, dtype=np.int64)
+
+
+def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
     """Parse ``n_verts`` node rows starting at line ``i``.
+
+    If ``ids_out`` is a list, the file node ids are appended to it in file order.
 
     Returns
     -------
     tuple
         ``(points, next_line_index)`` with ``points`` of shape ``(n_verts, 3)``.
-        Rows are positional; the node id column is ignored.
+        Rows are positional; node ids are reported through ``ids_out``.
     """
     pts = np.zeros((n_verts, 3))
     for j in range(n_verts):
         p = lines[i].split(); i += 1
         pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
+        if ids_out is not None:
+            ids_out.append(p[0])  # raw token; converted in one C-level pass
     return pts, i
 
 
-def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int) -> tuple:
+def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
+                              pos: Opt[dict] = None, ids_out: Opt[list] = None) -> tuple:
     """Parse ``n_elems`` element rows starting at line ``i``.
 
     Triangles are padded to 4 columns (``[v0, v1, v2, v0]``) only when the
@@ -3192,7 +3444,12 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int) -
     n_elems : int
         Number of elements to parse.
     n_verts : int
-        Total number of vertices; used to validate node ids.
+        Total number of vertices; used to validate node ids when ``pos`` is None.
+    pos : dict, optional
+        Node id -> 0-based index map built from the file's node rows. When
+        given, element node ids are looked up in it (ids need not run 1..N).
+    ids_out : list, optional
+        Receives the element ids in file order.
 
     Returns
     -------
@@ -3202,31 +3459,33 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int) -
     Raises
     ------
     ValueError
-        If any element references a node id < 1 or > n_verts.
+        If any element references an unknown node id (with ``pos``: an id not
+        in the file; without it: an id < 1 or > n_verts).
     """
     elem_verts = []
+    elem_ids: list = []
     has_tri = False
     has_quad = False
     for j in range(n_elems):
         p = lines[i].split(); i += 1
         elem_id = int(p[0])
         n_verts_elem = int(p[1])
-        node_ids_1based = [int(float(x)) for x in p[2:2 + n_verts_elem]]
-
-        # Validate node ids
-        bad_ids = [nid for nid in node_ids_1based if nid < 1 or nid > n_verts]
-        if bad_ids:
-            raise ValueError(
-                f"fort.14 element {elem_id} references node id(s) {sorted(set(bad_ids))}; "
-                f"valid ids are 1..{n_verts}"
-            )
-
-        verts = [nid - 1 for nid in node_ids_1based]
-        elem_verts.append(verts)
+        slc = p[2:2 + n_verts_elem]
+        try:
+            node_ids_1based = [int(x) for x in slc]
+        except ValueError:  # e.g. "3.0"
+            node_ids_1based = [int(float(x)) for x in slc]
+        elem_ids.append(elem_id)
+        if pos is not None:
+            node_ids_1based = [_lookup_id(pos, n_verts, nid, f"element {elem_id}", "fort.14")
+                               for nid in node_ids_1based]
+        elem_verts.append(node_ids_1based)
         if n_verts_elem == 3:
             has_tri = True
         elif n_verts_elem == 4:
             has_quad = True
+    if ids_out is not None:
+        ids_out.extend(elem_ids)
 
     if has_tri and has_quad:
         # Mixed mesh: pad triangles to 4 cols by repeating first vertex.
@@ -3236,14 +3495,31 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int) -
         )
     else:
         conn = np.array(elem_verts, dtype=int)
+    if pos is None:
+        # Dense ids: vectorised range check on the 1-based ids, then shift.
+        bad = (conn < 1) | (conn > n_verts)
+        if bad.any():
+            j = int(np.flatnonzero(bad.any(axis=1))[0])
+            bad_ids = [nid for nid in elem_verts[j] if nid < 1 or nid > n_verts]
+            raise _MeshIdError(
+                f"fort.14 element {elem_ids[j]} references node id(s) {sorted(set(bad_ids))}; "
+                f"valid ids are 1..{n_verts}"
+            )
+        conn -= 1
     return conn, i
 
 
-def _read_fort14_node_list(lines: list, i: int, n_seg: int) -> tuple:
-    """Read ``n_seg`` boundary node rows; returns ``(0-based nodes, next index)``."""
+def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NMAP) -> tuple:
+    """Read ``n_seg`` boundary node rows; returns ``(0-based nodes, next index)``.
+
+    ``nmap`` is ``(pos, n_verts)``: ``pos`` maps sparse node ids to indices
+    (None when ids run 1..N). An id outside the file raises ``_MeshIdError``.
+    """
+    pos, n_verts = nmap
     nodes = []
     for _ in range(n_seg):
-        nodes.append(int(lines[i].split()[0]) - 1)
+        nid = int(lines[i].split()[0])
+        nodes.append(_lookup_id(pos, n_verts, nid, "boundary", "fort.14"))
         i += 1
     return nodes, i
 
@@ -3266,7 +3542,8 @@ def _quad_corners_ok(px, py) -> bool:
     return True
 
 
-def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict) -> int:
+def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
+                               nmap: tuple = _NO_NMAP) -> int:
     """Parse the NOPE block, appending to ``segments``; returns the next index.
 
     Sets ``state["present"]`` once the NOPE/NBOU header has been seen so the
@@ -3278,26 +3555,26 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict)
     for _ in range(nope):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = int(hdr[1]) if len(hdr) > 1 else None  # IBTYPEE (#309)
-        nodes, i = _read_fort14_node_list(lines, i, n_seg)
+        ibtype = _fort14_lead_int(hdr, 1)  # IBTYPEE (#309, #334)
+        nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_flow_segments(lines: list, i: int, segments: list) -> int:
+def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP) -> int:
     """Parse the NBOU block, appending to ``segments``; returns the next index."""
     nbou = int(lines[i].split()[0]); i += 1
     int(lines[i].split()[0]); i += 1  # total_nbou (not used)
     for _ in range(nbou):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = int(hdr[1]) if len(hdr) > 1 else None
-        nodes, i = _read_fort14_node_list(lines, i, n_seg)
+        ibtype = _fort14_lead_int(hdr, 1)
+        nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_boundary_segments(lines: list, i: int) -> tuple:
+def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP) -> tuple:
     """Parse the NOPE/NBOU block into boundary-segment dicts.
 
     A missing block (``IndexError``) leaves the segments read so far; a
@@ -3312,10 +3589,12 @@ def _read_fort14_boundary_segments(lines: list, i: int) -> tuple:
     segments: list = []
     state = {"present": False}
     try:
-        i = _read_fort14_open_segments(lines, i, segments, state)
-        _read_fort14_flow_segments(lines, i, segments)
+        i = _read_fort14_open_segments(lines, i, segments, state, nmap)
+        _read_fort14_flow_segments(lines, i, segments, nmap)
     except IndexError:
         pass  # Boundary section absent (legacy mesh) — leave segments empty
+    except _MeshIdError:
+        raise  # duplicate/unknown node id is a hard error, not a skipped block
     except ValueError:
         warnings.warn(
             "Malformed boundary section in fort.14 file; skipping boundary section",
@@ -3324,13 +3603,65 @@ def _read_fort14_boundary_segments(lines: list, i: int) -> tuple:
     return segments, state["present"]
 
 
-def _write_fort14_boundaries(f, mesh) -> None:
-    """Write the NOPE/NBOU block to the open file ``f``.
+def _fort14_loss_findings(segs) -> list:
+    """List the segments a fort.14 write cannot keep, as ``(category, index, ibtype)``.
+
+    ``category`` is ``"barrier"`` (flow segment with a barrier ibtype: back
+    nodes, heights and coefficients not written) or ``"nodestring"`` (dropped).
+    """
+    from .fort14_io import _IBTYPE_1SIDED_BARRIER, _IBTYPE_2SIDED_BARRIER
+    barrier = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
+    found = []
+    for k, s in enumerate(segs):
+        if s["kind"] == "flow" and s.get("ibtype") in barrier:
+            found.append(("barrier", k, s["ibtype"]))
+        elif s["kind"] == "nodestring":
+            found.append(("nodestring", k, None))
+    return found
+
+
+def _fort14_loss_summary(findings, label: str) -> str:
+    """One message for all findings of a write; ``label`` names the entry point."""
+    dropped = [k for c, k, _ in findings if c == "nodestring"]
+    trunc = [(k, t) for c, k, t in findings if c == "barrier"]
+    parts = []
+    if dropped:
+        parts.append(f"{len(dropped)} nodestring segments dropped "
+                     f"(indices {', '.join(map(str, dropped))})")
+    if trunc:
+        parts.append(f"{len(trunc)} barrier segments truncated "
+                     f"({', '.join(f'ibtype {t} at {k}' for k, t in trunc)})")
+    return (f"{label}: {', '.join(parts)}; use fort14_io.read_fort14_raw/"
+            "write_fort14_raw to keep barrier columns")
+
+
+def _fort14_check_strict(mesh, label: str) -> None:
+    """Raise ``ValueError`` before any file work if a write would lose data."""
+    found = _fort14_loss_findings(getattr(mesh, 'boundary_segments', None) or [])
+    if found:
+        raise ValueError(_fort14_loss_summary(found, label))
+
+
+def _fort14_warn_loss(findings, label: str, stacklevel: int) -> None:
+    """Warn once for ``findings``; ``stacklevel`` counts from the caller of this helper."""
+    if findings:
+        warnings.warn(_fort14_loss_summary(findings, label), UserWarning,
+                      stacklevel=stacklevel + 1)
+
+
+def _write_fort14_boundaries(f, mesh) -> list:
+    """Write the NOPE/NBOU block to the open file ``f``; return the loss findings.
 
     Always emitted — a canonical fort.14 carries the trailing block even with
     zero open/flow segments (written 0/0/0/0). (#216)
+
+    Barrier flow segments lose their back nodes, heights and coefficients, and
+    ``nodestring`` segments are dropped. The writer does not warn: it returns
+    the findings (see :func:`_fort14_loss_findings`) and the public entry point
+    warns once per write.
     """
     segs = getattr(mesh, 'boundary_segments', None) or []
+    findings = _fort14_loss_findings(segs)
     open_segs = [s for s in segs if s["kind"] == "open"]
     flow_segs = [s for s in segs if s["kind"] == "flow"]
 
@@ -3357,19 +3688,24 @@ def _write_fort14_boundaries(f, mesh) -> None:
         f.write("\n")
         for node in seg["nodes"]:
             f.write(f"{node + 1}\n")
+    return findings
 
 
 # Rows per progress tick in fort.14 read/write (tick per chunk, never per row).
 _PROGRESS_CHUNK = 20000
 
 
-def write_fort14(mesh, filename: str, *, _progress=None) -> bool:
+def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
+                 _stacklevel: int = 2) -> bool:
     """
     Write a CHILmesh to ADCIRC fort.14 format.
 
     Parameters:
         mesh: CHILmesh object to save.
         filename: Output file path.
+        strict: If True, raise ``ValueError`` (before writing) instead of
+            warning when a barrier flow segment or a nodestring segment would
+            lose data.
 
     Returns:
         ``True`` on success. (#216)
@@ -3378,20 +3714,32 @@ def write_fort14(mesh, filename: str, *, _progress=None) -> bool:
         Node, element, and boundary records (NOPE/NBOU) are written. The
         trailing NOPE/NBOU boundary block is **always** emitted — a canonical
         ADCIRC fort.14 carries it even when the mesh has zero boundary
-        segments (written as ``0``/``0``/``0``/``0``). Segments present on
-        ``mesh.boundary_segments`` are written losslessly. (#216)
+        segments (written as ``0``/``0``/``0``/``0``). Open and plain flow
+        segments on ``mesh.boundary_segments`` keep their node lists and
+        ibtype. The write is not lossless for barrier flow segments (ibtype 3,
+        13, 23, 4, 24, 64, 5, 25): the back nodes, heights and coefficients
+        are not written. ``nodestring`` segments are dropped. Both emit a
+        ``UserWarning`` (``ValueError`` with ``strict=True``). Use
+        ``fort14_io.read_fort14_raw`` / ``write_fort14_raw`` to keep them.
+        (#216)
 
     Example:
         >>> write_fort14(mesh, "output.14")
         True
     """
+    if strict:
+        _fort14_check_strict(mesh, "fort.14 write")
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
-        _write_fort14_stream(mesh, f, _progress=_progress)
+        findings = _write_fort14_stream(mesh, f, _progress=_progress)
+    _fort14_warn_loss(findings, "fort.14 write", _stacklevel)
     return True
 
 
-def _write_fort14_stream(mesh, f, *, _progress=None) -> None:
-    """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private)."""
+def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
+    """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private).
+
+    Returns the loss findings of the boundary block; the caller warns.
+    """
     chunk = _PROGRESS_CHUNK
     with _track("Writing fort.14", "record", mesh.n_verts + mesh.n_elems,
                 past="Wrote", _progress=_progress) as _t:
@@ -3414,7 +3762,7 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> None:
                     f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
             _t.tick(len(block))
 
-        _write_fort14_boundaries(f, mesh)
+        return _write_fort14_boundaries(f, mesh)
 
 
 def _check_fort14(filename) -> bool:

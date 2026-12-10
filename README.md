@@ -42,7 +42,7 @@
 
 ## 1. Status & Roadmap
 
-**Current release: 1.7.0 (2026-11-14); see [CHANGELOG](CHANGELOG.md).** The v1.x API is stable; downstream projects can pin `chilmesh>=1.0,<2`. CHILmesh reads and writes ADCIRC, SMS and Gmsh meshes, peels concentric element layers, smooths and measures quality on triangular, quadrilateral and mixed meshes, and offers an optional C++ backend. On the 531,680-element ENPAC2003 mesh, full initialization takes 1.44 s in C++ against 12.30 s in Python (8.6×; method in [`docs/BENCHMARK.md`](docs/BENCHMARK.md)).
+**Current release: 1.8.0 (2026-12-10); see [CHANGELOG](CHANGELOG.md).** The v1.x API is stable; downstream projects can pin `chilmesh>=1.0,<2`. CHILmesh reads and writes ADCIRC, SMS and Gmsh meshes, peels concentric element layers, smooths and measures quality on triangular, quadrilateral and mixed meshes, and offers an optional C++ backend. On the 531,680-element ENPAC2003 mesh, full initialization takes 1.44 s in C++ against 12.30 s in Python (8.6×; method in [`docs/BENCHMARK.md`](docs/BENCHMARK.md)).
 
 - The C++ extension alone (half-edge build, adjacency and peel) runs 14.1× faster than the Python full init on the 531,680-element ENPAC2003 mesh (0.61 s against 8.59 s).
 - End-to-end `CHILmesh(...)` construction on ENPAC2003 gains 1.31× (6.58 s against 8.59 s). The Python-side vertex dictionaries, adjacency validation and spatial index still run in Python.
@@ -71,7 +71,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | Format | Read | Write |
 |---|---|---|
 | ADCIRC fort.14 mesh | `Mesh.read_from_fort14`, `read_fort14_raw` | `Mesh.write_to_fort14`, `write_fort14_raw` |
-| ADCIRC fort.13 / fort.15 | `read_fort13`, `read_fort15` | `write_fort13`, `write_fort15` |
+| ADCIRC fort.13 / fort.15 | `read_fort13`, `read_fort15` | `write_fort13`, `write_fort15`, `chilmesh.fort15_io.edit_fort15` (named scalar edit, rest byte-identical) |
 | ADCIRC output fort.61/62/63/64, maxele.63, maxvel.63 | `read_adcirc_output` | none |
 | ADCIRC NetCDF output (`.nc`) | `read_adcirc_output_nc` (needs `[netcdf]`) | none |
 | ADCIRC fort.19 / fort.20 boundary forcing | `read_fort19`, `read_fort20` | `write_fort19`, `write_fort20` |
@@ -80,6 +80,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | OWI wind and pressure | `read_owi` | `write_owi` |
 | SMS .2dm (with `NS` nodestrings) | `Mesh.read_from_2dm` | `Mesh.write_to_2dm` |
 | Gmsh .msh | `Mesh.read_from_msh` | `write_msh` |
+| SCHISM hgrid.gr3 | `Mesh.read_from_gr3` | `Mesh.write_to_gr3` |
 
 Also: `color_elements` / `check_coloring` (element coloring), `partition_mesh` / `partition_report` (element partitioning), and `chilplotting.plot_field` (nodal results on the mesh).
 

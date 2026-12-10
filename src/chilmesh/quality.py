@@ -113,6 +113,14 @@ def _triangle_quality(
         return float(angles.min() if metric == "min_angle" else angles.max())
 
 
+def _quad_corner_angles_deg(v0, v1, v2, v3) -> np.ndarray:
+    """Four corner angles (degrees) of one quad, via the shared atan2 helper."""
+    from .CHILmesh import CHILmesh  # local import: CHILmesh imports this module
+
+    xy = np.array([v0, v1, v2, v3], dtype=float)[None, :, :2]
+    return CHILmesh._corner_angles(xy)[0]
+
+
 def _quad_quality(
     v0: np.ndarray,
     v1: np.ndarray,
@@ -137,22 +145,7 @@ def _quad_quality(
     """
     if metric in ("skew", "skewness", "angular_skewness", "angular skewness"):
         # Compute interior angles in degrees for all 4 vertices
-        angles_deg = np.zeros(4)
-        verts = np.array([v0, v1, v2, v3])
-
-        for j in range(4):
-            v_curr = verts[j]
-            v_next = verts[(j + 1) % 4]
-            v_prev = verts[(j - 1) % 4]
-
-            v_edge1 = v_next - v_curr
-            v_edge2 = v_prev - v_curr
-
-            n1 = np.linalg.norm(v_edge1) + 1e-12
-            n2 = np.linalg.norm(v_edge2) + 1e-12
-
-            dot = np.clip(np.dot(v_edge1 / n1, v_edge2 / n2), -1.0, 1.0)
-            angles_deg[j] = np.degrees(np.arccos(dot))
+        angles_deg = _quad_corner_angles_deg(v0, v1, v2, v3)
 
         # Check degenerate: angle sum <= 359.99
         if np.sum(angles_deg) <= 359.99:
@@ -170,18 +163,7 @@ def _quad_quality(
     elif metric in ("equiangle_skewness", "equiangle skewness", "eas"):
         # Equiangle skewness Qeas in [0,1] for a quad: 0 = ideal (all 90deg),
         # 1 = degenerate. theta_e = 90deg. Complement of "skew". (#217)
-        angles_deg = np.zeros(4)
-        verts = np.array([v0, v1, v2, v3])
-        for j in range(4):
-            v_curr = verts[j]
-            v_next = verts[(j + 1) % 4]
-            v_prev = verts[(j - 1) % 4]
-            v_edge1 = v_next - v_curr
-            v_edge2 = v_prev - v_curr
-            n1 = np.linalg.norm(v_edge1) + 1e-12
-            n2 = np.linalg.norm(v_edge2) + 1e-12
-            dot = np.clip(np.dot(v_edge1 / n1, v_edge2 / n2), -1.0, 1.0)
-            angles_deg[j] = np.degrees(np.arccos(dot))
+        angles_deg = _quad_corner_angles_deg(v0, v1, v2, v3)
         if np.sum(angles_deg) <= 359.99:
             return 1.0
         angle_max = np.max(angles_deg)
@@ -196,18 +178,7 @@ def _quad_quality(
         # (radians), same convention as the skew/eas branches above. The
         # prior triangle-split path returned min-of-sub-triangle-maxima,
         # under-reporting a genuinely obtuse quad (#260).
-        verts = np.array([v0, v1, v2, v3])
-        angles = np.zeros(4)
-        for j in range(4):
-            v_curr = verts[j]
-            v_next = verts[(j + 1) % 4]
-            v_prev = verts[(j - 1) % 4]
-            v_edge1 = v_next - v_curr
-            v_edge2 = v_prev - v_curr
-            n1 = np.linalg.norm(v_edge1) + 1e-12
-            n2 = np.linalg.norm(v_edge2) + 1e-12
-            dot = np.clip(np.dot(v_edge1 / n1, v_edge2 / n2), -1.0, 1.0)
-            angles[j] = np.arccos(dot)
+        angles = np.radians(_quad_corner_angles_deg(v0, v1, v2, v3))
         return float(angles.min() if metric == "min_angle" else angles.max())
     else:
         # For other metrics, split quad into two triangles and take min

@@ -2,10 +2,16 @@ import copy
 import pytest
 
 
+def bucket(path, cpu=0., read=0, write=0):
+    return dict(path=path, cpu_s=cpu, io_read_bytes=read, io_write_bytes=write, missing=[])
+
+
 def observation(t, cpu=0, io=0, **changes):
     d=dict(monotonic_s=t,host_id='host',allocation={'memory':'8G'},proc_stat='cpu 1',loadavg='0',diskstats='0',
-           processes={'99':dict(starttime=1,name='foreign',cpu_s=cpu,io_bytes=io)}, complete=True,
-           system_cpu_s=cpu,system_io_bytes=io)
+           processes={'99':dict(starttime=1,name='foreign',cpu_s=cpu,io_bytes=io,read_bytes=io,write_bytes=0)}, complete=True,
+           scope_path='/cg',cgroup_cpu_s=cpu,cgroup_io_read_bytes=io,cgroup_io_write_bytes=0,
+           system_cpu_s=cpu,system_io_bytes=io,
+           buckets={'child':bucket('/cg/chilmesh-child-x'),'harness':bucket('/cg/chilmesh-harness'),'system':bucket('/cg/init')})
     d.update(changes); return d
 
 
@@ -17,12 +23,17 @@ def test_frozen_load_thresholds_baseline_and_unknown():
         data=copy.deepcopy(clean); data[-1].update(changes)
         assert evaluate_load(data,launch_s=1.,host_id='host',allocation={'memory':'8G'})['verdict']!='clean'
     assert evaluate_load(clean[2:],launch_s=1.,host_id='host',allocation={'memory':'8G'})['verdict']=='unknown'
-    for cpu,io in [(.00501,0),(0,104858)]:
+    for cpu,io in [(.00501,0),(0,104858)]:  # one-interval spike inside the 1 s budget: recorded, not gating
         data=copy.deepcopy(clean); data[-1]=observation(1.1,cpu,io)
-        assert evaluate_load(data,launch_s=1.,host_id='host',allocation={'memory':'8G'})['verdict']=='contaminated'
+        r=evaluate_load(data,launch_s=1.,host_id='host',allocation={'memory':'8G'})
+        assert r['verdict']=='clean' and r['scope']['attribution']['per_pid_hits']['count']==1
     data=copy.deepcopy(clean); data[-1]=observation(1.1,.005,104857.6)
     assert evaluate_load(data,launch_s=1.,host_id='host',allocation={'memory':'8G'})['verdict']=='clean'
-    assert evaluate_load(data,launch_s=1.,host_id='host',allocation={'memory':'8G'},allowlist=['foreign'])['verdict']=='clean'
+    # The allowlist only skips the per-PID rule; a full second of cgroup CPU above 0.05 core still contaminates.
+    data=[observation(i/10,cpu=i*.0075) for i in range(12)]
+    for o in data: o['processes']={}
+    r=evaluate_load(data,launch_s=1.,host_id='host',allocation={'memory':'8G'},allowlist=['foreign'])
+    assert r['verdict']=='contaminated'
 
 
 def test_cgroup_mount_resolution_counters_scope_and_missing(tmp_path):

@@ -49,8 +49,9 @@ def read_rss_sample(pid, *, proc_root='/proc', clock=time.perf_counter):
     return sample
 
 
-def summarize_samples(samples, *, launch_s, start_s, end_s):
+def summarize_samples(samples, *, launch_s, start_s, end_s, spawn_s=None):
     samples = list(samples)
+    lead_from = launch_s if spawn_s is None else spawn_s
     reasons = []
     markers = start_s is not None and end_s is not None and launch_s <= start_s <= end_s
     before = [s for s in samples if launch_s <= s['monotonic_s'] < start_s] if markers else []
@@ -62,7 +63,7 @@ def summarize_samples(samples, *, launch_s, start_s, end_s):
     if not region: reasons.append('missing in-region sample')
     if any(s['rss_bytes'] is None or s['descendants'] or s.get('missing_reason') for s in samples): reasons.append('missing RSS or descendants in child-only observation')
     if any(g > .020 + 1e-12 or g < 0 for g in gaps): reasons.append('sample gap exceeds 20ms or out of order')
-    if whole and (whole[0]['monotonic_s']-launch_s > .020 or end_s-whole[-1]['monotonic_s'] > .020): reasons.append('uncovered boundary')
+    if whole and (whole[0]['monotonic_s']-lead_from > .020 or end_s-whole[-1]['monotonic_s'] > .020): reasons.append('uncovered boundary')
     baseline = before[-1]['rss_bytes'] if before else None
     def peak(rows):
         values = [s['rss_bytes'] for s in rows if s['rss_bytes'] is not None]
@@ -73,7 +74,8 @@ def summarize_samples(samples, *, launch_s, start_s, end_s):
                   rss_whole_process_peak_bytes=peak(whole),
                   rss_growth_bytes=max(0,operation-baseline) if baseline is not None and operation is not None else None,
                   last_rss_bytes=samples[-1]['rss_bytes'] if samples else None, wait4_lifetime_maxrss_bytes=None,
-                  policy_version='procfs-v1', interval_s=.010, scope='child-only', coverage=not reasons,
+                  policy_version='procfs-v2', lead_reference='spawn_s' if spawn_s is not None else 'launch_s',
+                  lead_s=whole[0]['monotonic_s']-lead_from if whole else None, interval_s=.010, scope='child-only', coverage=not reasons,
                   coverage_reasons=reasons, gaps=gaps, sample_count=len(samples), samples=samples,
                   samples_path=None, samples_sha256=None)
     result['missing'] = {k: 'unavailable observation; no lifetime RSS substitution' for k,v in result.items() if v is None}
@@ -105,7 +107,7 @@ def termination_trigger(returncode, *, before=None, after=None, attributable=Fal
 def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                  rss_limit_bytes=None, repeat_id=None, artifact_dir=None,
                  sample_reader=read_rss_sample, cgroup_reader=None, oom_attributable=False,
-                 load_observer=None):
+                 load_observer=None, child_cgroup=None):
     """Launch a fresh group; preserve partial evidence and reap on every exit.
 
     repeat_id enables the fair control protocol. result.json is an untruncated
@@ -113,6 +115,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
     """
     from .machine import child_cgroup_snapshot
     cgroup_reader = cgroup_reader or child_cgroup_snapshot
+    cg_fd = None
     directory = Path(artifact_dir) if artifact_dir is not None else Path(tempfile.mkdtemp(prefix='chilmesh-measure-'))
     directory.mkdir(parents=True, exist_ok=True)
     out_path, err_path, result_path = (directory/n for n in ('stdout.txt','stderr.txt','result.json'))
@@ -120,12 +123,12 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                   wall_s=None, peak_rss_bytes=None, stdout_tail='', stderr_tail='')
     protocol = dict(pid=None, process_group_id=None, ready_s=None, start_s=None, end_s=None, ack_s=None,
                     clock=None, receipt_timestamps={}, new_modules=None, materialization=None)
-    termination = dict(launch_utc=None, exit_utc=None, launch_s=None, exit_s=None, returncode=None, signal=None,
+    termination = dict(launch_utc=None, exit_utc=None, launch_s=None, spawn_s=None, exit_s=None, returncode=None, signal=None,
                        limits={'wall_s':timeout_s,'rss_bytes':rss_limit_bytes}, trigger='launch-error', cgroup=None,
                        memory_events_before=None, memory_events_after=None, memory_events_delta=None,
                        memory_peak_bytes=None, memory_peak_scope=None, kill_diagnostics=[], reap_diagnostics={},
                        stdout_path=str(out_path), stderr_path=str(err_path))
-    samples=[]; proc=None; fds=[]; state=ProtocolState(repeat_id) if repeat_id else None
+    samples=[]; spawn=None; proc=None; fds=[]; state=ProtocolState(repeat_id) if repeat_id else None
     sel=selectors.DefaultSelector(); buffer=b''; limit=None; protocol_error=''; usage=None; before={}; after={}
     launch=time.perf_counter(); termination.update(launch_s=launch,launch_utc=utc_now())
     try:
@@ -140,20 +143,34 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                  CHILMESH_RESULT_FD=str(structured.fileno()),CHILMESH_REPEAT_ID=repeat_id)
                 inherited=[child_in,child_out,structured.fileno()]
             try:
+                if child_cgroup is not None: cg_fd=os.open(os.path.join(child_cgroup,'cgroup.procs'),os.O_WRONLY)
+                # preexec_fn forces fork and is unsafe with threads; this controller starts none.
+                # The write moves the forked child into its cgroup before execve, so program loading is charged to it.
                 proc=subprocess.Popen(list(cmd),stdout=out,stderr=err,env=child_env,cwd=cwd,
-                                      start_new_session=True,pass_fds=inherited)
-            except OSError as exc:
+                                      start_new_session=True,pass_fds=inherited,
+                                      preexec_fn=(lambda: os.write(cg_fd,b'0')) if cg_fd is not None else None)
+            except (OSError,subprocess.SubprocessError) as exc:
                 result['reason']=f'could not start command: {exc}'
                 termination['launch_s']=None;termination['launch_utc']=None
+            finally:
+                if cg_fd is not None: os.close(cg_fd)
             if proc is not None:
-                protocol.update(pid=proc.pid,process_group_id=proc.pid)
-                if state:
-                    for fd in (child_in,child_out): os.close(fd);fds.remove(fd)
-                before=cgroup_reader(proc.pid)
-                termination.update(cgroup=before.get('cgroup'),memory_events_before=before.get('memory_events'))
-                next_sample=launch
+                spawn=time.perf_counter();termination['spawn_s']=spawn
                 def sample():
                     s=sample_reader(proc.pid);samples.append(s);return s
+                protocol.update(pid=proc.pid,process_group_id=proc.pid)
+                sample()
+                if state:
+                    for fd in (child_in,child_out): os.close(fd);fds.remove(fd)
+                if child_cgroup is not None:
+                    try: placed=(Path('/proc')/str(proc.pid)/'cgroup').read_text().strip().split('::',1)[-1].split(' ')[0]=='/'+Path(child_cgroup).name
+                    except OSError: placed=False
+                    from .machine import cgroup_snapshot
+                    cgroup_reader=lambda pid,previous=None: cgroup_snapshot(child_cgroup) if placed else dict(
+                        cgroup=None,memory_events=None,memory_peak_bytes=None,memory_peak_scope=None,missing={'cgroup':'child not in its assigned cgroup'})
+                before=cgroup_reader(proc.pid)
+                termination.update(cgroup=before.get('cgroup'),memory_events_before=before.get('memory_events'))
+                next_sample=time.perf_counter()+_POLL_S
                 def send(event):
                     msg=dict(protocol_version=1,repeat_id=repeat_id,event=event,monotonic_s=time.perf_counter(),
                              clock='perf_counter',clock_metadata=state.events[0]['clock_metadata'])
@@ -176,8 +193,8 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                 samples.pop();usage=usage_now;proc.returncode=os.waitstatus_to_exitcode(status)
                                 termination['reap_diagnostics']={'reaped':True};break
                         limit=limit_trigger(now-launch,s['rss_bytes'],wall_s=timeout_s,rss_bytes=rss_limit_bytes)
+                        if load_observer is not None: load_observer.poll()  # right after a sample: the observation gets the whole 10 ms
                     else: limit=limit_trigger(now-launch,None,wall_s=timeout_s,rss_bytes=rss_limit_bytes)
-                    if load_observer is not None: load_observer.poll()
                     if limit: break
                     if state:
                         for key,_ in sel.select(0):
@@ -190,17 +207,21 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                     msg=json.loads(line);state.accept(msg,received_s=time.perf_counter())
                                     event=msg['event'];protocol['receipt_timestamps'][event]=state.receipts[-1]
                                     protocol[event.lower()+'_s']=msg['monotonic_s'];protocol['clock']=msg['clock_metadata']
-                                    if event=='READY': sample();send('GO')
+                                    if event in ('READY','START'): sample()
+                                    if event=='READY': send('GO')
                                     if event=='END': send('ACK')
                                 except (ValueError,TypeError,KeyError) as exc:
                                     protocol_error=f'protocol failure: {exc}';break
                         if protocol_error: break
-                    time.sleep(min(.002,max(0,next_sample-time.perf_counter())))
+                    wait=min(.002,max(0,next_sample-time.perf_counter()))
+                    if state and sel.get_map(): sel.select(wait)
+                    else: time.sleep(wait)
                 after=cgroup_reader(proc.pid, previous=before)
                 if limit or protocol_error:
                     _kill_group(proc,termination)
                     _,status,usage=os.wait4(proc.pid,0);proc.returncode=os.waitstatus_to_exitcode(status)
                     termination['reap_diagnostics']={'reaped':True}
+                if load_observer is not None and hasattr(load_observer,'final'): load_observer.final()
                 result.update(returncode=proc.returncode,wall_s=time.perf_counter()-launch,
                               peak_rss_bytes=_rss_bytes(usage.ru_maxrss) if usage else None)
                 termination.update(exit_s=launch+result['wall_s'],exit_utc=utc_now(),returncode=proc.returncode,
@@ -210,7 +231,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 b,a=before.get('memory_events'),after.get('memory_events')
                 if b is not None and a is not None and set(b)==set(a) and all(a[k]>=b[k] for k in b):
                     termination['memory_events_delta']={k:a[k]-b[k] for k in b}
-                termination['trigger']=termination_trigger(proc.returncode,before=b,after=a,attributable=oom_attributable,limit=limit)
+                termination['trigger']=termination_trigger(proc.returncode,before=b,after=a,attributable=oom_attributable or child_cgroup is not None,limit=limit)
                 if state:
                     try:
                         state.finish()
@@ -243,7 +264,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
         while (samples and proc is not None and proc.returncode is not None and protocol['end_s'] is not None
                and samples[-1]['rss_bytes'] is None and samples[-1]['missing_reason'] and samples[-1]['monotonic_s']>protocol['end_s']):
             samples.pop()
-        m=summarize_samples(samples,launch_s=launch,start_s=protocol['start_s'],end_s=protocol['end_s'])
+        m=summarize_samples(samples,launch_s=launch,start_s=protocol['start_s'],end_s=protocol['end_s'],spawn_s=spawn)
         m.update(process_wall_s=result['wall_s'],wait4_lifetime_maxrss_bytes=result['peak_rss_bytes'])
         path,digest=save_samples(samples,directory/'samples.json')
         m.update(samples_path=str(path),samples_sha256=digest)

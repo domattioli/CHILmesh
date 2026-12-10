@@ -1,0 +1,8 @@
+{
+  "name": "chilmesh-fair-prep",
+  "build": { "dockerfile": "../../docker/Dockerfile.fair", "context": "../.." },
+  "containerEnv": { "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1" },
+  "overrideCommand": false,
+  "runArgs": ["--privileged"],
+  "features": { "ghcr.io/devcontainers/features/sshd:1": {} }
+}

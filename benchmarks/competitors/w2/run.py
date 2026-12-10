@@ -379,9 +379,40 @@ def fair_operation_records(identities, reference, results, *, conversions=None):
                         conversion=conversions.get(identity['tool'])) for identity in identities]
 
 
+def settle_ok(cache, settle_s, launch):
+    s=cache.get('settle')
+    return (isinstance(s,dict) and s.get('required_s')==settle_s and type(s.get('end_s')) in (int,float)
+            and type(cache.get('reset_s')) in (int,float) and s['end_s']-cache['reset_s']>=settle_s
+            and launch is not None and s['end_s']<=launch)
+
+
 def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_runtime,
                          artifact_dir, cache_reset=None, load_evidence=None, launcher=None,
-                         observer=None, conversion=None):
+                         observer=None, conversion=None, cgroup_layout=None, settle_s=0):
+    """Create the child's own sub-cgroup (live runs only), measure, then always remove it."""
+    from .. import cgroups, machine
+    layout=cgroup_layout
+    if layout is None and load_evidence is None and observer is None:
+        scope=machine.load_scope_path(machine.host_identity())
+        layout=cgroups.layout_status(scope) if scope else None
+    child_cg=None
+    if layout and layout.get('ready') and load_evidence is None:
+        try: child_cg=cgroups.create_child(layout['root'],identity['repeat_id'])
+        except OSError: child_cg=None
+    if child_cg is not None and observer is None:
+        observer=machine.LoadObserver(reader=machine.SnapshotReader(
+            buckets=dict(child=child_cg,harness=layout['harness'],system=layout['system'])))
+    try:
+        return _measure_fair_attempt(identity,reference,command,mesh_class=mesh_class,expected_runtime=expected_runtime,
+            artifact_dir=artifact_dir,cache_reset=cache_reset,load_evidence=load_evidence,launcher=launcher,
+            observer=observer,conversion=conversion,child_cgroup=child_cg,layout=layout,settle_s=settle_s)
+    finally:
+        if child_cg is not None: cgroups.remove_child(child_cg)
+
+
+def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_runtime,
+                          artifact_dir, cache_reset=None, load_evidence=None, launcher=None,
+                          observer=None, conversion=None, child_cgroup=None, layout=None, settle_s=0):
     """Common fresh-child path for CHILmesh workers and competitor scripts.
 
     The caller prepares references/conversions/commands before reset. Nothing in
@@ -396,6 +427,13 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
     limits=LIMITS[mesh_class]
     cache=(cache_reset or reset_cache)()
     if load_evidence is None:
+        observer=observer or LoadObserver()
+        reader=getattr(observer,'reader',None)
+        if settle_s>0 and hasattr(reader,'resolve') and (reader.buckets or {}).get('harness') and reader.buckets.get('system'):
+            # Counter files only: no /proc scan, no measured input, no tool file.
+            _,scope=reader.resolve()
+            if scope: cache['settle']=machine.settle(settle_s,scope,reader.buckets,reader.io_device)
+    if load_evidence is None:
         # Baseline after the reset: the blocking reset would otherwise leave a gap in the
         # 0.1 s observation cadence. The baseline reads /proc only, never the measured input.
         observer=observer or LoadObserver()
@@ -405,7 +443,8 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
     try:
         measured=(launcher or run_measured)(command,timeout_s=limits['wall_s'],rss_limit_bytes=limits['rss_bytes'],
                                            env=env,cwd=str(REPO_ROOT),repeat_id=identity['repeat_id'],
-                                           artifact_dir=artifact_dir,load_observer=observer)
+                                           artifact_dir=artifact_dir,load_observer=observer,
+                                           **({'child_cgroup':child_cgroup} if child_cgroup is not None else {}))
     except KeyboardInterrupt:
         # The sampler kills/reaps in finally and saves partial controller evidence.
         # Consume it so the interrupted active attempt survives finalization.
@@ -426,7 +465,9 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
         observer.poll()
         load=evaluate_load(observer.observations,launch_s=launch if launch is not None else observer.clock(),
                            host_id=identity['host_id'],allocation=identity['host_allocation'],
-                           allowed_pids=(os.getpid(),child['protocol'].get('pid')))
+                           allowed_pids=(os.getpid(),child['protocol'].get('pid')),
+                           child_cgroup=child['termination'].get('cgroup'),require_child_cgroup=True,layout=layout,
+                           spawn_s=child['termination'].get('spawn_s'))
     child['load']=copy.deepcopy(load)
     actual=child.get('runtime') or {}
     keys=('version','implementation','implementation_fields','platform','architecture','realpath','sha256')
@@ -441,14 +482,18 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
               and type(cache.get('cached_after_kib')) is int and cache['cached_after_kib']<cache['cached_before_kib']
               and launch is not None and type(cache.get('reset_s')) in (int,float) and cache['reset_s']<launch
               and [o.get('operation') for o in operations]==['sync','drop_caches']
-              and all(o.get('exit_code')==0 for o in operations) and operations[1].get('value')=='3')
+              and all(o.get('exit_code')==0 for o in operations) and operations[1].get('value')=='3'
+              and (settle_s<=0 or settle_ok(cache,settle_s,launch)))
     load_ok=(load.get('verdict')=='clean' and load.get('host_id')==identity['host_id'] and load.get('allocation')==identity['host_allocation']
              and load.get('pre_run_s',0)>=1 and load.get('interval_s')==.100
-             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576})
+             and load.get('detector_policy')=={'cpu_percentage_points':5,'io_bytes_per_s':1048576}
+             and (load.get('scope') or {}).get('source')=='cgroup-v2'
+             and ((load.get('scope') or {}).get('attribution') or {}).get('mode')=='nested-cgroup')
     memory_ok=(m.get('coverage') is True and t.get('memory_events_before') is not None
                and t.get('memory_events_after') is not None and t.get('memory_events_delta') is not None)
+    memory_why=('RSS sample coverage incomplete: '+'; '.join(m.get('coverage_reasons') or ['coverage missing'])) if m.get('coverage') is not True else 'missing cgroup memory.events evidence'
     child['measurement_validity']={k:{'valid':bool(ok),'reason':'' if ok else why} for k,ok,why in (
-        ('time',time_ok,'missing protocol/materialization or deferred imports'),('memory',memory_ok,'missing sampler/cgroup evidence'),
+        ('time',time_ok,'missing protocol/materialization or deferred imports'),('memory',memory_ok,memory_why),
         ('cache',cache_ok,'reset evidence failed or wrong ordering'),('load',load_ok,'unknown/contaminated load or host/allocation drift'),
         ('runtime',runtime_ok,'child build/digest/thread policy differs from frozen Python 3.11'))}
     if identity['operation']=='parse-netcdf' and conversion is not None:
@@ -499,7 +544,8 @@ def run_fair_campaign(manifest, identities, references, commands, out_dir, *, co
             return fair_record(dict(ident,argv=list(cmd or [])),entry['tool'],entry['operation'],reference,None,options=ident.get('options'))
         return measure_fair_attempt(ident,reference,cmd,mesh_class='stofs' if 'stofs' in entry['mesh'].lower() else 'small',
             expected_runtime=runtime,artifact_dir=out_dir/'raw'/entry['repeat_id'],cache_reset=cache_reset,
-            load_evidence=load_evidence,launcher=launcher,conversion=conversion_for(entry))
+            load_evidence=load_evidence,launcher=launcher,conversion=conversion_for(entry),
+            settle_s=(manifest.get('cache_policy') or {}).get('settle_s',0))
     def finalize(entry,reason,active=False):
         # Preserve the same frozen cell identity as any completed repeats. An
         # interrupted series must remain aggregatable as descriptive evidence.

@@ -28,4 +28,4 @@ RUN bash docker/fair_envs.sh /workspace /opt/fair/locks
 # The controller runs on the base interpreter and imports chilmesh (benchmarks/competitors/w2/run.py).
 RUN python3.11 -m pip install --no-cache-dir --root-user-action=ignore /workspace
 
-CMD ["bash"]
+CMD ["sleep","infinity"]

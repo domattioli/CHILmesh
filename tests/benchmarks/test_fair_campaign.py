@@ -163,6 +163,7 @@ def test_active_abort_uses_sampler_saved_partial_evidence(tmp_path,fair_fixture)
 
 
 def test_abort_finalization_preserves_prepared_cell_identity_after_success(tmp_path,fair_fixture,monkeypatch):
+    monkeypatch.setitem(C.CACHE_POLICY,'settle_s',0)  # synthetic cache evidence has no settle
     from benchmarks.competitors.w2 import run,tools
     from benchmarks.competitors.reference import build_reference
     from benchmarks.competitors.records import check_fair_coverage
@@ -218,3 +219,25 @@ def test_campaign_conversion_transport_binds_each_repeat_source(tmp_path,monkeyp
         host_probe=lambda:m['host_manifest'],runtime_probe=runtime,lock_check=lambda e:True,
         cgroup_check=lambda p:{'memory_events':{'oom_kill':0}},lock_path=tmp_path/'lock')
     assert seen==[conversions[e['repeat_id']] for e in m['schedule']]
+
+
+@pytest.mark.parametrize('end_s,valid', [(1.7, True), (1.5, False), (None, False)])
+def test_settle_gates_cache_validity(tmp_path, fair_fixture, end_s, valid):
+    import json
+    from benchmarks.competitors.w2.run import measure_fair_attempt
+    from benchmarks.competitors.reference import build_reference
+    from test_records import successful_fair_data
+    from test_campaign import runtime
+    reference = build_reference(fair_fixture['mesh'], fair_fixture['output'])
+    identity = successful_fair_data(); identity['tool_version'] = '1'
+    partial = successful_fair_data()
+    partial.update(status='failed', reason='controller abort', returncode=-9, adapter_result={})
+    partial['termination'].update(returncode=-9, signal=9, trigger='signal-unknown')
+    partial['termination']['missing'].pop('signal', None)
+    (tmp_path / 'controller.json').write_text(json.dumps(partial))
+    cache = dict(partial['cache'])
+    if end_s is not None: cache['settle'] = dict(required_s=.5, start_s=1.2, end_s=end_s, polls=5)
+    def interrupted(*a, **k): raise KeyboardInterrupt()
+    row = measure_fair_attempt(identity, reference, ['synthetic'], mesh_class='small', expected_runtime=runtime(), artifact_dir=tmp_path,
+        launcher=interrupted, cache_reset=lambda: cache, load_evidence=lambda: partial['load'], settle_s=.5)
+    assert row['measurement_validity']['cache']['valid'] is valid

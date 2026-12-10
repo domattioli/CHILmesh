@@ -33,6 +33,11 @@ p.result(dict(payload='x'*20000, materialization=True))
     assert len(r['adapter_result']['payload'])==20000
     assert r['measurement']['operation_elapsed_s'] < r['wall_s']
     assert r['termination']['reap_diagnostics']['reaped']
+    t=r['termination']
+    assert t['spawn_s'] is not None and t['launch_s'] <= t['spawn_s']
+    if r['measurement']['samples']:
+        first=r['measurement']['samples'][0]['monotonic_s']
+        assert first >= t['spawn_s'] and first-t['spawn_s'] < .020
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Linux procfs lifecycle')
@@ -40,10 +45,17 @@ p.result(dict(payload='x'*20000, materialization=True))
 def test_group_kill_reaps_child_and_kills_descendant(tmp_path, trigger):
     pidfile=tmp_path/'pid'
     code="import subprocess,time,os; p=subprocess.Popen(['sleep','10']); open(%r,'w').write(str(p.pid)); time.sleep(10)" % str(pidfile)
+    def ready():
+        # File exists before the child's unclosed write is flushed.
+        return pidfile.exists() and pidfile.read_text().strip()!=''
     def sample(pid, **kw):
+        # Child startup can outlast timeout_s on a loaded runner; hold the
+        # sampler until the descendant exists so every trigger sees it.
+        deadline=time.monotonic()+20
+        while not ready() and time.monotonic()<deadline: time.sleep(.01)
         s=M.read_rss_sample(pid, **kw)
-        if trigger=='abort' and pidfile.exists(): raise KeyboardInterrupt
-        if trigger=='rss-limit': s['rss_bytes']=101 if pidfile.exists() and pidfile.read_text() else 0
+        if trigger=='abort' and ready(): raise KeyboardInterrupt
+        if trigger=='rss-limit' and ready(): s['rss_bytes']=101
         return s
     if trigger=='abort':
         with pytest.raises(KeyboardInterrupt):
@@ -102,3 +114,108 @@ def test_cgroup_counters_integrate_termination(tmp_path,delta,attributable,expec
     assert r['termination']['trigger']==expected
     assert r['termination']['memory_events_delta']=={'oom_kill':delta}
     assert r['termination']['memory_peak_scope']=='shared cgroup lifetime'
+
+
+def test_child_cgroup_without_procs_file_fails_to_start(tmp_path):
+    from benchmarks.competitors.measure import run_measured
+    r = run_measured([sys.executable, '-c', 'pass'], timeout_s=10, artifact_dir=tmp_path / 'a', child_cgroup=str(tmp_path / 'nothing'))
+    assert r['status'] == 'failed' and r['reason'].startswith('could not start command')
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='needs /proc/<pid>/cgroup')
+def test_child_cgroup_unconfirmed_placement_is_none(tmp_path):
+    from benchmarks.competitors.measure import run_measured
+    cg = tmp_path / 'chilmesh-child-x'
+    cg.mkdir()
+    (cg / 'cgroup.procs').write_text('')
+    r = run_measured([sys.executable, '-c', 'pass'], timeout_s=10, artifact_dir=tmp_path / 'a', child_cgroup=str(cg))
+    assert (cg / 'cgroup.procs').read_text() == '0' and r['termination']['cgroup'] is None
+
+
+def test_live_child_cgroup_attribution(tmp_path):
+    """Runs only on a Codespace after `python -m benchmarks.competitors.cgroups setup`."""
+    from benchmarks.competitors import cgroups
+    from benchmarks.competitors.machine import host_identity, load_scope_path
+    scope = load_scope_path(host_identity()) if sys.platform == 'linux' else None
+    if not scope or not cgroups.layout_status(scope)['ready']:
+        pytest.skip('cgroup layout not set up')
+    from benchmarks.competitors.measure import run_measured
+    cg = cgroups.create_child(scope, 'live-test-' + str(os.getpid()))
+    try:
+        r = run_measured([sys.executable, '-c', 'import json'], timeout_s=30, artifact_dir=tmp_path / 'a', child_cgroup=cg)
+        assert r['termination']['cgroup'] == cg and r['termination']['memory_events_delta'] is not None
+        assert 'rbytes' in open(os.path.join(cg, 'io.stat')).read()
+    finally:
+        assert cgroups.remove_child(cg)['removed'] is True
+
+
+def test_final_observation_taken_at_reap_before_controller_json(tmp_path):
+    calls = []
+
+    class Fake:
+        def poll(self): calls.append('poll')
+        def final(self): calls.append(('final', (tmp_path / 'controller.json').exists()))
+
+    M.run_measured([sys.executable, '-c', 'pass'], timeout_s=2, repeat_id='r', artifact_dir=tmp_path, load_observer=Fake())
+    assert calls.count(('final', False)) == 1 and sum(1 for c in calls if c != 'poll') == 1
+
+
+def _sleeper_run(tmp_path, observer, log):
+    def sample(pid, **kw):
+        result = M.read_rss_sample(pid, **kw)
+        log.append(('s', time.perf_counter()))  # stamp at return: the gap measures the harness, not the read
+        return result
+    return M.run_measured([sys.executable, '-c', 'import time;time.sleep(.3)'], timeout_s=5, repeat_id='r',
+                          sample_reader=sample, artifact_dir=tmp_path, load_observer=observer)
+
+
+def test_load_poll_follows_an_rss_sample(tmp_path):
+    log = []
+
+    class Obs:
+        def poll(self): log.append(('o', time.perf_counter()))
+
+    _sleeper_run(tmp_path, Obs(), log)
+    polls = [i for i, e in enumerate(log) if e[0] == 'o']
+    assert polls
+    for i in polls:
+        assert i > 0 and log[i - 1][0] == 's' and log[i][1] - log[i - 1][1] < 0.003
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='needs procfs RSS samples')
+def test_slow_observation_keeps_rss_gaps_under_limit(tmp_path):
+    log, n = [], [0]
+
+    class Obs:
+        def poll(self):
+            n[0] += 1
+            if n[0] % 10 == 0: time.sleep(.012)
+
+    _sleeper_run(tmp_path, Obs(), log)
+    times = [t for k, t in log if k == 's']
+    assert max(b - a for a, b in zip(times, times[1:])) <= 0.020
+
+
+def test_sampler_policy_version():
+    from benchmarks.competitors import campaign
+    assert campaign.SAMPLER_POLICY['version'] == 'procfs-v2'
+    assert campaign.SAMPLER_POLICY['marker_samples'] == ['READY', 'START']
+    import inspect
+    assert "policy_version='procfs-v2'" in inspect.getsource(M)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux procfs lifecycle')
+def test_start_marker_sample_gives_short_region_a_sample(tmp_path):
+    code = '''from benchmarks.competitors.protocol import protocol_from_environment
+import time
+p=protocol_from_environment(); p.ready()
+with p.region(): time.sleep(.003)
+p.result(dict(materialization=True))
+'''
+    for i in range(20):
+        (tmp_path / str(i)).mkdir()
+        r = M.run_measured([sys.executable, '-c', code], timeout_s=5, repeat_id='r%d' % i, artifact_dir=tmp_path / str(i))
+        m = r['measurement']
+        assert m['coverage'] is True, (i, m.get('coverage_reasons'))
+        gaps = [b['monotonic_s'] - a['monotonic_s'] for a, b in zip(m['samples'], m['samples'][1:])]
+        assert all(0 <= g <= .020 for g in gaps)
