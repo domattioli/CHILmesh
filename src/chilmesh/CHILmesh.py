@@ -305,6 +305,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         # Public properties
         self.grid_name = grid_name
+        self.last_fort14_report = None
         self.points = points
         self.connectivity_list = connectivity
         self.boundary_condition = None
@@ -3183,7 +3184,10 @@ class CHILmesh(CHILmeshPlotMixin):
             report: If True, also set ``mesh.last_fort14_report`` to a
                 :class:`~chilmesh.fort14_io.Fort14Report` listing missing,
                 defaulted and dropped fields per block, ``IBTYPEE`` first.
-                The return value is unchanged. Default False sets nothing. (#311)
+                The return value is unchanged. Default False sets nothing.
+                The report covers reads only: it says what this reader
+                missed, defaulted or dropped, and nothing about what a
+                write would emit. (#311)
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
@@ -3199,10 +3203,11 @@ class CHILmesh(CHILmeshPlotMixin):
             try:
                 raw = read_fort14_raw(filename)
                 mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
-            except Fort14ParseError as e:
+            except Exception as e:  # the report must never fail a load that succeeded
                 from .fort14_io import Fort14Report, Fort14ReportEntry
                 mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
-                    "file", "parse", "dropped", 1, [], f"faithful reader failed: {e}")])
+                    "file", "parse", "dropped", 1, [],
+                    f"report failed: {type(e).__name__}: {e}")])
         return mesh
 
     @classmethod

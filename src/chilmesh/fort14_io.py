@@ -309,6 +309,49 @@ def _read_boundary_block(lines: list, i: int, path) -> tuple:
     return open_boundaries, flow_boundaries
 
 
+def _truncation_entries(lines: list, raw: Fort14Raw) -> list:
+    """Entries for boundary blocks whose declared counts exceed the rows present.
+
+    The boundary parser stops quietly at end of file; this re-walks the block
+    and compares each declared count (NOPE, NBOU, per-segment node counts)
+    with what was read.
+    """
+    out: list = []
+
+    def _count(pos: int):
+        try:
+            return int(lines[pos].split()[0])
+        except (IndexError, ValueError):
+            return None
+
+    pos = 2 + raw.n_nodes + raw.n_elems
+    for block, label, segs in (
+            ("open_boundaries", "NOPE", raw.open_boundaries),
+            ("flow_boundaries", "NBOU", raw.flow_boundaries)):
+        declared = _count(pos)
+        if declared is None:
+            if block == "open_boundaries":
+                out.append(Fort14ReportEntry(
+                    block, label, "missing", 1, [], "boundary block is truncated; count line absent"))
+            break
+        if declared > len(segs):
+            out.append(Fort14ReportEntry(
+                block, label, "missing", declared - len(segs), [],
+                f"{label} declares {declared} segments but {len(segs)} are present"))
+        short = []
+        pos += 2  # count line and total-node line
+        for k, seg in enumerate(segs):
+            want = _count(pos)
+            if want is not None and want > len(seg.nodes):
+                short.append(k)
+            pos += 1 + len(seg.nodes)
+        if short:
+            out.append(Fort14ReportEntry(
+                block, "nodes", "missing", len(short), short,
+                "segment has fewer node rows than its header declares"))
+    return out
+
+
 def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort14Report:
     """Build the field report for a parsed file (#311).
 
@@ -346,6 +389,10 @@ def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort
     if not raw.boundaries_present:
         add(Fort14ReportEntry("boundaries", "NOPE/NBOU", "missing", 1, [],
                               "no boundary block; written as 0/0/0/0"))
+
+    if raw.boundaries_present:
+        for entry in _truncation_entries(lines, raw):
+            add(entry)
 
     miss = [k for k, b in enumerate(raw.flow_boundaries) if b.ibtype is None]
     if miss:

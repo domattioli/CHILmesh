@@ -75,7 +75,7 @@ def test_default_off_is_unchanged(tmp_path):
 def test_mesh_level_report(tmp_path):
     src = _write(tmp_path, WITHOUT_IBTYPEE)
     plain = CHILmesh.read_from_fort14(src)
-    assert not hasattr(plain, "last_fort14_report")
+    assert plain.last_fort14_report is None
     mesh = CHILmesh.read_from_fort14(src, report=True)
     assert isinstance(mesh, CHILmesh)
     assert mesh.last_fort14_report.entries[0].field == "IBTYPEE"
@@ -87,3 +87,59 @@ def test_mesh_level_reports_dropped_ids(tmp_path):
     mesh = CHILmesh.read_from_fort14(_write(tmp_path, text), report=True)
     fields = [e.field for e in mesh.last_fort14_report.entries]
     assert "node_id" in fields
+
+
+TRUNCATED_NOPE = """
+    truncated
+    1 3
+    1 0.0 0.0 1.0
+    2 1.0 0.0 1.0
+    3 0.0 1.0 1.0
+    1 3 1 2 3
+    1
+"""
+TRUNCATED_SEGMENT = """
+    truncated segment
+    1 3
+    1 0.0 0.0 1.0
+    2 1.0 0.0 1.0
+    3 0.0 1.0 1.0
+    1 3 1 2 3
+    1
+    3
+    3 0
+    1
+"""
+
+
+def test_truncated_boundary_block_reports(tmp_path):
+    src = _write(tmp_path, TRUNCATED_NOPE)
+    mesh = CHILmesh.read_from_fort14(src, report=True)
+    es = mesh.last_fort14_report.by_block("open_boundaries")
+    assert es and es[0].field == "NOPE" and es[0].status == "missing"
+    assert read_fort14_raw(src, report=True).report.by_block("open_boundaries")
+
+
+def test_truncated_segment_reports(tmp_path):
+    src = _write(tmp_path, TRUNCATED_SEGMENT)
+    rep = CHILmesh.read_from_fort14(src, report=True).last_fort14_report
+    es = [e for e in rep.by_block("open_boundaries") if e.field == "nodes"]
+    assert es and es[0].index == [0]
+
+
+def test_report_failure_never_fails_load(tmp_path, monkeypatch):
+    import chilmesh.fort14_io as f14
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(f14, "_build_report", boom)
+    mesh = CHILmesh.read_from_fort14(_write(tmp_path, WITH_IBTYPEE), report=True)
+    (e,) = mesh.last_fort14_report.entries
+    assert "RuntimeError" in e.detail and "boom" in e.detail
+
+
+def test_last_report_initialised_none():
+    import numpy as np
+    m = CHILmesh(np.array([[0, 1, 2]]), np.array([[0., 0, 0], [1, 0, 0], [0, 1, 0]]))
+    assert m.last_fort14_report is None
