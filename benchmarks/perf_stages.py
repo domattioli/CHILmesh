@@ -9,6 +9,7 @@ Agg, dpi 100). Each run gets a fresh mesh; setup is not timed.
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import statistics
 import sys
@@ -33,9 +34,14 @@ def _fresh(path):
 
 
 def _timed(fn):
-    t = time.perf_counter()
-    fn()
-    return time.perf_counter() - t
+    gc.collect()
+    gc.disable()
+    try:
+        t = time.perf_counter()
+        fn()
+        return time.perf_counter() - t
+    finally:
+        gc.enable()
 
 
 def stage_read(path, lines):
@@ -102,7 +108,11 @@ def main(argv=None):
     stages += [(f"quality_{k}", (lambda k=k: stage_quality(a.mesh, k))) for k in METRICS]
     stages += [("write_fort14", lambda: stage_write(a.mesh)),
                ("plot+savefig", lambda: stage_plot(a.mesh))]
+    import platform
+    import chilmesh
     m = _fresh(a.mesh)
+    print(f"python {platform.python_version()}, numpy {np.__version__}, "
+          f"backend_info {chilmesh.backend_info()}")
     print(f"{a.mesh.name}: {m.n_verts} verts, {m.n_elems} elems, median of {a.runs}")
     print(f"{'stage':<22}{'median_s':>10}{'min_s':>10}{'max_s':>10}")
     for name, fn in stages:

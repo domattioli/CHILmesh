@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Performance
+
 ## [1.8.0] — 2026-12-10
 
 ### Added
@@ -25,8 +27,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `read_from_fort14` and `read_from_2dm` now raise `ValueError` (one internal subclass for both formats) for a boundary or nodestring node id that is not in the file (before, the fort.14 reader stored it as a wrong index) and for a duplicate 2dm `ND` id (before, the last row won).
 - Corner angles of zero-length edges now read 0 degrees where they used to read 90 (the old epsilon guard is gone). Quality metrics follow: `min_angle` of a quad with a repeated vertex drops from 45 to 0 degrees, and `max_angle` of a collapsed quad drops from 90 to 0 degrees.
 - `chilmesh-cpp` 0.6.1: ships the 1.7.0 licence text and the Python 3.11 floor. macOS arm64 wheels now build on `macos-15`, since the `macos-14` runner no longer starts.
-
-### Performance
 
 ## [1.7.0] — 2026-11-14
 

@@ -1,12 +1,25 @@
 """Frozen pre-#335..#340 reference implementations (equivalence oracles).
 
 These are verbatim copies of the development implementations taken before the
-performance work in issues #335 to #340 (element_quality, adjacency build and
-validation, layer peel, fort.14 point and connectivity parsing, fort.14
-stream writer, and the wireframe edge selection of ``chilplotting.plot``).
-The only changes are mechanical: methods take the mesh as the first argument
-(``self`` became ``mesh``), the progress wrapper is a no-op, and shared
-helpers are imported from the live package.
+performance work in issues #335 to #340: element_quality, the adjacency build
+and validation, the layer peel, the fort.14 point and connectivity parsers,
+the fort.14 stream writer with its boundary block, id planning and lookup,
+and the wireframe edge selection of ``chilplotting.plot``.
+
+Mechanical changes only (no logic change):
+  * methods take the mesh as the first argument (``self`` became ``mesh``);
+  * the progress wrapper is a no-op;
+  * relative imports are absolute;
+  * the C++ backend is switched off: ``build_adjacencies`` uses ``cpp = None``
+    and ``peel`` has no ``_peel_cpp`` early return, so both always run the
+    pure-Python path (``mesh._peel_backend == "python"``). The oracle never
+    compares C++ against C++.
+
+Live code these copies still call (not frozen): ``EdgeMap``
+(chilmesh.mesh_topology), ``mesh._elem_type``, ``mesh._edges_from_cpp`` (never
+reached, ``cpp`` is None), ``mesh._resolve_seed_nodes`` (seeded peel only),
+``mesh.elem2edge``, the barrier ibtype sets in ``chilmesh.fort14_io``, and
+the class ``_MeshIdError`` (shared so ``pytest.raises`` sees one class).
 
 They are used only as equivalence oracles by the perf tests. They must not
 be edited. If a test of the live code fails against them, fix the live code
@@ -18,11 +31,7 @@ from typing import Dict, List, Optional as Opt, Set, Union
 
 import numpy as np
 
-from chilmesh.CHILmesh import (  # noqa: F401
-    _MeshIdError,
-    _lookup_id,
-    _write_fort14_boundaries,
-)
+from chilmesh.CHILmesh import _MeshIdError  # noqa: F401
 
 _PROGRESS_CHUNK = 20000  # value at freeze time; checked in the self-test
 
@@ -68,7 +77,7 @@ def build_adjacencies(mesh, validate: bool = True ) -> None:
     v0 = v0[valid]; v1 = v1[valid]
     elem_flat = elem_flat[valid]; slot_flat = slot_flat[valid]
 
-    cpp = getattr(mesh, "_cpp_init", None)
+    cpp = None  # oracle is the Python backend
     cpp_edges = mesh._edges_from_cpp(cpp, elem_flat, slot_flat, v0, v1) if cpp is not None else None
     mesh._adjacency_backend = "cpp" if cpp_edges is not None else "python"
     if cpp_edges is not None:
@@ -227,8 +236,6 @@ def peel(mesh, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[Lis
     seed_nodes: Opt[np.ndarray] = None
     if seed_boundary_kinds is not None or seed_ibtypes is not None:
         seed_nodes = mesh._resolve_seed_nodes(seed_boundary_kinds, seed_ibtypes)
-    elif mesh._peel_cpp():
-        return
 
     edge2vert_work = mesh.adjacencies["Edge2Vert"].copy()
     edge2elem_work = mesh.adjacencies["Edge2Elem"].copy()
@@ -378,6 +385,43 @@ def element_quality(mesh, metric: str = "aspect_ratio", elem_ids: Opt[Union[int,
 
     return qualities
 
+def plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
+    """Classify file ids; return ``(order, source_ids, pos)``.
+
+    * ids exactly ``1..N`` in order: ``(None, None, None)``.
+    * ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1`` is
+      the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * truly sparse ids: rows in sorted-id order, ``source_ids`` the sorted ids,
+      ``pos`` an ``{id: index}`` dict.
+
+    A duplicate node id raises :class:`_MeshIdError`; repeated element ids keep
+    file order with no ``source_ids``.
+    """
+    ids = np.asarray(ids, dtype=np.int64)
+    n = len(ids)
+    ref = np.arange(1, n + 1)
+    if np.array_equal(ids, ref):
+        return None, None, None
+    order = np.argsort(ids, kind="stable")
+    srt = ids[order]
+    dup = np.flatnonzero(srt[1:] == srt[:-1])
+    if len(dup):
+        if kind == "element":
+            return None, None, None  # repeated element ids: keep file order
+        raise _MeshIdError(f"{fmt} duplicate {kind} id {int(srt[dup[0]])}")
+    if np.array_equal(srt, ref):
+        return order, None, None
+    return order, srt, {int(v): k for k, v in enumerate(srt)}
+
+def lookup_id(pos, n: int, nid: int, what: str, fmt: str) -> int:
+    """Index of file node id ``nid``: via ``pos`` if sparse, else ``nid - 1``."""
+    if pos is None:
+        if 1 <= nid <= n:
+            return nid - 1
+    elif nid in pos:
+        return pos[nid]
+    raise _MeshIdError(f"{fmt} {what} references unknown node id {nid}")
+
 def read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
     """Parse ``n_verts`` node rows starting at line ``i``.
 
@@ -446,7 +490,7 @@ def read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
             node_ids_1based = [int(float(x)) for x in slc]
         elem_ids.append(elem_id)
         if pos is not None:
-            node_ids_1based = [_lookup_id(pos, n_verts, nid, f"element {elem_id}", "fort.14")
+            node_ids_1based = [lookup_id(pos, n_verts, nid, f"element {elem_id}", "fort.14")
                                for nid in node_ids_1based]
         elem_verts.append(node_ids_1based)
         if n_verts_elem == 3:
@@ -477,6 +521,63 @@ def read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         conn -= 1
     return conn, i
 
+def fort14_loss_findings(segs) -> list:
+    """List the segments a fort.14 write cannot keep, as ``(category, index, ibtype)``.
+
+    ``category`` is ``"barrier"`` (flow segment with a barrier ibtype: back
+    nodes, heights and coefficients not written) or ``"nodestring"`` (dropped).
+    """
+    from chilmesh.fort14_io import _IBTYPE_1SIDED_BARRIER, _IBTYPE_2SIDED_BARRIER
+    barrier = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
+    found = []
+    for k, s in enumerate(segs):
+        if s["kind"] == "flow" and s.get("ibtype") in barrier:
+            found.append(("barrier", k, s["ibtype"]))
+        elif s["kind"] == "nodestring":
+            found.append(("nodestring", k, None))
+    return found
+
+def write_fort14_boundaries(f, mesh) -> list:
+    """Write the NOPE/NBOU block to the open file ``f``; return the loss findings.
+
+    Always emitted — a canonical fort.14 carries the trailing block even with
+    zero open/flow segments (written 0/0/0/0). (#216)
+
+    Barrier flow segments lose their back nodes, heights and coefficients, and
+    ``nodestring`` segments are dropped. The writer does not warn: it returns
+    the findings (see :func:`_fort14_loss_findings`) and the public entry point
+    warns once per write.
+    """
+    segs = getattr(mesh, 'boundary_segments', None) or []
+    findings = fort14_loss_findings(segs)
+    open_segs = [s for s in segs if s["kind"] == "open"]
+    flow_segs = [s for s in segs if s["kind"] == "flow"]
+
+    # NOPE open boundaries
+    total_open_nodes = sum(len(s["nodes"]) for s in open_segs)
+    f.write(f"{len(open_segs)}\n")
+    f.write(f"{total_open_nodes}\n")
+    for seg in open_segs:
+        f.write(f"{len(seg['nodes'])}")
+        if seg.get("ibtype") is not None:
+            f.write(f" {seg['ibtype']}")
+        f.write("\n")
+        for node in seg["nodes"]:
+            f.write(f"{node + 1}\n")
+
+    # NBOU flow boundaries
+    total_flow_nodes = sum(len(s["nodes"]) for s in flow_segs)
+    f.write(f"{len(flow_segs)}\n")
+    f.write(f"{total_flow_nodes}\n")
+    for seg in flow_segs:
+        f.write(f"{len(seg['nodes'])}")
+        if seg["ibtype"] is not None:
+            f.write(f" {seg['ibtype']}")
+        f.write("\n")
+        for node in seg["nodes"]:
+            f.write(f"{node + 1}\n")
+    return findings
+
 def write_fort14_stream(mesh, f, *, _progress=None) -> list:
     """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private).
 
@@ -503,7 +604,7 @@ def write_fort14_stream(mesh, f, *, _progress=None) -> list:
                     f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
             _t.tick(len(block))
 
-        return _write_fort14_boundaries(f, mesh)
+        return write_fort14_boundaries(f, mesh)
 
 def plot_wireframe_edges(mesh, elem_ids=None):
     """Edge selection of ``chilplotting.plot`` for ``elem_color='none'``."""
