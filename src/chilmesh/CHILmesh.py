@@ -3150,7 +3150,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 elif parts[0] == 'ND':
                     nid = int(parts[1])
                     if nid in nodes:
-                        raise ValueError(f"2dm duplicate node id {nid}")
+                        raise _MeshIdError(f"2dm duplicate node id {nid}")
                     nodes[nid] = [float(x) for x in parts[2:]]
                 elif parts[0] == 'NS':
                     # NS: up to 10 node ids per card; a negative id ends the string.
@@ -3177,13 +3177,21 @@ class CHILmesh(CHILmeshPlotMixin):
 
         # Ids need not run 1..N: map each id to its file-order index.
         node_ids = list(nodes.keys())
-        pos = {nid: k for k, nid in enumerate(node_ids)}
-        pts = np.zeros((len(node_ids), 3))
-        for nid, coords in nodes.items():
-            pts[pos[nid]] = coords if len(coords) == 3 else coords + [0.0]
+        n_nodes = len(node_ids)
+        order, node_src, pos = _plan_ids(node_ids, "2dm")
+        pts = np.zeros((n_nodes, 3))
+        for k, coords in enumerate(nodes.values()):
+            pts[k] = coords if len(coords) == 3 else coords + [0.0]
+        if order is not None:
+            pts = pts[order]
         for k, elem in enumerate(elems):
-            elems[k] = [_lookup_id(pos, v, f"2dm element {elem_ids[k]}") for v in elem]
-        strings = [[_lookup_id(pos, v, "2dm nodestring") for v in ns] for ns in strings]
+            elems[k] = [_lookup_id(pos, n_nodes, v, f"element {elem_ids[k]}", "2dm")
+                        for v in elem]
+        strings = [[_lookup_id(pos, n_nodes, v, "nodestring", "2dm") for v in ns]
+                   for ns in strings]
+        elem_order, elem_src, _ = _plan_ids(elem_ids, "2dm", "element")
+        if elem_src is not None:
+            elems = [elems[j] for j in elem_order]
 
         # Handle padding for mixed-element meshes
         if has_mixed:
@@ -3204,7 +3212,7 @@ class CHILmesh(CHILmeshPlotMixin):
             {"kind": "nodestring", "ibtype": None, "nodes": np.array(ns, dtype=int)}
             for ns in strings if len(ns) >= 2
         ]
-        _set_source_ids(mesh, node_ids, elem_ids)
+        _set_source_ids(mesh, node_src, elem_src)
         return mesh
 
     @classmethod
@@ -3266,10 +3274,16 @@ class CHILmesh(CHILmeshPlotMixin):
             node_ids: list = []
             elem_ids: list = []
             pts, i = _read_fort14_points(lines, i, n_verts, node_ids)
-            pos = _id_positions(node_ids)
+            node_ids = np.fromiter(map(int, node_ids), np.int64, len(node_ids))
+            order, node_src, pos = _plan_ids(node_ids, "fort.14")
+            if order is not None:
+                pts = pts[order]
             _t.tick(n_verts)
             conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids)
             _t.tick(n_elems)
+            elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
+            if elem_src is not None:
+                conn = conn[elem_order]
 
         mesh = cls(
             connectivity=conn,
@@ -3280,11 +3294,12 @@ class CHILmesh(CHILmeshPlotMixin):
         )
 
         # --- parse boundary segments (#129) ---
-        boundary_segments, boundaries_present = _read_fort14_boundary_segments(lines, i, pos)
+        boundary_segments, boundaries_present = _read_fort14_boundary_segments(
+            lines, i, (pos, n_verts))
 
         mesh.boundary_segments = boundary_segments
         mesh.boundaries_present = boundaries_present
-        _set_source_ids(mesh, node_ids, elem_ids)
+        _set_source_ids(mesh, node_src, elem_src)
 
         # Default compute_adjacencies follows compute_layers (mirrors __init__).
         if compute_adjacencies is None:
@@ -3303,35 +3318,63 @@ class CHILmesh(CHILmeshPlotMixin):
         return mesh
 
 
-class _Fort14IdError(ValueError):
-    """Duplicate or unknown node id in a fort.14 / 2dm file (never swallowed)."""
+# Default id map for direct helper calls: dense ids, no upper bound.
+_NO_NMAP = (None, 1 << 62)
 
 
-def _id_positions(ids) -> dict:
-    """Map file node id -> 0-based file-order index; raise on a duplicate id."""
-    pos: dict = {}
-    for k, nid in enumerate(ids):
-        if nid in pos:
-            raise _Fort14IdError(f"duplicate node id {nid}")
-        pos[nid] = k
-    return pos
+class _MeshIdError(ValueError):
+    """A node id in a mesh file is duplicated, unknown or out of range.
+
+    Raised by the fort.14 and 2dm readers; never swallowed by the boundary
+    reader. Messages name the file format (``fort.14`` or ``2dm``).
+    """
 
 
-def _lookup_id(pos: dict, nid: int, what: str) -> int:
-    try:
+def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
+    """Classify file ids; return ``(order, source_ids, pos)``.
+
+    * ids exactly ``1..N`` in order: ``(None, None, None)``.
+    * ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1`` is
+      the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * truly sparse ids: rows in sorted-id order, ``source_ids`` the sorted ids,
+      ``pos`` an ``{id: index}`` dict.
+
+    A duplicate node id raises :class:`_MeshIdError`; repeated element ids keep
+    file order with no ``source_ids``.
+    """
+    ids = np.asarray(ids, dtype=np.int64)
+    n = len(ids)
+    ref = np.arange(1, n + 1)
+    if np.array_equal(ids, ref):
+        return None, None, None
+    order = np.argsort(ids, kind="stable")
+    srt = ids[order]
+    dup = np.flatnonzero(srt[1:] == srt[:-1])
+    if len(dup):
+        if kind == "element":
+            return None, None, None  # repeated element ids: keep file order
+        raise _MeshIdError(f"{fmt} duplicate {kind} id {int(srt[dup[0]])}")
+    if np.array_equal(srt, ref):
+        return order, None, None
+    return order, srt, {int(v): k for k, v in enumerate(srt)}
+
+
+def _lookup_id(pos, n: int, nid: int, what: str, fmt: str) -> int:
+    """Index of file node id ``nid``: via ``pos`` if sparse, else ``nid - 1``."""
+    if pos is None:
+        if 1 <= nid <= n:
+            return nid - 1
+    elif nid in pos:
         return pos[nid]
-    except KeyError:
-        raise _Fort14IdError(
-            f"{what} references unknown node id {nid}") from None
+    raise _MeshIdError(f"{fmt} {what} references unknown node id {nid}")
 
 
-def _set_source_ids(mesh, node_ids, elem_ids) -> None:
-    """Record the file ids on ``mesh`` only when they are not 1..N (as gr3 does)."""
-    if not np.array_equal(node_ids, np.arange(1, len(node_ids) + 1)):
-        mesh.source_node_ids = np.asarray(node_ids, dtype=np.int64)
-    if elem_ids is not None and not np.array_equal(
-            elem_ids, np.arange(1, len(elem_ids) + 1)):
-        mesh.source_element_ids = np.asarray(elem_ids, dtype=np.int64)
+def _set_source_ids(mesh, node_src, elem_src) -> None:
+    """Record sorted file ids on ``mesh`` only for truly sparse ids."""
+    if node_src is not None:
+        mesh.source_node_ids = np.asarray(node_src, dtype=np.int64)
+    if elem_src is not None:
+        mesh.source_element_ids = np.asarray(elem_src, dtype=np.int64)
 
 
 def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
@@ -3350,7 +3393,7 @@ def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = 
         p = lines[i].split(); i += 1
         pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
         if ids_out is not None:
-            ids_out.append(int(p[0]))
+            ids_out.append(p[0])  # raw token; converted in one C-level pass
     return pts, i
 
 
@@ -3389,32 +3432,29 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         in the file; without it: an id < 1 or > n_verts).
     """
     elem_verts = []
+    elem_ids: list = []
     has_tri = False
     has_quad = False
     for j in range(n_elems):
         p = lines[i].split(); i += 1
         elem_id = int(p[0])
         n_verts_elem = int(p[1])
-        node_ids_1based = [int(float(x)) for x in p[2:2 + n_verts_elem]]
-
-        if ids_out is not None:
-            ids_out.append(elem_id)
+        slc = p[2:2 + n_verts_elem]
+        try:
+            node_ids_1based = [int(x) for x in slc]
+        except ValueError:  # e.g. "3.0"
+            node_ids_1based = [int(float(x)) for x in slc]
+        elem_ids.append(elem_id)
         if pos is not None:
-            verts = [_lookup_id(pos, nid, f"fort.14 element {elem_id}")
-                     for nid in node_ids_1based]
-        else:
-            bad_ids = [nid for nid in node_ids_1based if nid < 1 or nid > n_verts]
-            if bad_ids:
-                raise ValueError(
-                    f"fort.14 element {elem_id} references node id(s) {sorted(set(bad_ids))}; "
-                    f"valid ids are 1..{n_verts}"
-                )
-            verts = [nid - 1 for nid in node_ids_1based]
-        elem_verts.append(verts)
+            node_ids_1based = [_lookup_id(pos, n_verts, nid, f"element {elem_id}", "fort.14")
+                               for nid in node_ids_1based]
+        elem_verts.append(node_ids_1based)
         if n_verts_elem == 3:
             has_tri = True
         elif n_verts_elem == 4:
             has_quad = True
+    if ids_out is not None:
+        ids_out.extend(elem_ids)
 
     if has_tri and has_quad:
         # Mixed mesh: pad triangles to 4 cols by repeating first vertex.
@@ -3424,19 +3464,31 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         )
     else:
         conn = np.array(elem_verts, dtype=int)
+    if pos is None:
+        # Dense ids: vectorised range check on the 1-based ids, then shift.
+        bad = (conn < 1) | (conn > n_verts)
+        if bad.any():
+            j = int(np.flatnonzero(bad.any(axis=1))[0])
+            bad_ids = [nid for nid in elem_verts[j] if nid < 1 or nid > n_verts]
+            raise _MeshIdError(
+                f"fort.14 element {elem_ids[j]} references node id(s) {sorted(set(bad_ids))}; "
+                f"valid ids are 1..{n_verts}"
+            )
+        conn -= 1
     return conn, i
 
 
-def _read_fort14_node_list(lines: list, i: int, n_seg: int, pos: Opt[dict] = None) -> tuple:
+def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NMAP) -> tuple:
     """Read ``n_seg`` boundary node rows; returns ``(0-based nodes, next index)``.
 
-    With ``pos`` (node id -> index), ids are mapped through it and an unknown
-    id raises ``ValueError``; otherwise ids are taken as 1-based.
+    ``nmap`` is ``(pos, n_verts)``: ``pos`` maps sparse node ids to indices
+    (None when ids run 1..N). An id outside the file raises ``_MeshIdError``.
     """
+    pos, n_verts = nmap
     nodes = []
     for _ in range(n_seg):
         nid = int(lines[i].split()[0])
-        nodes.append(_lookup_id(pos, nid, "fort.14 boundary") if pos is not None else nid - 1)
+        nodes.append(_lookup_id(pos, n_verts, nid, "boundary", "fort.14"))
         i += 1
     return nodes, i
 
@@ -3460,7 +3512,7 @@ def _quad_corners_ok(px, py) -> bool:
 
 
 def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
-                               pos: Opt[dict] = None) -> int:
+                               nmap: tuple = _NO_NMAP) -> int:
     """Parse the NOPE block, appending to ``segments``; returns the next index.
 
     Sets ``state["present"]`` once the NOPE/NBOU header has been seen so the
@@ -3473,12 +3525,12 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
         ibtype = int(hdr[1]) if len(hdr) > 1 else None  # IBTYPEE (#309)
-        nodes, i = _read_fort14_node_list(lines, i, n_seg, pos)
+        nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_flow_segments(lines: list, i: int, segments: list, pos: Opt[dict] = None) -> int:
+def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP) -> int:
     """Parse the NBOU block, appending to ``segments``; returns the next index."""
     nbou = int(lines[i].split()[0]); i += 1
     int(lines[i].split()[0]); i += 1  # total_nbou (not used)
@@ -3486,12 +3538,12 @@ def _read_fort14_flow_segments(lines: list, i: int, segments: list, pos: Opt[dic
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
         ibtype = int(hdr[1]) if len(hdr) > 1 else None
-        nodes, i = _read_fort14_node_list(lines, i, n_seg, pos)
+        nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_boundary_segments(lines: list, i: int, pos: Opt[dict] = None) -> tuple:
+def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP) -> tuple:
     """Parse the NOPE/NBOU block into boundary-segment dicts.
 
     A missing block (``IndexError``) leaves the segments read so far; a
@@ -3506,11 +3558,11 @@ def _read_fort14_boundary_segments(lines: list, i: int, pos: Opt[dict] = None) -
     segments: list = []
     state = {"present": False}
     try:
-        i = _read_fort14_open_segments(lines, i, segments, state, pos)
-        _read_fort14_flow_segments(lines, i, segments, pos)
+        i = _read_fort14_open_segments(lines, i, segments, state, nmap)
+        _read_fort14_flow_segments(lines, i, segments, nmap)
     except IndexError:
         pass  # Boundary section absent (legacy mesh) — leave segments empty
-    except _Fort14IdError:
+    except _MeshIdError:
         raise  # duplicate/unknown node id is a hard error, not a skipped block
     except ValueError:
         warnings.warn(
