@@ -1,7 +1,8 @@
 """Tests for zero/invalid node id handling in fort.14 parsing (#282).
 
 CHILmesh.read_from_fort14 should raise ValueError when encountering
-node ids < 1 or > n_verts, instead of silently wrapping to vertex -1.
+a node id that is not in the file's node rows (zero, or above the count when
+ids run 1..N), instead of silently wrapping to vertex -1.
 """
 import textwrap
 
@@ -42,7 +43,7 @@ def test_zero_node_id_raises(tmp_path):
 
     err = str(exc_info.value)
     assert "element 2" in err
-    assert "0" in err
+    assert "unknown node id 0" in err
 
 
 def test_two_zeros_raises(tmp_path):
@@ -68,6 +69,7 @@ def test_two_zeros_raises(tmp_path):
 
     err = str(exc_info.value)
     assert "element 2" in err
+    assert "unknown node id 0" in err
 
 
 def test_node_id_above_count_raises(tmp_path):
@@ -92,7 +94,7 @@ def test_node_id_above_count_raises(tmp_path):
         CHILmesh.read_from_fort14(p)
 
     err = str(exc_info.value)
-    assert "9" in err
+    assert "unknown node id 9" in err
 
 
 def test_valid_mixed_tri_quad_loads(tmp_path):
