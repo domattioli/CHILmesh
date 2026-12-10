@@ -1775,11 +1775,11 @@ class CHILmesh(CHILmeshPlotMixin):
             saved = self.grid_name
             self.grid_name = grid_name
             try:
-                write_fort14(self, filename, strict=strict, _progress=_progress)
+                write_fort14(self, filename, strict=strict, _progress=_progress, _stacklevel=3)
             finally:
                 self.grid_name = saved
         else:
-            write_fort14(self, filename, strict=strict, _progress=_progress)
+            write_fort14(self, filename, strict=strict, _progress=_progress, _stacklevel=3)
         return True
 
     @staticmethod
@@ -2958,7 +2958,8 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_adjacencies=compute_adjacencies,
         )
 
-    def save(self, filename: str, *, crs: Opt[str] = None, limits=None) -> None:
+    def save(self, filename: str, *, crs: Opt[str] = None, limits=None,
+             strict: bool = False) -> None:
         """
         Save the mesh to a file.
 
@@ -2971,6 +2972,10 @@ class CHILmesh(CHILmeshPlotMixin):
                 ``"unknown"``). Coordinates are not transformed. Any other
                 target with a non-None ``crs`` raises ``ValueError``.
             limits: ``chil_io.ChilLimits`` for a `.chil` target; ignored otherwise.
+            strict: For `.14`, `.fort14` and `.chil` targets, raise ``ValueError``
+                before any file is created when the write would lose barrier
+                data or nodestring segments (default: warn once). Ignored for
+                `.2dm` and `.gr3`.
 
         Raises:
             ValueError: If the file format is not recognized, or ``crs`` is
@@ -2990,9 +2995,10 @@ class CHILmesh(CHILmeshPlotMixin):
             raise ValueError("crs is only supported for a .chil target")
         if is_chil:
             from . import chil_io
-            chil_io.save_chil(self, filename, crs=crs, limits=limits)
+            chil_io.save_chil(self, filename, crs=crs, limits=limits, strict=strict,
+                              _stacklevel=3)
         elif suffix in (".14", ".fort14"):
-            write_fort14(self, filename)
+            write_fort14(self, filename, strict=strict, _stacklevel=3)
         elif suffix == ".2dm":
             self.write_to_2dm(filename)
         elif suffix == ".gr3":
@@ -3426,39 +3432,65 @@ def _read_fort14_boundary_segments(lines: list, i: int) -> tuple:
     return segments, state["present"]
 
 
-def _fort14_loss_messages(segs) -> list:
-    """Describe the segments a fort.14 write cannot keep (barrier flow, nodestring)."""
+def _fort14_loss_findings(segs) -> list:
+    """List the segments a fort.14 write cannot keep, as ``(category, index, ibtype)``.
+
+    ``category`` is ``"barrier"`` (flow segment with a barrier ibtype: back
+    nodes, heights and coefficients not written) or ``"nodestring"`` (dropped).
+    """
     from .fort14_io import _IBTYPE_1SIDED_BARRIER, _IBTYPE_2SIDED_BARRIER
     barrier = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
-    hint = "use fort14_io.read_fort14_raw / write_fort14_raw to keep them"
-    msgs = []
+    found = []
     for k, s in enumerate(segs):
         if s["kind"] == "flow" and s.get("ibtype") in barrier:
-            msgs.append(
-                f"boundary segment {k} has ibtype {s['ibtype']} (barrier): the back "
-                f"nodes, heights and coefficients are not written; {hint}")
+            found.append(("barrier", k, s["ibtype"]))
         elif s["kind"] == "nodestring":
-            msgs.append(
-                f"boundary segment {k} is a nodestring (from a .2dm file) and is "
-                f"dropped: fort.14 has no nodestring record; {hint}")
-    return msgs
+            found.append(("nodestring", k, None))
+    return found
 
 
-def _write_fort14_boundaries(f, mesh, strict: bool = False) -> None:
-    """Write the NOPE/NBOU block to the open file ``f``.
+def _fort14_loss_summary(findings, label: str) -> str:
+    """One message for all findings of a write; ``label`` names the entry point."""
+    dropped = [k for c, k, _ in findings if c == "nodestring"]
+    trunc = [(k, t) for c, k, t in findings if c == "barrier"]
+    parts = []
+    if dropped:
+        parts.append(f"{len(dropped)} nodestring segments dropped "
+                     f"(indices {', '.join(map(str, dropped))})")
+    if trunc:
+        parts.append(f"{len(trunc)} barrier segments truncated "
+                     f"({', '.join(f'ibtype {t} at {k}' for k, t in trunc)})")
+    return (f"{label}: {', '.join(parts)}; use fort14_io.read_fort14_raw/"
+            "write_fort14_raw to keep barrier columns")
+
+
+def _fort14_check_strict(mesh, label: str) -> None:
+    """Raise ``ValueError`` before any file work if a write would lose data."""
+    found = _fort14_loss_findings(getattr(mesh, 'boundary_segments', None) or [])
+    if found:
+        raise ValueError(_fort14_loss_summary(found, label))
+
+
+def _fort14_warn_loss(findings, label: str, stacklevel: int) -> None:
+    """Warn once for ``findings``; ``stacklevel`` counts from the caller of this helper."""
+    if findings:
+        warnings.warn(_fort14_loss_summary(findings, label), UserWarning,
+                      stacklevel=stacklevel + 1)
+
+
+def _write_fort14_boundaries(f, mesh) -> list:
+    """Write the NOPE/NBOU block to the open file ``f``; return the loss findings.
 
     Always emitted — a canonical fort.14 carries the trailing block even with
     zero open/flow segments (written 0/0/0/0). (#216)
 
     Barrier flow segments lose their back nodes, heights and coefficients, and
-    ``nodestring`` segments are dropped. Each emits a ``UserWarning``; with
-    ``strict=True`` the first raises ``ValueError`` instead.
+    ``nodestring`` segments are dropped. The writer does not warn: it returns
+    the findings (see :func:`_fort14_loss_findings`) and the public entry point
+    warns once per write.
     """
     segs = getattr(mesh, 'boundary_segments', None) or []
-    for msg in _fort14_loss_messages(segs):
-        if strict:
-            raise ValueError(f"write_fort14: {msg}")
-        warnings.warn(f"write_fort14: {msg}", UserWarning, stacklevel=2)
+    findings = _fort14_loss_findings(segs)
     open_segs = [s for s in segs if s["kind"] == "open"]
     flow_segs = [s for s in segs if s["kind"] == "flow"]
 
@@ -3485,13 +3517,15 @@ def _write_fort14_boundaries(f, mesh, strict: bool = False) -> None:
         f.write("\n")
         for node in seg["nodes"]:
             f.write(f"{node + 1}\n")
+    return findings
 
 
 # Rows per progress tick in fort.14 read/write (tick per chunk, never per row).
 _PROGRESS_CHUNK = 20000
 
 
-def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None) -> bool:
+def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
+                 _stacklevel: int = 2) -> bool:
     """
     Write a CHILmesh to ADCIRC fort.14 format.
 
@@ -3523,16 +3557,18 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None) -
         True
     """
     if strict:
-        msgs = _fort14_loss_messages(getattr(mesh, 'boundary_segments', None) or [])
-        if msgs:
-            raise ValueError(f"write_fort14: {msgs[0]}")
+        _fort14_check_strict(mesh, "fort.14 write")
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
-        _write_fort14_stream(mesh, f, _progress=_progress)
+        findings = _write_fort14_stream(mesh, f, _progress=_progress)
+    _fort14_warn_loss(findings, "fort.14 write", _stacklevel)
     return True
 
 
-def _write_fort14_stream(mesh, f, *, _progress=None) -> None:
-    """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private)."""
+def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
+    """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private).
+
+    Returns the loss findings of the boundary block; the caller warns.
+    """
     chunk = _PROGRESS_CHUNK
     with _track("Writing fort.14", "record", mesh.n_verts + mesh.n_elems,
                 past="Wrote", _progress=_progress) as _t:
@@ -3555,7 +3591,7 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> None:
                     f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
             _t.tick(len(block))
 
-        _write_fort14_boundaries(f, mesh)
+        return _write_fort14_boundaries(f, mesh)
 
 
 def _check_fort14(filename) -> bool:

@@ -1143,11 +1143,17 @@ def _check_write_limits(sizes, limits: ChilLimits) -> None:
 
 
 def save_chil(mesh, dst, *, crs: str | None = None,
-              limits: ChilLimits | None = None) -> ChilReport:
+              limits: ChilLimits | None = None, strict: bool = False,
+              _stacklevel: int = 2) -> ChilReport:
     """Write ``mesh`` to a ``.chil`` archive (EXPERIMENTAL).
 
     One generated ``fort.14`` part plus the manifest. Nothing is written when a
     limit is exceeded. Returns the report of the written archive.
+
+    The embedded fort.14 cannot keep barrier back nodes, heights and
+    coefficients or ``nodestring`` segments. The save warns once (``UserWarning``)
+    naming them; with ``strict=True`` it raises ``ValueError`` before anything
+    is written.
 
     Example:
         >>> import tempfile, os
@@ -1157,14 +1163,17 @@ def save_chil(mesh, dst, *, crs: str | None = None,
         >>> (report.crs, report.parts[0].role)
         ('EPSG:4326', 'generated')
     """
-    from .CHILmesh import _write_fort14_stream
+    from .CHILmesh import (_fort14_check_strict, _fort14_warn_loss,
+                           _write_fort14_stream)
 
     limits = limits or ChilLimits()
     if crs is not None:
         _check_crs_request(crs)
     dst = _fspath(dst, "dst")
+    if strict:
+        _fort14_check_strict(mesh, ".chil save")
     buf = io.StringIO(newline="\n")
-    _write_fort14_stream(mesh, buf)
+    findings = _write_fort14_stream(mesh, buf)
     f14 = buf.getvalue().encode("utf-8")
     sha = hashlib.sha256(f14).hexdigest()
     part = {"name": "fort.14", "role": "generated", "kind": "fort14",
@@ -1180,6 +1189,7 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     _check_write_limits([len(mbytes), len(f14)], limits)
     data = _write_archive_bytes([("manifest.json", mbytes), ("fort.14", f14)])
     _atomic_write(dst, data)
+    _fort14_warn_loss(findings, ".chil save", _stacklevel)
     return ChilReport(
         path=os.fspath(dst),
         format_version=0,
