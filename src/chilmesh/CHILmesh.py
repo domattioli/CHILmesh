@@ -5,6 +5,7 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._progress import track as _track
+from .fort14_io import _lead_int as _fort14_lead_int
 
 import numpy as np
 from scipy.spatial import Delaunay, cKDTree
@@ -3554,7 +3555,7 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
     for _ in range(nope):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = int(hdr[1]) if len(hdr) > 1 else None  # IBTYPEE (#309)
+        ibtype = _fort14_lead_int(hdr, 1)  # IBTYPEE (#309, #334)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
@@ -3567,7 +3568,7 @@ def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple 
     for _ in range(nbou):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = int(hdr[1]) if len(hdr) > 1 else None
+        ibtype = _fort14_lead_int(hdr, 1)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
