@@ -310,7 +310,11 @@ def test_save_over_limit_refused_without_output(limits_kw, slug, tmp_path):
 # ---- T034b (Q8, FR-071) ---------------------------------------------------
 
 def test_top_level_names_unchanged():
-    """Q8: no new top-level name in chilmesh."""
+    """Q8: exact snapshot of the public top-level names.
+
+    The golden list includes the 8 intentional score sheet, front checker and
+    audit names; any other addition or removal must fail this test.
+    """
     base = json.loads((GOLDEN_DIR / "top_level_names.json").read_text())
     assert list(chilmesh.__all__) == base["all"]
     # dir() depends on which submodules other tests imported, so check it in a

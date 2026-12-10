@@ -1779,13 +1779,52 @@ class CHILmesh(CHILmeshPlotMixin):
             write_fort14(self, filename, _progress=_progress)
         return True
 
-    def interior_angles(self, elem_ids=None) -> np.ndarray:
+    @staticmethod
+    def _corner_angles(xy: np.ndarray, reflex: bool = False) -> np.ndarray:
+        """Corner angles in degrees for polygons ``xy`` of shape (n, k, 2).
+
+        Uses ``atan2(cross, dot)``, which stays accurate near 180 degrees where
+        ``arccos`` loses about half its digits. With ``reflex=False`` the angle
+        between the two edges is returned in [0, 180]. With ``reflex=True`` each
+        polygon is read in its counter-clockwise sense (a clockwise polygon is
+        mirrored) and the interior angle is returned in [0, 360), so a reflex
+        corner reports more than 180.
+        """
+        k = xy.shape[1]
+        if reflex:
+            nxt = np.roll(xy, -1, axis=1)
+            area2 = (xy[..., 0] * nxt[..., 1] - nxt[..., 0] * xy[..., 1]).sum(axis=1)
+            orient = np.where(area2 < 0, -1.0, 1.0)
+        angles = np.zeros(xy.shape[:2])
+        for j in range(k):
+            e_next = xy[:, (j + 1) % k, :] - xy[:, j, :]
+            e_prev = xy[:, (j - 1) % k, :] - xy[:, j, :]
+            cross = e_next[:, 0] * e_prev[:, 1] - e_next[:, 1] * e_prev[:, 0]
+            dot = (e_next * e_prev).sum(axis=1)
+            if reflex:
+                ang = np.degrees(np.arctan2(orient * cross, dot))
+                angles[:, j] = np.mod(ang, 360.0)
+            else:
+                angles[:, j] = np.degrees(np.arctan2(np.abs(cross), dot))
+        return angles
+
+    def interior_angles(self, elem_ids=None, reflex: bool = False) -> np.ndarray:
         """
         Calculate interior angles of mesh elements.
+
+        Angles come from ``atan2(cross, dot)``, so they stay accurate near 180
+        degrees (``arccos`` is ill-conditioned there).
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
                 If None, all elements are evaluated.
+            reflex: If False (default), each angle is the unsigned angle
+                between the two edges, in [0, 180]. If True, each element is
+                read counter-clockwise (clockwise elements are mirrored) and a
+                reflex corner of a non-convex quad is reported above 180, in
+                [0, 360). The polygon must be simple (no bowtie, nonzero
+                area); otherwise the orientation sign, and so the reflex
+                result, is arbitrary.
 
         Returns:
             Array of interior angles (degrees) with shape (n_elems, 3) for
@@ -1798,19 +1837,8 @@ class CHILmesh(CHILmeshPlotMixin):
         elem_ids = np.asarray(elem_ids)
 
         if self.connectivity_list.shape[1] == 3:
-            # Pure triangular mesh — vectorised over all elements,
-            # inner loop only over 3 vertices (constant).
             verts = self.connectivity_list[elem_ids]   # (n, 3)
-            xy = self.points[verts, :2]                # (n, 3, 2)
-            angles = np.zeros((len(elem_ids), 3))
-            for j in range(3):
-                v1 = xy[:, (j + 1) % 3, :] - xy[:, j, :]  # (n, 2)
-                v2 = xy[:, (j - 1) % 3, :] - xy[:, j, :]  # (n, 2)
-                n1 = np.linalg.norm(v1, axis=1, keepdims=True) + 1e-12
-                n2 = np.linalg.norm(v2, axis=1, keepdims=True) + 1e-12
-                dot = np.clip(((v1 / n1) * (v2 / n2)).sum(axis=1), -1.0, 1.0)
-                angles[:, j] = np.degrees(np.arccos(dot))
-            return angles
+            return self._corner_angles(self.points[verts, :2], reflex)
 
         # 4-column connectivity
         rows = self.connectivity_list[elem_ids]        # (n, 4)
@@ -1828,23 +1856,11 @@ class CHILmesh(CHILmeshPlotMixin):
 
         if tri_mask.any():
             xy = self.points[rows[tri_mask, :3], :2]   # (n_tri, 3, 2)
-            for j in range(3):
-                v1 = xy[:, (j + 1) % 3, :] - xy[:, j, :]
-                v2 = xy[:, (j - 1) % 3, :] - xy[:, j, :]
-                n1 = np.linalg.norm(v1, axis=1, keepdims=True) + 1e-12
-                n2 = np.linalg.norm(v2, axis=1, keepdims=True) + 1e-12
-                dot = np.clip(((v1 / n1) * (v2 / n2)).sum(axis=1), -1.0, 1.0)
-                angles[tri_mask, j] = np.degrees(np.arccos(dot))
+            angles[tri_mask, :3] = self._corner_angles(xy, reflex)
 
         if quad_mask.any():
             xy = self.points[rows[quad_mask], :2]      # (n_quad, 4, 2)
-            for j in range(4):
-                v1 = xy[:, (j + 1) % 4, :] - xy[:, j, :]
-                v2 = xy[:, (j - 1) % 4, :] - xy[:, j, :]
-                n1 = np.linalg.norm(v1, axis=1, keepdims=True) + 1e-12
-                n2 = np.linalg.norm(v2, axis=1, keepdims=True) + 1e-12
-                dot = np.clip(((v1 / n1) * (v2 / n2)).sum(axis=1), -1.0, 1.0)
-                angles[quad_mask, j] = np.degrees(np.arccos(dot))
+            angles[quad_mask, :4] = self._corner_angles(xy, reflex)
 
         return angles
 
