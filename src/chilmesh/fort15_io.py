@@ -12,6 +12,7 @@ module or constitution surface is touched.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,11 +25,20 @@ class Fort15ParseError(ValueError):
 
 def _first_value(line: str) -> str:
     """Return the first whitespace-delimited token before any ``!`` comment."""
-    body = line.split("!", 1)[0].strip()
+    body = line.split("!", 1)[0].replace(",", " ")
     tokens = body.split()
     if not tokens:
         return ""
     return tokens[0]
+
+
+def _tau0_has_extra_line(tau0: float) -> bool:
+    """True when ADCIRC reads a Tau0FullDomainMin/Max line after TAU0.
+
+    ADCIRC read_input.F (adcirc/adcirc@456d454, line 2535) reads both values
+    from ONE line: ``IF (Tau0 <= -5 .and. Tau0 > -6) READ(15,*) Min, Max``.
+    """
+    return -6.0 < tau0 <= -5.0
 
 
 def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> dict:
@@ -36,7 +46,7 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
 
     Order (2DDI ADCIRC): [IDEN if 3D IM], NOLIBF, NOLIFA, NOLICA, NOLICAT, NWP,
     <NWP nodal-attribute-name lines>, NCOR, NTIP, NWS, NRAMP, G, TAU0,
-    [Tau0FullDomainMin/Max if TAU0 == -5.0], DTDP, STATIM, REFTIM.
+    [one Tau0FullDomainMin/Max line if -6 < TAU0 <= -5], DTDP, STATIM, REFTIM.
 
     If ``index`` is a dict, it is filled with ``field name -> 0-based line
     index`` for every scalar the parse reads (used by :func:`edit_fort15`).
@@ -56,9 +66,13 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
 
     def _float(i: int, name: str) -> float:
         try:
-            return float(_first_value(lines[i]))
+            v = float(_first_value(lines[i]))
         except (ValueError, IndexError) as e:
             raise Fort15ParseError(f"fort.15 deep field {name} (line {i + 1}): {e}")
+        if not math.isfinite(v):
+            raise Fort15ParseError(
+                f"fort.15 deep field {name} (line {i + 1}): non-finite value {v!r}")
+        return v
 
     out: dict = {}
     if index is not None:
@@ -105,8 +119,8 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
         index["tau0"] = idx
     tau0 = _float(idx, "TAU0"); idx += 1
     out["tau0"] = tau0
-    if tau0 == -5.0:
-        idx += 2  # Tau0FullDomainMin / Tau0FullDomainMax
+    if _tau0_has_extra_line(tau0):
+        idx += 1  # Tau0FullDomainMin, Tau0FullDomainMax share one line
     if index is not None:
         index["dtdp"] = idx
     out["dtdp"] = _float(idx, "DTDP"); idx += 1
@@ -176,10 +190,10 @@ def read_fort15(filename: str | Path, deep: bool = False) -> Fort15:
             expected integer header field cannot be parsed.
     """
     filename = Path(filename)
-    with open(filename, "r", encoding="utf-8") as f:
+    with open(filename, "r", encoding="utf-8", newline="") as f:
         raw_text = f.read()
 
-    lines = raw_text.splitlines()
+    lines = raw_text.split("\n")
     if len(lines) < 8:
         raise Fort15ParseError(
             f"fort.15 file too short: need at least 8 header lines, got {len(lines)}"
@@ -302,8 +316,8 @@ def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
         if name not in _INT_FIELDS and name not in _FLOAT_FIELDS:
             raise ValueError(f"edit_fort15: unknown or non-editable field {name!r}")
 
-    lines = text.splitlines(keepends=True)
-    plain = text.splitlines()
+    plain = text.split("\n")  # same split as read_fort15; "\r" and \x0c stay in-line
+    lines = [p + "\n" for p in plain[:-1]] + [plain[-1]]
     if len(plain) < 8:
         raise Fort15ParseError(
             f"fort.15 file too short: need at least 8 header lines, got {len(plain)}")
@@ -323,13 +337,16 @@ def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"edit_fort15: field {name!r} needs a number, got {value!r}")
             value = float(value)
-            if name == "tau0" and (value == -5.0) != (deep["tau0"] == -5.0):
+            if not math.isfinite(value):
+                raise ValueError(f"edit_fort15: field {name!r} must be finite, got {value!r}")
+            if name == "tau0" and (
+                    _tau0_has_extra_line(value) != _tau0_has_extra_line(deep["tau0"])):
                 raise NotImplementedError(
-                    "edit_fort15: field 'tau0' set to or from -5.0 changes the fort.15 line count")
+                    "edit_fort15: field 'tau0' set to or from the (-6, -5] range changes the fort.15 line count")
             token = repr(value)
         i = index[name]
         line = lines[i]
-        m = re.match(r"(\s*)(\S+)", line)
+        m = re.match(r"([ \t]*)([^\s!,]+)", line)
         if m is None or line[m.start(2):m.end(2)].startswith("!"):
             raise Fort15ParseError(f"edit_fort15: no value token for {name!r} on line {i + 1}")
         lines[i] = line[:m.start(2)] + token + line[m.end(2):]

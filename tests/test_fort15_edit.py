@@ -75,3 +75,64 @@ def test_unknown_and_bad_type(tmp_path):
         edit_fort15(FIXTURE, tmp_path / "o.15", rnday=1.0)
     with pytest.raises(ValueError, match="nramp"):
         edit_fort15(FIXTURE, tmp_path / "o.15", nramp=1.5)
+
+
+# --- review fixes (Opus review of #289) ---
+
+def _mk(tmp_path, tau0="-5.0", extra=("0.1 0.9",), dtdp="0.5!DTDP", comment=""):
+    lines = ["run" + comment, "id", "1", "1", "0", "0", "1", "1",
+             "0", "0", "0", "0", "0", "0", "0", "0", "0",
+             "9.81 ! G", tau0, *extra, dtdp, "7.0 ! STATIM", "0.0 ! REFTIM", "tail"]
+    p = tmp_path / "f.15"
+    p.write_bytes(("\n".join(lines) + "\n").encode())
+    return p
+
+
+def test_tau0_minus5_min_max_share_one_line(tmp_path):
+    # ADCIRC read_input.F (adcirc/adcirc@456d454, l.2535): one READ(15,*) of both values.
+    p = _mk(tmp_path)
+    f = read_fort15(p, deep=True)
+    assert (f.tau0, f.dtdp, f.statim, f.reftim) == (-5.0, 0.5, 7.0, 0.0)
+    out = tmp_path / "o.15"
+    edit_fort15(p, out, dtdp=1.0)
+    new = out.read_text().split("\n")
+    assert new[20] == "1.0!DTDP"
+    assert new[21] == "7.0 ! STATIM"
+    assert new[19] == "0.1 0.9"
+
+
+def test_token_stops_at_bang(tmp_path):
+    p = _mk(tmp_path, tau0="0.0", extra=())
+    out = tmp_path / "o.15"
+    edit_fort15(p, out, dtdp=1.0)
+    assert "1.0!DTDP" in out.read_text().split("\n")
+
+
+def test_nonfinite_rejected(tmp_path):
+    p = _mk(tmp_path, tau0="0.0", extra=())
+    for bad in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError):
+            edit_fort15(p, tmp_path / "o.15", dtdp=bad)
+    p2 = _mk(tmp_path, tau0="0.0", extra=(), dtdp="nan")
+    with pytest.warns(UserWarning):
+        assert read_fort15(p2, deep=True).dtdp is None
+
+
+def test_form_feed_in_comment_does_not_shift_lines(tmp_path):
+    p = _mk(tmp_path, tau0="0.0", extra=(), comment=" a\x0cb")
+    f = read_fort15(p, deep=True)
+    assert f.dtdp == 0.5
+    out = tmp_path / "o.15"
+    edit_fort15(p, out, dtdp=2.0, statim=3.0)
+    f2 = read_fort15(out, deep=True)
+    assert (f2.dtdp, f2.statim, f2.reftim) == (2.0, 3.0, 0.0)
+    assert out.read_bytes().count(b"\x0c") == 1
+
+
+def test_crlf_preserved(tmp_path):
+    p = _mk(tmp_path, tau0="0.0", extra=())
+    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+    out = tmp_path / "o.15"
+    edit_fort15(p, out, dtdp=2.0)
+    assert out.read_bytes().count(b"\r\n") == p.read_bytes().count(b"\r\n")
+    assert read_fort15(out, deep=True).dtdp == 2.0
