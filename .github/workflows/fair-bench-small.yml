@@ -38,6 +38,9 @@ jobs:
             -v "$GITHUB_WORKSPACE":/workspace \
             -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e NUMEXPR_NUM_THREADS=1 \
             "$IMAGE"
+          # Mount is owned by the runner uid; container runs as root. Without
+          # this git reports "dubious ownership" and chilmesh_git_sha is unknown.
+          docker exec "$NAME" git config --global --add safe.directory /workspace
           docker exec "$NAME" bash -c 'cat /proc/self/cgroup; nproc; free -b | head -2; uname -r'
 
       - name: Prepare, preflight and run
@@ -57,6 +60,7 @@ jobs:
           set -uo pipefail
           export CHILMESH_FAIR_PYTHON=/usr/local/bin/python3.11
           py=$CHILMESH_FAIR_PYTHON
+          git -C /workspace rev-parse HEAD >/dev/null || { echo "ERROR: git -C /workspace rev-parse HEAD failed (safe.directory or missing .git); chilmesh_git_sha would be unknown" >&2; exit 1; }
           D=/workspace/.scratch/fair/campaign
           mkdir -p "$D"
           $py -m benchmarks.competitors.cgroups setup || exit 1
