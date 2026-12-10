@@ -310,16 +310,13 @@ def test_save_over_limit_refused_without_output(limits_kw, slug, tmp_path):
 # ---- T034b (Q8, FR-071) ---------------------------------------------------
 
 def test_top_level_names_unchanged():
-    """Q8: the .chil work adds no top-level name to chilmesh.
+    """Q8: exact snapshot of the public top-level names.
 
-    The golden list is a floor, not a snapshot: later features (score sheet,
-    front checker, audit) add public names on purpose, so every baseline name
-    must stay in ``__all__`` in its original order, and no .chil name may leak in.
+    The golden list includes the 8 intentional score sheet, front checker and
+    audit names; any other addition or removal must fail this test.
     """
     base = json.loads((GOLDEN_DIR / "top_level_names.json").read_text())
-    current = list(chilmesh.__all__)
-    assert [n for n in current if n in set(base["all"])] == base["all"]
-    assert not {"chil_io", "pack", "save_chil", "load_chil"} & set(current)
+    assert list(chilmesh.__all__) == base["all"]
     # dir() depends on which submodules other tests imported, so check it in a
     # fresh interpreter: importing chilmesh.chil_io adds only the chil_io
     # submodule attribute, and every baseline name still resolves.
