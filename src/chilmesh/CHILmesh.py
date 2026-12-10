@@ -3215,7 +3215,7 @@ class CHILmesh(CHILmeshPlotMixin):
         mesh = cls._from_fort14_lines(
             lines, compute_layers, compute_adjacencies, _progress=_progress)
         if report:
-            from .fort14_io import Fort14ParseError, _build_report, read_fort14_raw
+            from .fort14_io import _build_report, read_fort14_raw
             try:
                 raw = read_fort14_raw(filename)
                 mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
