@@ -1,7 +1,7 @@
 """Operator ruling 2026-12-04: one block layer, schedstat CPU, baseline strictly over one second."""
 import pytest
 
-from test_cgroup_load import KW, KWB, bseries, child, series
+from test_cgroup_load import KW, child, series
 
 STACKED = ('7:3 rbytes=3733569536 wbytes=12697600 rios=1 wios=1\n'
            '7:4 rbytes=2601955328 wbytes=43130880 rios=1 wios=1\n8:16 rbytes=237568 wbytes=490336256\n')
