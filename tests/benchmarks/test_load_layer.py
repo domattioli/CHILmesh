@@ -168,3 +168,44 @@ def test_final_observation_is_unconditional_and_closes():
     observer.poll()
     observer.final()
     assert len(observer.observations) == 2
+
+
+def _sysfs(root, disk='259:0', part='259:1'):
+    d = root / 'devices' / 'nvme0n1'
+    (d / 'nvme0n1p1').mkdir(parents=True)
+    (d / 'dev').write_text(disk + '\n')
+    (d / 'nvme0n1p1' / 'dev').write_text(part + '\n')
+    (d / 'nvme0n1p1' / 'partition').write_text('1\n')
+    blk = root / 'dev' / 'block'
+    blk.mkdir(parents=True)
+    (blk / disk).symlink_to(d)
+    (blk / part).symlink_to(d / 'nvme0n1p1')
+
+
+NVME = '259:0 rbytes=1 wbytes=2\n'
+
+
+def test_io_layer_partition_maps_to_parent_disk(tmp_path):
+    from benchmarks.competitors.machine import resolve_io_device
+    _sysfs(tmp_path)
+    mi = '1 0 259:1 / /work rw - ext4 /dev/nvme0n1p1 rw'
+    dev, ev = resolve_io_device('/work/x', mi, NVME, stat_dev='0:54', sys_root=tmp_path)
+    assert dev == '259:0' and ev['source'] == 'parent-disk' and ev['partition'] == '259:1'
+    dev, ev = resolve_io_device('/elsewhere', '', NVME, stat_dev='259:1', sys_root=tmp_path)
+    assert dev == '259:0' and ev['partition'] == '259:1'
+
+
+def test_io_layer_non_partition_stays_none(tmp_path):
+    from benchmarks.competitors.machine import resolve_io_device
+    _sysfs(tmp_path)
+    dev, ev = resolve_io_device('/w', '', NVME, stat_dev='259:0x', sys_root=tmp_path)
+    assert dev is None and 'reason' in ev
+    dev, ev = resolve_io_device('/w', '1 0 0:54 / / rw - overlay overlay rw', '8:0 rbytes=1 wbytes=1\n', stat_dev='0:54', sys_root=tmp_path)
+    assert dev is None and 'reason' in ev
+
+
+def test_io_layer_st_dev_hit_unchanged_with_sysfs(tmp_path):
+    from benchmarks.competitors.machine import resolve_io_device
+    _sysfs(tmp_path)
+    dev, ev = resolve_io_device('/w', '', NVME, stat_dev='259:0', sys_root=tmp_path)
+    assert dev == '259:0' and ev['source'] == 'st_dev'
