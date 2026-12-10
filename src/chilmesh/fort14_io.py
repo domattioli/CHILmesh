@@ -14,6 +14,7 @@ Additive module on the ``fort13_io`` / ``fort15_io`` precedent.
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -27,21 +28,31 @@ _IBTYPE_2SIDED_BARRIER = frozenset({4, 24, 64, 5, 25})
 
 
 def _lead_int(tokens, idx):
-    """Return int(tokens[idx]) if that token is an integer literal, else None.
+    """IBTYPE-style integer from ``tokens[idx]``, or None.
 
-    Tolerates ADCIRC headers with trailing prose ('24 = Number of nodes ...')
-    by extracting only the leading integer token and discarding the rest.
+    Shared by ``read_fort14_raw`` and ``CHILmesh.read_from_fort14`` so both
+    agree (#334). A token that starts with a non-numeric character (``!``,
+    ``=``, a letter) is a trailing comment: None. A numeric-looking token
+    parses as an integer, accepting float form (``0.0``, ``1.0e0``). A
+    numeric-looking token that does not parse (``2x``, ``0!c``) warns and
+    reads as None.
     """
     if idx >= len(tokens):
         return None
     tok = tokens[idx]
+    if not tok or tok[0] not in "+-.0123456789":
+        return None
     try:
         return int(tok)
-    except (TypeError, ValueError):
-        try:
-            return int(float(tok))
-        except (TypeError, ValueError):
-            return None
+    except ValueError:
+        pass
+    try:
+        return int(float(tok))
+    except (ValueError, OverflowError):
+        warnings.warn(
+            f"fort.14 boundary header token {tok!r} is not an integer IBTYPE; reading it as None",
+            UserWarning, stacklevel=2)
+        return None
 
 
 class Fort14ParseError(ValueError):

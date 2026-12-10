@@ -58,3 +58,68 @@ def test_comment_headers_round_trip(tmp_path):
     for a, b in zip(m.boundary_segments, m2.boundary_segments):
         assert (a["kind"], a["ibtype"]) == (b["kind"], b["ibtype"])
         assert np.array_equal(a["nodes"], b["nodes"])
+
+
+import pytest
+
+from chilmesh.fort14_io import read_fort14_raw, _lead_int
+
+
+def _variant(open_hdr, land_hdr="2 0 = land"):
+    t = TEXT.replace("2                    ! Number of open boundaries", "1                    ! Number of open boundaries")
+    t = t.replace("4                    ! Total number of open boundary nodes", "2 ! total")
+    t = t.replace("2                    ! Number of nodes for open boundary 1", open_hdr)
+    t = t.replace("2 = Number of nodes for open boundary 2\n3\n4\n", "")
+    t = t.replace("2 0 = Number of nodes for land boundary 1", land_hdr)
+    return t
+
+
+@pytest.mark.parametrize("hdr,expected", [
+    ("2 0 ! c", 0),
+    ("2\t!\tc", None),
+    ("2\t0\t! c", 0),
+    ("2 0.0", 0),
+    ("2 1.0e0", 1),
+    ("2 = c", None),
+    ("2 word", None),
+])
+def test_open_header_forms_mesh_raw_agree(tmp_path, hdr, expected):
+    p = tmp_path / "v.14"
+    p.write_text(_variant(hdr))
+    m = _read(p)
+    raw = read_fort14_raw(str(p))
+    assert m.boundary_segments[0]["ibtype"] == expected
+    assert raw.open_boundaries[0].ibtype == expected
+    assert [s["kind"] for s in m.boundary_segments] == ["open", "flow"]
+
+
+def test_land_header_comment_only(tmp_path):
+    p = tmp_path / "v.14"
+    p.write_text(_variant("2 ! open", "2 ! land"))
+    m = _read(p)
+    raw = read_fort14_raw(str(p))
+    assert m.boundary_segments[1]["ibtype"] is None
+    assert raw.flow_boundaries[0].ibtype is None
+
+
+def test_glued_numeric_token_warns(tmp_path):
+    p = tmp_path / "v.14"
+    p.write_text(_variant("2 0!c"))
+    with pytest.warns(UserWarning, match="not an integer IBTYPE"):
+        m = CHILmesh.read_from_fort14(p)
+    assert m.boundary_segments[0]["ibtype"] is None
+    assert len(m.boundary_segments) == 2
+
+
+def test_report_true_entry(tmp_path):
+    p = tmp_path / "v.14"
+    p.write_text(_variant("2 ! open"))
+    m = CHILmesh.read_from_fort14(p, report=True)
+    assert m.last_fort14_report is not None
+    assert len(m.boundary_segments) == 2
+
+
+def test_lead_int_inf_does_not_raise():
+    with pytest.warns(UserWarning):
+        assert _lead_int(["75", "-inf"], 1) is None
+    assert _lead_int(["75", "inf"], 1) is None
