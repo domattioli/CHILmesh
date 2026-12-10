@@ -1,7 +1,6 @@
 """Tests for edit_fort15, the named-scalar patch for fort.15 (#289)."""
 from __future__ import annotations
 
-import difflib
 from pathlib import Path
 
 import pytest
@@ -129,7 +128,7 @@ def test_form_feed_in_comment_does_not_shift_lines(tmp_path):
     assert out.read_bytes().count(b"\x0c") == 1
 
 
-def test_crlf_preserved(tmp_path):
+def test_crlf_preserved_deep_dtdp(tmp_path):
     p = _mk(tmp_path, tau0="0.0", extra=())
     p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
     out = tmp_path / "o.15"
