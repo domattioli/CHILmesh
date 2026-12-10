@@ -1,4 +1,6 @@
 """Operator ruling 2026-12-04: one block layer, schedstat CPU, baseline strictly over one second."""
+import sys
+
 import pytest
 
 from test_cgroup_load import KW, child, series
@@ -8,6 +10,7 @@ STACKED = ('7:3 rbytes=3733569536 wbytes=12697600 rios=1 wios=1\n'
 HOST = dict(host_id='h', affinity=[0], cpu_quota=None, cpuset=None, memory_limits=None, missing={}, raw_evidence={})
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='mountinfo and sysfs fakes are POSIX paths; dev/block/MAJ:MIN names hold a colon, invalid on Windows')
 def test_io_layer_resolves_from_st_dev_then_mountinfo_never_hardcoded():
     from benchmarks.competitors.machine import resolve_io_device
     dev, ev = resolve_io_device('/work', '', STACKED, stat_dev='7:4')
@@ -75,6 +78,7 @@ def _proc_with(tmp_path, ticks, schedstat_ns, threads=1):
     return proc
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='schedstat load snapshot calls os.sysconf(SC_CLK_TCK); no Windows equivalent')
 def test_schedstat_cpu_has_sub_tick_precision(tmp_path):
     from benchmarks.competitors.machine import load_snapshot
     proc = _proc_with(tmp_path, ticks=1, schedstat_ns=12_345_678)  # a tick is 10 ms: stat would say 0.01
@@ -82,6 +86,7 @@ def test_schedstat_cpu_has_sub_tick_precision(tmp_path):
     assert pr['cpu_source'] == 'schedstat' and pr['cpu_s'] == pytest.approx(0.012345678)
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='schedstat load snapshot calls os.sysconf(SC_CLK_TCK); no Windows equivalent')
 def test_schedstat_sums_threads_and_falls_back_to_stat(tmp_path):
     from benchmarks.competitors.machine import load_snapshot
     proc = _proc_with(tmp_path, ticks=2, schedstat_ns=None, threads=2)
@@ -185,6 +190,7 @@ def _sysfs(root, disk='259:0', part='259:1'):
 NVME = '259:0 rbytes=1 wbytes=2\n'
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='mountinfo and sysfs fakes are POSIX paths; dev/block/MAJ:MIN names hold a colon, invalid on Windows')
 def test_io_layer_partition_maps_to_parent_disk(tmp_path):
     from benchmarks.competitors.machine import resolve_io_device
     _sysfs(tmp_path)
@@ -195,6 +201,7 @@ def test_io_layer_partition_maps_to_parent_disk(tmp_path):
     assert dev == '259:0' and ev['partition'] == '259:1'
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='mountinfo and sysfs fakes are POSIX paths; dev/block/MAJ:MIN names hold a colon, invalid on Windows')
 def test_io_layer_non_partition_stays_none(tmp_path):
     from benchmarks.competitors.machine import resolve_io_device
     _sysfs(tmp_path)
@@ -204,6 +211,7 @@ def test_io_layer_non_partition_stays_none(tmp_path):
     assert dev is None and 'reason' in ev
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='mountinfo and sysfs fakes are POSIX paths; dev/block/MAJ:MIN names hold a colon, invalid on Windows')
 def test_io_layer_st_dev_hit_unchanged_with_sysfs(tmp_path):
     from benchmarks.competitors.machine import resolve_io_device
     _sysfs(tmp_path)
