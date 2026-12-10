@@ -80,6 +80,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | OWI wind and pressure | `read_owi` | `write_owi` |
 | SMS .2dm (with `NS` nodestrings) | `Mesh.read_from_2dm` | `Mesh.write_to_2dm` |
 | Gmsh .msh | `Mesh.read_from_msh` | `write_msh` |
+| SCHISM hgrid.gr3 | `Mesh.read_from_gr3` | `Mesh.write_to_gr3` |
 
 Also: `color_elements` / `check_coloring` (element coloring), `partition_mesh` / `partition_report` (element partitioning), and `chilplotting.plot_field` (nodal results on the mesh).
 

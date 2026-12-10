@@ -1671,6 +1671,84 @@ class CHILmesh(CHILmeshPlotMixin):
             version,
         )
 
+    def write_to_gr3(self, filename: str, title: Opt[str] = None, boundaries: bool = True) -> dict:
+        """Write the mesh as a SCHISM ``hgrid.gr3`` file and return a loss report.
+
+        Layout, per the SCHISM manual hgrid.gr3 section
+        (https://schism-dev.github.io/schism/master/input-output/hgrid.html):
+        a title line; ``NE NP``; ``NP`` rows ``id x y depth``; ``NE`` rows
+        ``id nv n1..nv`` with ``nv`` 3 or 4 (mixed tri/quad kept); then, when
+        ``boundaries`` is true, the open-boundary block (``NOPE``, ``NETA``,
+        one node list per segment) and the land-boundary block (``NBOU``,
+        ``NVEL``, per segment ``n flag`` with flag 0 = land, 1 = island).
+
+        Depth: SCHISM depth is positive below the datum, the same sign as the
+        ADCIRC fort.14 ``DP`` column (SCHISM manual, hgrid.gr3). ``points[:, 2]``
+        is written unchanged, with no sign flip.
+
+        Ids are written as consecutive ``1..N``. When the mesh carries
+        non-sequential ``source_node_ids`` or ``source_element_ids`` (set by
+        :meth:`read_from_gr3`), the report holds the ``{old: new}`` maps.
+
+        IBTYPE mapping: ``open`` segments become open boundaries. Land and flow
+        segments become land boundaries: island types 1, 11, 21 get flag 1,
+        every other type (including ``None``) gets flag 0. Weir, barrier and
+        pipe types 3, 4, 5, 13, 23, 24, 25, 64 are written as their main node
+        string with flag 0; the paired back-node and the attribute columns are
+        dropped and each drop is listed. The runtime fort.14 reader keeps only
+        the main node column, so those columns are already absent from a mesh
+        read from fort.14.
+
+        Parameters:
+            filename: Output path.
+            title: Title line (default ``grid_name`` or ``"CHILmesh"``).
+            boundaries: Write the boundary block (default True).
+
+        Returns:
+            Dict with keys ``renumbered_nodes`` (bool), ``node_id_map``,
+            ``renumbered_elements`` (bool), ``element_id_map``,
+            ``boundary_type_map`` (list of ``{segment, ibtype, gr3_kind,
+            gr3_flag}``) and ``dropped`` (list of ``{segment, ibtype, what,
+            reason}``). Also stored as ``self.last_gr3_report``.
+
+        Note:
+            The boundary block was checked only by CHILmesh's own reader round
+            trip, not by SCHISM; no SCHISM reader is installed in the
+            development environment.
+
+        Example:
+            >>> import os, tempfile
+            >>> from chilmesh import examples
+            >>> mesh = examples.donut()
+            >>> p = os.path.join(tempfile.mkdtemp(), "hgrid.gr3")
+            >>> report = mesh.write_to_gr3(p)
+            >>> report["renumbered_nodes"], mesh.last_gr3_report is report
+            (False, True)
+            >>> CHILmesh.read_from_gr3(p).n_elems == mesh.n_elems
+            True
+
+        Tested by: tests/test_gr3_io.py.
+        """
+        from . import gr3_io
+
+        report = gr3_io.write_gr3(self, filename, title=title, boundaries=boundaries)
+        self.last_gr3_report = report
+        return report
+
+    @classmethod
+    def read_from_gr3(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
+        """Read a SCHISM ``hgrid.gr3`` file (see :meth:`write_to_gr3`).
+
+        Non-sequential node and element ids are mapped to positions and kept
+        as ``source_node_ids`` / ``source_element_ids``. The boundary block is
+        optional: open segments read as kind ``"open"``, land segments as kind
+        ``"flow"`` with ``ibtype`` 0 (land) or 1 (island). Depth is read
+        unchanged into ``points[:, 2]``.
+        """
+        from . import gr3_io
+
+        return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+
     def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, _progress=None) -> bool:
         """
         Export the current mesh to ADCIRC .fort.14 format.
@@ -2865,7 +2943,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Save the mesh to a file.
 
         Supported formats: ADCIRC fort.14 (`.14`, `.fort14`), SMS 2dm (`.2dm`),
-        experimental `.chil` container.
+        SCHISM hgrid (`.gr3`), experimental `.chil` container.
 
         Parameters:
             filename: Output file path (format inferred from extension).
@@ -2897,8 +2975,10 @@ class CHILmesh(CHILmeshPlotMixin):
             write_fort14(self, filename)
         elif suffix == ".2dm":
             self.write_to_2dm(filename)
+        elif suffix == ".gr3":
+            self.write_to_gr3(filename)
         else:
-            raise ValueError(f"Unrecognized file format: {suffix!r}. Supported: .14, .fort14, .2dm, .chil")
+            raise ValueError(f"Unrecognized file format: {suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
     @classmethod
     def load(cls, filename: str, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, *, limits=None) -> "CHILmesh":
@@ -2906,7 +2986,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Load a mesh from a file.
 
         Supported formats: ADCIRC fort.14 (`.14`, `.fort14`), SMS 2dm (`.2dm`),
-        experimental `.chil` container.
+        SCHISM hgrid (`.gr3`), experimental `.chil` container.
 
         Parameters:
             filename: Input file path.
@@ -2936,8 +3016,10 @@ class CHILmesh(CHILmeshPlotMixin):
             return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
         elif path.suffix == ".2dm":
             return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+        elif path.suffix == ".gr3":
+            return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
         else:
-            raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .chil")
+            raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
     def write_to_2dm(self, filename: str, *, nodestrings: bool = True) -> None:
         """Write mesh to SMS 2dm format.
