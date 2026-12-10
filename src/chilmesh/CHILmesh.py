@@ -3167,6 +3167,7 @@ class CHILmesh(CHILmeshPlotMixin):
         compute_adjacencies: Opt[bool] = None,
         *,
         _progress=None,
+        report: bool = False,
     ) -> "CHILmesh":
         """
         Read mesh from ADCIRC fort.14 format.
@@ -3179,6 +3180,10 @@ class CHILmesh(CHILmeshPlotMixin):
                 ``compute_layers=False`` for a fast adjacency-only load, or
                 False with ``compute_layers=False`` for a bare conn+pts mesh.
                 Forced True when ``compute_layers=True``. (#192)
+            report: If True, also set ``mesh.last_fort14_report`` to a
+                :class:`~chilmesh.fort14_io.Fort14Report` listing missing,
+                defaulted and dropped fields per block, ``IBTYPEE`` first.
+                The return value is unchanged. Default False sets nothing. (#311)
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
@@ -3187,8 +3192,18 @@ class CHILmesh(CHILmeshPlotMixin):
         filename = Path(filename)
         with open(filename, encoding='utf-8') as f:
             lines = f.readlines()
-        return cls._from_fort14_lines(
+        mesh = cls._from_fort14_lines(
             lines, compute_layers, compute_adjacencies, _progress=_progress)
+        if report:
+            from .fort14_io import Fort14ParseError, _build_report, read_fort14_raw
+            try:
+                raw = read_fort14_raw(filename)
+                mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
+            except Fort14ParseError as e:
+                from .fort14_io import Fort14Report, Fort14ReportEntry
+                mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
+                    "file", "parse", "dropped", 1, [], f"faithful reader failed: {e}")])
+        return mesh
 
     @classmethod
     def _from_fort14_lines(
