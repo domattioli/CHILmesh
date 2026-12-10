@@ -12,6 +12,7 @@ module or constitution surface is touched.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,12 +31,15 @@ def _first_value(line: str) -> str:
     return tokens[0]
 
 
-def _parse_deep_block(lines: list[str], im: int) -> dict:
+def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> dict:
     """Parse the fort.15 leading scalar block after IM through REFTIM (#249).
 
     Order (2DDI ADCIRC): [IDEN if 3D IM], NOLIBF, NOLIFA, NOLICA, NOLICAT, NWP,
     <NWP nodal-attribute-name lines>, NCOR, NTIP, NWS, NRAMP, G, TAU0,
     [Tau0FullDomainMin/Max if TAU0 == -5.0], DTDP, STATIM, REFTIM.
+
+    If ``index`` is a dict, it is filled with ``field name -> 0-based line
+    index`` for every scalar the parse reads (used by :func:`edit_fort15`).
 
     Best-effort: on any structural surprise raises Fort15ParseError; the caller
     swallows it and leaves the deep fields None so the header parse never breaks.
@@ -57,10 +61,20 @@ def _parse_deep_block(lines: list[str], im: int) -> dict:
             raise Fort15ParseError(f"fort.15 deep field {name} (line {i + 1}): {e}")
 
     out: dict = {}
+    if index is not None:
+        index["nolibf"] = idx
     out["nolibf"] = _int(idx, "NOLIBF"); idx += 1
+    if index is not None:
+        index["nolifa"] = idx
     out["nolifa"] = _int(idx, "NOLIFA"); idx += 1
+    if index is not None:
+        index["nolica"] = idx
     out["nolica"] = _int(idx, "NOLICA"); idx += 1
+    if index is not None:
+        index["nolicat"] = idx
     out["nolicat"] = _int(idx, "NOLICAT"); idx += 1
+    if index is not None:
+        index["nwp"] = idx
     nwp = _int(idx, "NWP"); idx += 1
     out["nwp"] = nwp
     names: list[str] = []
@@ -69,18 +83,38 @@ def _parse_deep_block(lines: list[str], im: int) -> dict:
             raise Fort15ParseError("fort.15 deep: NWP attribute-name block truncated")
         names.append(lines[idx].split("!", 1)[0].strip())
         idx += 1
+    if index is not None and nwp:
+        index["nodal_attribute_names"] = idx - nwp
     out["nodal_attribute_names"] = names
+    if index is not None:
+        index["ncor"] = idx
     out["ncor"] = _int(idx, "NCOR"); idx += 1
+    if index is not None:
+        index["ntip"] = idx
     out["ntip"] = _int(idx, "NTIP"); idx += 1
+    if index is not None:
+        index["nws"] = idx
     out["nws"] = _int(idx, "NWS"); idx += 1
+    if index is not None:
+        index["nramp"] = idx
     out["nramp"] = _int(idx, "NRAMP"); idx += 1
+    if index is not None:
+        index["g"] = idx
     out["g"] = _float(idx, "G"); idx += 1
+    if index is not None:
+        index["tau0"] = idx
     tau0 = _float(idx, "TAU0"); idx += 1
     out["tau0"] = tau0
     if tau0 == -5.0:
         idx += 2  # Tau0FullDomainMin / Tau0FullDomainMax
+    if index is not None:
+        index["dtdp"] = idx
     out["dtdp"] = _float(idx, "DTDP"); idx += 1
+    if index is not None:
+        index["statim"] = idx
     out["statim"] = _float(idx, "STATIM"); idx += 1
+    if index is not None:
+        index["reftim"] = idx
     out["reftim"] = _float(idx, "REFTIM"); idx += 1
     return out
 
@@ -217,4 +251,91 @@ def write_fort15(f15: Fort15, filename: str | Path) -> None:
         f.write(f15.raw_text)
 
 
-__all__ = ["Fort15", "read_fort15", "write_fort15", "Fort15ParseError"]
+_INT_FIELDS = frozenset({"nolibf", "nolifa", "nolica", "nolicat", "ncor", "ntip", "nws", "nramp"})
+_FLOAT_FIELDS = frozenset({"g", "tau0", "dtdp", "statim", "reftim"})
+# Fields whose change would alter the line count of the file.
+_LINE_COUNT_FIELDS = frozenset({"nwp", "nodal_attribute_names"})
+
+
+def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
+    r"""Copy a fort.15 file to ``out`` with named scalar values replaced.
+
+    Only the value token on the line that holds each named scalar is replaced.
+    Whitespace, trailing ``!`` comments, line endings and every other line stay
+    byte-identical. Line positions come from the ``deep=True`` parse of
+    :func:`read_fort15`, so the editable names are the deep fields
+    ``nolibf``, ``nolifa``, ``nolica``, ``nolicat``, ``ncor``, ``ntip``,
+    ``nws``, ``nramp``, ``g``, ``tau0``, ``dtdp``, ``statim`` and ``reftim``.
+    With no ``fields`` the output is a byte-identical copy.
+
+    Parameters:
+        path: Input fort.15 file.
+        out: Output path.
+        **fields: ``name=value``. Integer fields need an ``int``; float fields
+            accept ``int`` or ``float``.
+
+    Raises:
+        NotImplementedError: For a field whose change alters the line count
+            (``nwp``, ``nodal_attribute_names``, or ``tau0`` set to or from
+            ``-5.0``).
+        ValueError: For an unknown field name or a value of the wrong type.
+        Fort15ParseError: If the deep parse of ``path`` fails.
+
+    Examples:
+        >>> import tempfile, os
+        >>> d = tempfile.mkdtemp()
+        >>> src = os.path.join(d, "fort.15")
+        >>> lines = ["run", "id", "1", "1", "0", "0", "1", "1",
+        ...          "0", "0", "0", "0", "0", "0", "0", "0", "0",
+        ...          "9.81 ! G", "0.005", "0.5 ! DTDP", "0.0", "0.0"]
+        >>> _ = open(src, "w").write("\n".join(lines) + "\n")
+        >>> edit_fort15(src, os.path.join(d, "new"), dtdp=1.0)
+        >>> read_fort15(os.path.join(d, "new"), deep=True).dtdp
+        1.0
+    """
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    for name in fields:
+        if name in _LINE_COUNT_FIELDS:
+            raise NotImplementedError(
+                f"edit_fort15: field {name!r} changes the fort.15 line count")
+        if name not in _INT_FIELDS and name not in _FLOAT_FIELDS:
+            raise ValueError(f"edit_fort15: unknown or non-editable field {name!r}")
+
+    lines = text.splitlines(keepends=True)
+    plain = text.splitlines()
+    if len(plain) < 8:
+        raise Fort15ParseError(
+            f"fort.15 file too short: need at least 8 header lines, got {len(plain)}")
+    try:
+        im = int(_first_value(plain[7]))
+        index: dict = {}
+        deep = _parse_deep_block(plain, im, index)
+    except ValueError as e:  # includes Fort15ParseError
+        raise Fort15ParseError(f"edit_fort15: deep parse failed: {e}")
+
+    for name, value in fields.items():
+        if name in _INT_FIELDS:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"edit_fort15: field {name!r} needs an int, got {value!r}")
+            token = str(value)
+        else:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"edit_fort15: field {name!r} needs a number, got {value!r}")
+            value = float(value)
+            if name == "tau0" and (value == -5.0) != (deep["tau0"] == -5.0):
+                raise NotImplementedError(
+                    "edit_fort15: field 'tau0' set to or from -5.0 changes the fort.15 line count")
+            token = repr(value)
+        i = index[name]
+        line = lines[i]
+        m = re.match(r"(\s*)(\S+)", line)
+        if m is None or line[m.start(2):m.end(2)].startswith("!"):
+            raise Fort15ParseError(f"edit_fort15: no value token for {name!r} on line {i + 1}")
+        lines[i] = line[:m.start(2)] + token + line[m.end(2):]
+
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write("".join(lines))
+
+
+__all__ = ["Fort15", "read_fort15", "write_fort15", "edit_fort15", "Fort15ParseError"]
