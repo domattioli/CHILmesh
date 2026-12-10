@@ -7,6 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `chilmesh.fort15_io.edit_fort15(path, out, **fields)` (#289): replaces the value token of named leading scalars (`dtdp`, `g`, `nramp`, ... as found by the `deep=True` parse); every other byte is unchanged. Fields that change the line count raise `NotImplementedError`.
 - Opt-in fort.14 field report (#311): `read_fort14_raw(..., report=True)` fills `Fort14Raw.report` and `CHILmesh.read_from_fort14(..., report=True)` sets `mesh.last_fort14_report`, listing missing, defaulted and dropped fields per block, `IBTYPEE` first. Default output is unchanged.
 - Public names `score_mesh`, `ScoreSheet`, `draw_sheet` (score sheet), `check_quad_against_front`, `check_front_invariants` (front checker), `ProposalSource`, `AuditReport` and `audit` (audit), added in commits 8aa78c0 and b7d9de7. The top-level names golden list in `tests/_golden/top_level_names.json` now includes them, and `test_top_level_names_unchanged` compares against it exactly.
 - SCHISM `hgrid.gr3` writer and reader (planned for 1.8.0): `CHILmesh.write_to_gr3(filename, title=None, boundaries=True)` returns a loss report (also stored as `last_gr3_report`) covering renumbered ids, the IBTYPE to gr3 land and island mapping, and dropped weir, barrier and pipe columns. `CHILmesh.read_from_gr3`, `save` and `load` accept `.gr3`. Depth is written unchanged (positive below datum, as in fort.14). The boundary block was checked only by CHILmesh's own reader round trip, not by SCHISM. See `docs/GR3_FORMAT.md`.
