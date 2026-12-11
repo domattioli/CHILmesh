@@ -8,6 +8,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Performance
 
+- `_build_adjacencies`: 1-D integer edge key for `np.unique`, bulk dict and set construction; `_validate_adjacencies` indexes a list (#336). Output bit-identical.
+
 ## [1.8.0] — 2026-12-10
 
 ### Added

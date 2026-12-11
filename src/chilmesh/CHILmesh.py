@@ -21,6 +21,7 @@ __all__ = ['CHILmesh', 'write_fort14']
 # Block_O ~5k elems is ~0.2s) — slower than the compiled backend but not
 # catastrophic. Warn once, only for large meshes where the gap is material.
 _SLOW_PATH_WARNED = False
+_ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
 _SLOW_PATH_ELEM_THRESHOLD = 50000
 
 def _unique_in_order(row: np.ndarray) -> list:
@@ -675,10 +676,23 @@ class CHILmesh(CHILmeshPlotMixin):
             # C++ half-edge numbering is first-encounter, same as below (#301).
             unique_edges, inverse = cpp_edges
         else:
-            edges_canon = np.column_stack([np.minimum(v0, v1), np.maximum(v0, v1)])
-            unique_lex, first_occur, inverse_lex = np.unique(
-                edges_canon, axis=0, return_index=True, return_inverse=True
-            )
+            lo = np.minimum(v0, v1)
+            hi = np.maximum(v0, v1)
+            if n_verts > 0 and n_verts * n_verts < _ADJ_KEY_LIMIT and (
+                len(hi) == 0 or int(hi.max()) < n_verts
+            ):
+                # 1-D key lo*n+hi sorts like the lexicographic (lo, hi) pair (#336).
+                key = lo * n_verts + hi
+                u, first_occur, inverse_lex = np.unique(
+                    key, return_index=True, return_inverse=True
+                )
+                unique_lex = np.column_stack([u // n_verts, u % n_verts])
+            else:
+                edges_canon = np.column_stack([lo, hi])
+                unique_lex, first_occur, inverse_lex = np.unique(
+                    edges_canon, axis=0, return_index=True, return_inverse=True
+                )
+            inverse_lex = inverse_lex.reshape(-1)
             # Restore first-encounter ordering so edge IDs match the C++ backend.
             insert_order = np.argsort(first_occur, kind='stable')
             unique_edges = unique_lex[insert_order]
@@ -703,7 +717,7 @@ class CHILmesh(CHILmeshPlotMixin):
         edge2elem[si, np.where(new_grp, 0, 1)] = se
 
         edge_map = EdgeMap()
-        edge_map._map = {(int(r[0]), int(r[1])): i for i, r in enumerate(unique_edges)}
+        edge_map._map = dict(zip(map(tuple, unique_edges.tolist()), range(n_edges)))
         edge_map._next_id = n_edges
 
         e_ids = np.arange(n_edges, dtype=np.int64)
@@ -713,8 +727,10 @@ class CHILmesh(CHILmeshPlotMixin):
         sve = verts_e[oe]; see = edges_e[oe]
         bnde = np.concatenate([[0], np.where(sve[1:] != sve[:-1])[0] + 1, [len(sve)]])
         vert2edge: Dict[int, Set[int]] = {}
-        for k in range(len(bnde) - 1):
-            vert2edge[int(sve[bnde[k]])] = set(see[bnde[k]:bnde[k + 1]].tolist())
+        see_l = see.tolist()
+        bnde_l = bnde.tolist()
+        for v, a0, a1 in zip(sve[bnde[:-1]].tolist(), bnde_l[:-1], bnde_l[1:]):
+            vert2edge[v] = set(see_l[a0:a1])
         for v in range(n_verts):
             if v not in vert2edge:
                 vert2edge[v] = set()
@@ -727,8 +743,10 @@ class CHILmesh(CHILmeshPlotMixin):
         svv = flat_v[ov]; sev = flat_e2[ov]
         bndv = np.concatenate([[0], np.where(svv[1:] != svv[:-1])[0] + 1, [len(svv)]])
         vert2elem: Dict[int, Set[int]] = {}
-        for k in range(len(bndv) - 1):
-            vert2elem[int(svv[bndv[k]])] = set(sev[bndv[k]:bndv[k + 1]].tolist())
+        sev_l = sev.tolist()
+        bndv_l = bndv.tolist()
+        for v, a0, a1 in zip(svv[bndv[:-1]].tolist(), bndv_l[:-1], bndv_l[1:]):
+            vert2elem[v] = set(sev_l[a0:a1])
         for v in range(n_verts):
             if v not in vert2elem:
                 vert2elem[v] = set()
@@ -762,6 +780,7 @@ class CHILmesh(CHILmeshPlotMixin):
         v2e = self.adjacencies['Vert2Edge']
         v2m = self.adjacencies['Vert2Elem']
         e2v = self.adjacencies['Edge2Vert']
+        e2v_list = e2v.tolist()
 
         # Check: All vertices have entries
         assert len(v2e) == self.n_verts, f"Vert2Edge has {len(v2e)} entries, expected {self.n_verts}"
@@ -774,7 +793,7 @@ class CHILmesh(CHILmeshPlotMixin):
             for edge_id in v2e[vert_id]:
                 assert 0 <= edge_id < self.n_edges, f"Invalid edge ID {edge_id} in Vert2Edge[{vert_id}]"
                 # Verify vertex is endpoint of edge
-                v1, v2 = e2v[edge_id]
+                v1, v2 = e2v_list[edge_id]
                 assert vert_id in [v1, v2], f"Vertex {vert_id} not endpoint of edge {edge_id}"
 
         # Check: Vert2Elem structure
