@@ -167,5 +167,9 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/work
         run: |
-          # --import-mode=importlib: do not prepend the tests dir / rootdir to sys.path.
-          "$PY" -m pytest tests/test_backend_equivalence.py -v --import-mode=importlib -p no:cacheprovider
+          # Default (prepend) import mode: conftest.py imports the sibling
+          # _fixture_names.py, which needs tests/ on sys.path. It prepends only
+          # the copied tests/ dir (no __init__.py), never the repo's src/, so
+          # the #163 isolation holds. --import-mode=importlib broke this
+          # (ModuleNotFoundError: _fixture_names, run 48674637296).
+          "$PY" -m pytest tests/test_backend_equivalence.py -v -p no:cacheprovider
