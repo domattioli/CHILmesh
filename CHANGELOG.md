@@ -7,6 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Performance
+- `CHILmesh.element_quality` is vectorised (#335): all three metrics on ENPAC2003 drop from 5.7 to 12.6 s to under 0.12 s. Results match the previous loop to rtol 1e-12 (exact on the 0.0 branches); quads are still scored as the triangle (v0, v1, v2) (#344).
 
 ## [1.8.0] — 2026-12-10
 
