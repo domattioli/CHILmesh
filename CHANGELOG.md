@@ -7,6 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Performance
+- `CHILmesh.plot()` with `elem_color='none'` draws each shared edge once instead of once per adjacent element (#339). Same edge set, one `LineCollection`; ENPAC2003 plot plus `savefig` drops from about 10.0 s to about 5.8 s (median of 5). Pixels are not identical: shared edges were double-drawn and now render lighter, and segments come in ascending edge id. `plot_edge` and its relatives are unchanged.
 
 ## [1.8.0] — 2026-12-10
 
