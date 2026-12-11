@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import repeat
 from pathlib import Path
 import warnings
 
@@ -3427,7 +3428,9 @@ def _bulk_tokens(lines: list, i: int, n: int):
     if len(blk) != n:
         return None
     text = "".join(blk)
-    if not text.isascii() or text.count("\n") != n or not text.endswith("\n"):
+    # n lines, each ending in "\n", and n newlines in all: one per line, at its end.
+    if (not text.isascii() or text.count("\n") != n
+            or not all(map(str.endswith, blk, repeat("\n")))):
         return None
     b = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
     ws = _WS_ASCII[b]

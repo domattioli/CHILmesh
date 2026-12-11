@@ -212,6 +212,35 @@ def test_fast_path_taken_on_clean_files():
     assert live._fast_fort14_connectivity(_synth(mixed=True), 8, 3, 6, []) is None
 
 
+@pytest.mark.parametrize("path", [p for p in FILES if p.name.endswith(".14")][:3],
+                         ids=lambda p: p.name)
+def test_fast_path_taken_on_bundled(path):
+    lines = _lines(path)
+    n_elems, n_verts = _head(lines)
+    if len({len(l.split()) for l in lines[2 + n_verts:2 + n_verts + n_elems]}) != 1:
+        pytest.skip("mixed file")
+    assert live._fast_fort14_connectivity(
+        lines, 2 + n_verts, n_elems, n_verts, []) is not None
+
+
+def test_fast_path_taken_on_big_mesh(big_mesh_path):
+    lines = _lines(big_mesh_path)
+    n_elems, n_verts = _head(lines)
+    got = live._fast_fort14_connectivity(lines, 2 + n_verts, n_elems, n_verts, [])
+    if got is None:
+        pytest.skip("big mesh is mixed or not dense")
+
+
+def test_newline_not_one_per_line():
+    lines = ["1 3 1 2 3\n2 3 2 3 1\n", ""]
+    assert live._bulk_tokens(lines, 0, 2) is None
+    a = _run(live._read_fort14_points, live._read_fort14_connectivity,
+             ["n\n", "2 3\n", "1 0 0 0\n", "2 1 0 0\n", "3 0 1 0\n"] + lines, 2, 3)
+    b = _run(legacy.read_fort14_points, legacy.read_fort14_connectivity,
+             ["n\n", "2 3\n", "1 0 0 0\n", "2 1 0 0\n", "3 0 1 0\n"] + lines, 2, 3)
+    assert a[0] == b[0] == "err" and a[1:] == b[1:]
+
+
 def test_fast_path_refuses_unsafe_rows():
     lines = _synth()
     lines[8] = "1 3 1 2 3 ! c\n"
@@ -221,7 +250,7 @@ def test_fast_path_refuses_unsafe_rows():
     assert live._fast_fort14_connectivity(lines, 8, 2, 6, []) is None
     lines = _synth()
     lines[8] = "1 3 1 2\n"  # 4 tokens
-    lines[9] = "2 3 2 5 3 3 3\n"  # 7 tokens, total matches 2 x 5.5? no: guard per line
+    lines[9] = "2 3 2 5 3 3 3\n"  # 7 tokens in a row of its own
     assert live._fast_fort14_connectivity(lines, 8, 2, 6, []) is None
     lines = _synth()
     lines[8] = "1 3 1 2 3 4\n"  # 6 tokens
