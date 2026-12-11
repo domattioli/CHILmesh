@@ -3322,6 +3322,7 @@ class CHILmesh(CHILmeshPlotMixin):
             grid_name=grid_name,
             compute_layers=False,
             compute_adjacencies=False,
+            build_spatial_indices=False,  # built once below (#340)
         )
 
         # --- parse boundary segments (#129) ---
@@ -3408,6 +3409,67 @@ def _set_source_ids(mesh, node_src, elem_src) -> None:
         mesh.source_element_ids = np.asarray(elem_src, dtype=np.int64)
 
 
+_WS_ASCII = np.zeros(256, dtype=bool)
+_WS_ASCII[[9, 10, 11, 12, 13, 28, 29, 30, 31, 32]] = True
+
+
+def _bulk_tokens(lines: list, i: int, n: int):
+    """Tokens of ``lines[i:i+n]`` as ``(tokens, k)`` or None.
+
+    None unless every one of the n lines is present, newline-terminated, ASCII
+    and holds the same token count k >= 1. The per-line count is checked on
+    the bytes (str.split whitespace set), so a short row cannot hide behind a
+    long one.
+    """
+    if n <= 0 or i < 0:
+        return None
+    blk = lines[i:i + n]
+    if len(blk) != n:
+        return None
+    text = "".join(blk)
+    if not text.isascii() or text.count("\n") != n or not text.endswith("\n"):
+        return None
+    b = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
+    ws = _WS_ASCII[b]
+    start = ~ws
+    start[1:] &= ws[:-1]
+    nl = np.flatnonzero(b == 10)
+    if len(nl) != n:
+        return None
+    first = np.concatenate(([0], nl[:-1] + 1))
+    per = np.add.reduceat(start.view(np.uint8), first, dtype=np.int64)
+    k = int(per[0])
+    if k < 1 or not np.all(per == k):
+        return None
+    tokens = text.split()
+    if len(tokens) != n * k:
+        return None
+    return tokens, k
+
+
+def _fast_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int, ids_out):
+    """Bulk element parse for a dense, single-size file; None to fall back."""
+    try:
+        got = _bulk_tokens(lines, i, n_elems)
+        if got is None or got[1] not in (5, 6):
+            return None
+        tokens, k = got
+        arr = np.array(tokens, dtype=np.int64).reshape(n_elems, k)
+        if not np.array_equal(arr[:, 0], np.arange(1, n_elems + 1)):
+            return None
+        if not np.all(arr[:, 1] == k - 2):
+            return None
+        conn = arr[:, 2:]
+        if conn.min() < 1 or conn.max() > n_verts:
+            return None  # let the loop raise the exact message
+        conn = (conn - 1).astype(int)
+    except Exception:
+        return None
+    if ids_out is not None:
+        ids_out.extend(range(1, n_elems + 1))
+    return conn, i + n_elems
+
+
 def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
     """Parse ``n_verts`` node rows starting at line ``i``.
 
@@ -3462,6 +3524,10 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         If any element references an unknown node id (with ``pos``: an id not
         in the file; without it: an id < 1 or > n_verts).
     """
+    if pos is None:
+        fast = _fast_fort14_connectivity(lines, i, n_elems, n_verts, ids_out)
+        if fast is not None:
+            return fast
     elem_verts = []
     elem_ids: list = []
     has_tri = False
