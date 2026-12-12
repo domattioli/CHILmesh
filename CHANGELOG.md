@@ -7,6 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Performance
+- `CHILmesh._peel` (#337): boolean lookup tables replace the five `np.isin` calls; layers are identical (dtype included). ENPAC2003 Python peel median 3.24 s to 1.94 s. `backend_info()` now reports the chilmesh-cpp version from package metadata instead of a hardcoded "0.6.0".
 - `read_from_fort14` (#340): element rows of a pure-tri or pure-quad file with ids 1..N are parsed in one bulk pass (checked per line: same token count, size column matches, ids and node refs in range); any other file takes the old per-line loop, so results and error text are unchanged. Spatial trees are built once instead of twice. ENPAC2003 full read about 2x faster on a loaded machine.
 - `CHILmesh.element_quality` is vectorised (#335): all three metrics on ENPAC2003 drop from 5.7 to 12.6 s to under 0.12 s. Results match the previous loop to rtol 1e-12 (exact on the 0.0 branches); quads are still scored as the triangle (v0, v1, v2) (#344).
 - `write_fort14` / `write_to_fort14` format each 20,000-row chunk with one bulk `%` call instead of one `f.write` per row; output is byte-identical (float-dtype connectivity keeps the per-row path). ENPAC2003 write 1.76 s to 0.55 s ([#338](https://github.com/domattioli/CHILmesh/issues/338)).

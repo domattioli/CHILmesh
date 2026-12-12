@@ -165,6 +165,18 @@ def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
+def _cpp_version(module) -> str:
+    """Version of the C++ extension: module attribute, else installed dist metadata."""
+    v = getattr(module, "__version__", None)
+    if v:
+        return str(v)
+    try:
+        from importlib.metadata import distribution
+        return distribution("chilmesh-cpp").version
+    except Exception:
+        return "unknown"
+
+
 def backend_info() -> dict:
     """Return information about the available and selected mesh backends.
 
@@ -188,7 +200,7 @@ def backend_info() -> dict:
 
     if CPP_AVAILABLE:
         available.insert(0, "cpp")
-        versions["cpp"] = getattr(_cpp_module, "__version__", "0.6.0")
+        versions["cpp"] = _cpp_version(_cpp_module)
 
     if RUST_AVAILABLE:
         available.insert(-1 if "cpp" in available else 0, "rust")

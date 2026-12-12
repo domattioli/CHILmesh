@@ -1344,6 +1344,10 @@ class CHILmesh(CHILmeshPlotMixin):
 
         edge2vert_work = self.adjacencies["Edge2Vert"].copy()
         edge2elem_work = self.adjacencies["Edge2Elem"].copy()
+        # Boolean lookup tables replace np.isin (#337). The extra last slot is
+        # always False so the -1 sentinel (last index) reads False.
+        vert_flag = np.zeros(len(self.points) + 1, dtype=bool)
+        elem_flag = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
 
         iL = 0
         # Defensive termination guard (#203): a valid mesh cannot have more
@@ -1391,10 +1395,13 @@ class CHILmesh(CHILmeshPlotMixin):
 
             # Step 4: consume OE from edge2elem_work
             if len(iLOE) > 0:
-                edge2elem_work[np.isin(edge2elem_work, iLOE)] = -1
+                elem_flag[iLOE] = True
+                edge2elem_work[elem_flag[edge2elem_work]] = -1
+                elem_flag[iLOE] = False
 
             # Step 5: find edges touching ANY OV vertex (broader than just boundary edges)
-            ov_edge_mask = np.any(np.isin(edge2vert_work, iLOV), axis=1)
+            vert_flag[iLOV] = True
+            ov_edge_mask = vert_flag[edge2vert_work].any(axis=1)
             ov_edge_indices = np.where(ov_edge_mask)[0]
 
             # Step 6: IE = active elements adjacent to those edges
@@ -1407,9 +1414,12 @@ class CHILmesh(CHILmeshPlotMixin):
 
             # Step 7: consume OV vertices and IE elements
             if len(iLOV) > 0:
-                edge2vert_work[np.isin(edge2vert_work, iLOV)] = -1
+                edge2vert_work[vert_flag[edge2vert_work]] = -1
+            vert_flag[iLOV] = False
             if len(iLIE) > 0:
-                edge2elem_work[np.isin(edge2elem_work, iLIE)] = -1
+                elem_flag[iLIE] = True
+                edge2elem_work[elem_flag[edge2elem_work]] = -1
+                elem_flag[iLIE] = False
 
             # Step 8: IV = vertices of (OE ∪ IE) connectivity, minus OV
             if len(iLOE) > 0 or len(iLIE) > 0:
