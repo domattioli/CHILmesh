@@ -1496,34 +1496,36 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.array([elem_ids])
         elem_ids = np.asarray(elem_ids, dtype=int)
 
-        qualities = np.zeros(len(elem_ids))
-        for i, eid in enumerate(elem_ids):
-            elem = self.connectivity_list[eid]
-            verts = self.points[elem[:3], :2]  # triangles only for now
-            a = verts[1] - verts[0]
-            b = verts[2] - verts[1]
-            c = verts[0] - verts[2]
-            la, lb, lc = np.linalg.norm(a), np.linalg.norm(b), np.linalg.norm(c)
-            if metric == "aspect_ratio":
-                s = (la + lb + lc) / 2
-                d1 = verts[1] - verts[0]
-                d2 = verts[2] - verts[0]
-                area = abs(d1[0] * d2[1] - d1[1] * d2[0]) / 2
-                if s <= 0 or la <= 0 or lb <= 0 or lc <= 0:
-                    qualities[i] = 0.0
-                else:
-                    r_in = area / s
-                    r_circ = (la * lb * lc) / (4 * area) if area > 0 else 0
-                    qualities[i] = 2 * r_in / r_circ if r_circ > 0 else 0
-            else:
-                angles = np.array([
-                    np.arccos(np.clip(np.dot(-c, a) / (lc * la + 1e-300), -1, 1)),
-                    np.arccos(np.clip(np.dot(-a, b) / (la * lb + 1e-300), -1, 1)),
-                    np.arccos(np.clip(np.dot(-b, c) / (lb * lc + 1e-300), -1, 1)),
-                ])
-                qualities[i] = angles.min() if metric == "min_angle" else angles.max()
-
-        return qualities
+        tri = self.connectivity_list[elem_ids][:, :3]  # triangles only for now
+        v0 = self.points[tri[:, 0], :2]
+        v1 = self.points[tri[:, 1], :2]
+        v2 = self.points[tri[:, 2], :2]
+        a = v1 - v0
+        b = v2 - v1
+        c = v0 - v2
+        la = np.sqrt((a * a).sum(1))
+        lb = np.sqrt((b * b).sum(1))
+        lc = np.sqrt((c * c).sum(1))
+        if metric == "aspect_ratio":
+            qualities = np.zeros(len(elem_ids))
+            s = (la + lb + lc) / 2
+            d2 = v2 - v0
+            area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
+            ok = (s > 0) & (la > 0) & (lb > 0) & (lc > 0) & (area > 0)
+            r_in = area[ok] / s[ok]
+            r_circ = (la[ok] * lb[ok] * lc[ok]) / (4 * area[ok])
+            good = r_circ > 0
+            q = np.zeros(r_in.shape)
+            q[good] = 2 * r_in[good] / r_circ[good]
+            qualities[ok] = q
+            return qualities
+        ang = np.stack([
+            np.arccos(np.clip((-c * a).sum(1) / (lc * la + 1e-300), -1, 1)),
+            np.arccos(np.clip((-a * b).sum(1) / (la * lb + 1e-300), -1, 1)),
+            np.arccos(np.clip((-b * c).sum(1) / (lb * lc + 1e-300), -1, 1)),
+        ], axis=1)
+        out = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        return out.astype(np.float64, copy=False)
 
     def elem_quality(self, elem_ids=None, quality_type='skew', *, _progress=None, _tick=None) -> Tuple[np.ndarray, np.ndarray, dict]:
         """
