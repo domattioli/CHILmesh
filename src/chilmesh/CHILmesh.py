@@ -1533,9 +1533,13 @@ class CHILmesh(CHILmeshPlotMixin):
         a = v1 - v0
         b = v2 - v1
         c = v0 - v2
-        la = np.sqrt((a * a).sum(1))
-        lb = np.sqrt((b * b).sum(1))
-        lc = np.sqrt((c * c).sum(1))
+        # Batched 2-vector dots go through the same BLAS ddot as the legacy
+        # per-element np.dot / np.linalg.norm, so x86 FMA rounding matches.
+        def _dot(u, v):
+            return np.matmul(u[:, None, :], v[:, :, None])[:, 0, 0]
+        la = np.sqrt(_dot(a, a))
+        lb = np.sqrt(_dot(b, b))
+        lc = np.sqrt(_dot(c, c))
         if metric == "aspect_ratio":
             qualities = np.zeros(len(elem_ids))
             s = (la + lb + lc) / 2
@@ -1550,9 +1554,9 @@ class CHILmesh(CHILmeshPlotMixin):
             qualities[ok] = q
             return qualities
         ang = np.stack([
-            np.arccos(np.clip((-c * a).sum(1) / (lc * la + 1e-300), -1, 1)),
-            np.arccos(np.clip((-a * b).sum(1) / (la * lb + 1e-300), -1, 1)),
-            np.arccos(np.clip((-b * c).sum(1) / (lb * lc + 1e-300), -1, 1)),
+            np.arccos(np.clip(_dot(-c, a) / (lc * la + 1e-300), -1, 1)),
+            np.arccos(np.clip(_dot(-a, b) / (la * lb + 1e-300), -1, 1)),
+            np.arccos(np.clip(_dot(-b, c) / (lb * lc + 1e-300), -1, 1)),
         ], axis=1)
         out = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
         return out.astype(np.float64, copy=False)
