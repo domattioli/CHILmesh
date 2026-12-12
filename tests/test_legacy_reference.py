@@ -152,11 +152,11 @@ def check_plot_edges(mesh, monkeypatch):
     monkeypatch.setattr(cp, "axis_chilmesh", lambda *a, **k: None)
     try:
         cp.plot(mesh)
-        _same(legacy.plot_wireframe_edges(mesh), got[0])
+        _same(np.unique(legacy.plot_wireframe_edges(mesh)), got[0])  # #339: deduped
         ids = np.arange(0, mesh.n_elems, 2)
         got.clear()
         cp.plot(mesh, elem_ids=ids)
-        _same(legacy.plot_wireframe_edges(mesh, ids), got[0])
+        _same(np.unique(legacy.plot_wireframe_edges(mesh, ids)), got[0])
     finally:
         plt.close("all")
 
