@@ -8,6 +8,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Performance
 - `read_from_fort14` (#340): element rows of a pure-tri or pure-quad file with ids 1..N are parsed in one bulk pass (checked per line: same token count, size column matches, ids and node refs in range); any other file takes the old per-line loop, so results and error text are unchanged. Spatial trees are built once instead of twice. ENPAC2003 full read about 2x faster on a loaded machine.
+- `CHILmesh.element_quality` is vectorised (#335): all three metrics on ENPAC2003 drop from 5.7 to 12.6 s to under 0.12 s. Results match the previous loop to rtol 1e-12 (exact on the 0.0 branches); quads are still scored as the triangle (v0, v1, v2) (#344).
+- `write_fort14` / `write_to_fort14` format each 20,000-row chunk with one bulk `%` call instead of one `f.write` per row; output is byte-identical (float-dtype connectivity keeps the per-row path). ENPAC2003 write 1.76 s to 0.55 s ([#338](https://github.com/domattioli/CHILmesh/issues/338)).
+- `CHILmesh.plot()` with `elem_color='none'` draws each shared edge once instead of once per adjacent element (#339). Same edge set, one `LineCollection`; ENPAC2003 plot plus `savefig` drops from about 10.0 s to about 5.8 s (median of 5). Pixels are not identical: shared edges were double-drawn and now render lighter, and segments come in ascending edge id. `plot_edge` and its relatives are unchanged.
 
 ## [1.8.0] — 2026-12-10
 

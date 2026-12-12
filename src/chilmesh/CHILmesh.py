@@ -1497,34 +1497,36 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.array([elem_ids])
         elem_ids = np.asarray(elem_ids, dtype=int)
 
-        qualities = np.zeros(len(elem_ids))
-        for i, eid in enumerate(elem_ids):
-            elem = self.connectivity_list[eid]
-            verts = self.points[elem[:3], :2]  # triangles only for now
-            a = verts[1] - verts[0]
-            b = verts[2] - verts[1]
-            c = verts[0] - verts[2]
-            la, lb, lc = np.linalg.norm(a), np.linalg.norm(b), np.linalg.norm(c)
-            if metric == "aspect_ratio":
-                s = (la + lb + lc) / 2
-                d1 = verts[1] - verts[0]
-                d2 = verts[2] - verts[0]
-                area = abs(d1[0] * d2[1] - d1[1] * d2[0]) / 2
-                if s <= 0 or la <= 0 or lb <= 0 or lc <= 0:
-                    qualities[i] = 0.0
-                else:
-                    r_in = area / s
-                    r_circ = (la * lb * lc) / (4 * area) if area > 0 else 0
-                    qualities[i] = 2 * r_in / r_circ if r_circ > 0 else 0
-            else:
-                angles = np.array([
-                    np.arccos(np.clip(np.dot(-c, a) / (lc * la + 1e-300), -1, 1)),
-                    np.arccos(np.clip(np.dot(-a, b) / (la * lb + 1e-300), -1, 1)),
-                    np.arccos(np.clip(np.dot(-b, c) / (lb * lc + 1e-300), -1, 1)),
-                ])
-                qualities[i] = angles.min() if metric == "min_angle" else angles.max()
-
-        return qualities
+        tri = self.connectivity_list[elem_ids][:, :3]  # triangles only for now
+        v0 = self.points[tri[:, 0], :2]
+        v1 = self.points[tri[:, 1], :2]
+        v2 = self.points[tri[:, 2], :2]
+        a = v1 - v0
+        b = v2 - v1
+        c = v0 - v2
+        la = np.sqrt((a * a).sum(1))
+        lb = np.sqrt((b * b).sum(1))
+        lc = np.sqrt((c * c).sum(1))
+        if metric == "aspect_ratio":
+            qualities = np.zeros(len(elem_ids))
+            s = (la + lb + lc) / 2
+            d2 = v2 - v0
+            area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
+            ok = (s > 0) & (la > 0) & (lb > 0) & (lc > 0) & (area > 0)
+            r_in = area[ok] / s[ok]
+            r_circ = (la[ok] * lb[ok] * lc[ok]) / (4 * area[ok])
+            good = r_circ > 0
+            q = np.zeros(r_in.shape)
+            q[good] = 2 * r_in[good] / r_circ[good]
+            qualities[ok] = q
+            return qualities
+        ang = np.stack([
+            np.arccos(np.clip((-c * a).sum(1) / (lc * la + 1e-300), -1, 1)),
+            np.arccos(np.clip((-a * b).sum(1) / (la * lb + 1e-300), -1, 1)),
+            np.arccos(np.clip((-b * c).sum(1) / (lb * lc + 1e-300), -1, 1)),
+        ], axis=1)
+        out = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        return out.astype(np.float64, copy=False)
 
     def elem_quality(self, elem_ids=None, quality_type='skew', *, _progress=None, _tick=None) -> Tuple[np.ndarray, np.ndarray, dict]:
         """
@@ -3804,6 +3806,49 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
     return True
 
 
+def _fort14_fast_points(block) -> bool:
+    """True when a point block can take the bulk ``%`` path (float, n x 3)."""
+    return (isinstance(block, np.ndarray) and block.dtype.kind == "f"
+            and block.ndim == 2 and block.shape[1] == 3)
+
+
+def _fort14_fast_conn(block) -> bool:
+    """True when a connectivity block can take the bulk path.
+
+    Integer dtype only: float connectivity prints ``4.0`` in the per-row path
+    and ``%d`` would print ``4``. Columns must be 3 or 4.
+    """
+    return (isinstance(block, np.ndarray) and block.dtype.kind == "i"
+            and block.ndim == 2 and block.shape[1] in (3, 4))
+
+
+def _fort14_elem_text(block, start: int) -> str:
+    """Element lines for one connectivity block (integer, 3 or 4 columns)."""
+    k = len(block)
+    if k == 0:
+        return ""
+    ids = np.arange(start + 1, start + k + 1, dtype=np.int64)
+    v = block.astype(np.int64) + 1
+    if block.shape[1] == 3 or bool((block[:, 3] == block[:, 0]).all()):
+        arr = np.column_stack([ids, np.full(k, 3, dtype=np.int64), v[:, :3]])
+        return ("%d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
+    tri = block[:, 3] == block[:, 0]
+    if not tri.any():
+        arr = np.column_stack([ids, np.full(k, 4, dtype=np.int64), v])
+        return ("%d %d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
+    arr = np.column_stack([ids, np.where(tri, 3, 4), v]).tolist()
+    fmts = []
+    args: list = []
+    for row, t in zip(arr, tri.tolist()):
+        if t:
+            fmts.append("%d %d %d %d %d\n")
+            args.extend(row[:5])
+        else:
+            fmts.append("%d %d %d %d %d %d\n")
+            args.extend(row)
+    return "".join(fmts) % tuple(args)
+
+
 def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
     """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private).
 
@@ -3817,18 +3862,29 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
         f.write(f"{mesh.n_elems} {mesh.n_verts}\n")
         for s in range(0, mesh.n_verts, chunk):
             block = mesh.points[s:s + chunk]
-            for i, pt in enumerate(block, start=s):
-                f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
+            if _fort14_fast_points(block):
+                k = len(block)
+                ids = np.arange(s + 1, s + k + 1, dtype=np.int64)
+                flat = np.empty((k, 4), dtype=object)
+                flat[:, 0] = ids
+                flat[:, 1:] = block
+                f.write(("%d %.10f %.10f %.10f\n" * k) % tuple(flat.ravel().tolist()))
+            else:
+                for i, pt in enumerate(block, start=s):
+                    f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
             _t.tick(len(block))
         for s in range(0, mesh.n_elems, chunk):
             block = mesh.connectivity_list[s:s + chunk]
-            for i, elem in enumerate(block, start=s):
-                if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
-                    verts = elem[:3]
-                    f.write(f"{i+1} 3 {' '.join(str(v+1) for v in verts)}\n")
-                else:
-                    verts = elem[:4]
-                    f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
+            if _fort14_fast_conn(block):
+                f.write(_fort14_elem_text(block, s))
+            else:
+                for i, elem in enumerate(block, start=s):
+                    if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
+                        verts = elem[:3]
+                        f.write(f"{i+1} 3 {' '.join(str(v+1) for v in verts)}\n")
+                    else:
+                        verts = elem[:4]
+                        f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
             _t.tick(len(block))
 
         return _write_fort14_boundaries(f, mesh)
