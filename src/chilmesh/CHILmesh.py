@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import repeat
 from pathlib import Path
 import warnings
 
@@ -21,6 +22,7 @@ __all__ = ['CHILmesh', 'write_fort14']
 # Block_O ~5k elems is ~0.2s) — slower than the compiled backend but not
 # catastrophic. Warn once, only for large meshes where the gap is material.
 _SLOW_PATH_WARNED = False
+_ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
 _SLOW_PATH_ELEM_THRESHOLD = 50000
 
 def _unique_in_order(row: np.ndarray) -> list:
@@ -675,10 +677,23 @@ class CHILmesh(CHILmeshPlotMixin):
             # C++ half-edge numbering is first-encounter, same as below (#301).
             unique_edges, inverse = cpp_edges
         else:
-            edges_canon = np.column_stack([np.minimum(v0, v1), np.maximum(v0, v1)])
-            unique_lex, first_occur, inverse_lex = np.unique(
-                edges_canon, axis=0, return_index=True, return_inverse=True
-            )
+            lo = np.minimum(v0, v1)
+            hi = np.maximum(v0, v1)
+            if n_verts > 0 and n_verts * n_verts < _ADJ_KEY_LIMIT and (
+                len(hi) == 0 or int(hi.max()) < n_verts
+            ):
+                # 1-D key lo*n+hi sorts like the lexicographic (lo, hi) pair (#336).
+                key = lo * n_verts + hi
+                u, first_occur, inverse_lex = np.unique(
+                    key, return_index=True, return_inverse=True
+                )
+                unique_lex = np.column_stack([u // n_verts, u % n_verts])
+            else:
+                edges_canon = np.column_stack([lo, hi])
+                unique_lex, first_occur, inverse_lex = np.unique(
+                    edges_canon, axis=0, return_index=True, return_inverse=True
+                )
+            inverse_lex = inverse_lex.reshape(-1)
             # Restore first-encounter ordering so edge IDs match the C++ backend.
             insert_order = np.argsort(first_occur, kind='stable')
             unique_edges = unique_lex[insert_order]
@@ -703,7 +718,7 @@ class CHILmesh(CHILmeshPlotMixin):
         edge2elem[si, np.where(new_grp, 0, 1)] = se
 
         edge_map = EdgeMap()
-        edge_map._map = {(int(r[0]), int(r[1])): i for i, r in enumerate(unique_edges)}
+        edge_map._map = dict(zip(map(tuple, unique_edges.tolist()), range(n_edges)))
         edge_map._next_id = n_edges
 
         e_ids = np.arange(n_edges, dtype=np.int64)
@@ -713,8 +728,10 @@ class CHILmesh(CHILmeshPlotMixin):
         sve = verts_e[oe]; see = edges_e[oe]
         bnde = np.concatenate([[0], np.where(sve[1:] != sve[:-1])[0] + 1, [len(sve)]])
         vert2edge: Dict[int, Set[int]] = {}
-        for k in range(len(bnde) - 1):
-            vert2edge[int(sve[bnde[k]])] = set(see[bnde[k]:bnde[k + 1]].tolist())
+        see_l = see.tolist()
+        bnde_l = bnde.tolist()
+        for v, a0, a1 in zip(sve[bnde[:-1]].tolist(), bnde_l[:-1], bnde_l[1:]):
+            vert2edge[v] = set(see_l[a0:a1])
         for v in range(n_verts):
             if v not in vert2edge:
                 vert2edge[v] = set()
@@ -727,8 +744,10 @@ class CHILmesh(CHILmeshPlotMixin):
         svv = flat_v[ov]; sev = flat_e2[ov]
         bndv = np.concatenate([[0], np.where(svv[1:] != svv[:-1])[0] + 1, [len(svv)]])
         vert2elem: Dict[int, Set[int]] = {}
-        for k in range(len(bndv) - 1):
-            vert2elem[int(svv[bndv[k]])] = set(sev[bndv[k]:bndv[k + 1]].tolist())
+        sev_l = sev.tolist()
+        bndv_l = bndv.tolist()
+        for v, a0, a1 in zip(svv[bndv[:-1]].tolist(), bndv_l[:-1], bndv_l[1:]):
+            vert2elem[v] = set(sev_l[a0:a1])
         for v in range(n_verts):
             if v not in vert2elem:
                 vert2elem[v] = set()
@@ -762,6 +781,7 @@ class CHILmesh(CHILmeshPlotMixin):
         v2e = self.adjacencies['Vert2Edge']
         v2m = self.adjacencies['Vert2Elem']
         e2v = self.adjacencies['Edge2Vert']
+        e2v_list = e2v.tolist()
 
         # Check: All vertices have entries
         assert len(v2e) == self.n_verts, f"Vert2Edge has {len(v2e)} entries, expected {self.n_verts}"
@@ -774,7 +794,7 @@ class CHILmesh(CHILmeshPlotMixin):
             for edge_id in v2e[vert_id]:
                 assert 0 <= edge_id < self.n_edges, f"Invalid edge ID {edge_id} in Vert2Edge[{vert_id}]"
                 # Verify vertex is endpoint of edge
-                v1, v2 = e2v[edge_id]
+                v1, v2 = e2v_list[edge_id]
                 assert vert_id in [v1, v2], f"Vertex {vert_id} not endpoint of edge {edge_id}"
 
         # Check: Vert2Elem structure
@@ -1324,6 +1344,10 @@ class CHILmesh(CHILmeshPlotMixin):
 
         edge2vert_work = self.adjacencies["Edge2Vert"].copy()
         edge2elem_work = self.adjacencies["Edge2Elem"].copy()
+        # Boolean lookup tables replace np.isin (#337). The extra last slot is
+        # always False so the -1 sentinel (last index) reads False.
+        vert_flag = np.zeros(len(self.points) + 1, dtype=bool)
+        elem_flag = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
 
         iL = 0
         # Defensive termination guard (#203): a valid mesh cannot have more
@@ -1371,10 +1395,13 @@ class CHILmesh(CHILmeshPlotMixin):
 
             # Step 4: consume OE from edge2elem_work
             if len(iLOE) > 0:
-                edge2elem_work[np.isin(edge2elem_work, iLOE)] = -1
+                elem_flag[iLOE] = True
+                edge2elem_work[elem_flag[edge2elem_work]] = -1
+                elem_flag[iLOE] = False
 
             # Step 5: find edges touching ANY OV vertex (broader than just boundary edges)
-            ov_edge_mask = np.any(np.isin(edge2vert_work, iLOV), axis=1)
+            vert_flag[iLOV] = True
+            ov_edge_mask = vert_flag[edge2vert_work].any(axis=1)
             ov_edge_indices = np.where(ov_edge_mask)[0]
 
             # Step 6: IE = active elements adjacent to those edges
@@ -1387,9 +1414,12 @@ class CHILmesh(CHILmeshPlotMixin):
 
             # Step 7: consume OV vertices and IE elements
             if len(iLOV) > 0:
-                edge2vert_work[np.isin(edge2vert_work, iLOV)] = -1
+                edge2vert_work[vert_flag[edge2vert_work]] = -1
+            vert_flag[iLOV] = False
             if len(iLIE) > 0:
-                edge2elem_work[np.isin(edge2elem_work, iLIE)] = -1
+                elem_flag[iLIE] = True
+                edge2elem_work[elem_flag[edge2elem_work]] = -1
+                elem_flag[iLIE] = False
 
             # Step 8: IV = vertices of (OE ∪ IE) connectivity, minus OV
             if len(iLOE) > 0 or len(iLIE) > 0:
@@ -1496,34 +1526,40 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.array([elem_ids])
         elem_ids = np.asarray(elem_ids, dtype=int)
 
-        qualities = np.zeros(len(elem_ids))
-        for i, eid in enumerate(elem_ids):
-            elem = self.connectivity_list[eid]
-            verts = self.points[elem[:3], :2]  # triangles only for now
-            a = verts[1] - verts[0]
-            b = verts[2] - verts[1]
-            c = verts[0] - verts[2]
-            la, lb, lc = np.linalg.norm(a), np.linalg.norm(b), np.linalg.norm(c)
-            if metric == "aspect_ratio":
-                s = (la + lb + lc) / 2
-                d1 = verts[1] - verts[0]
-                d2 = verts[2] - verts[0]
-                area = abs(d1[0] * d2[1] - d1[1] * d2[0]) / 2
-                if s <= 0 or la <= 0 or lb <= 0 or lc <= 0:
-                    qualities[i] = 0.0
-                else:
-                    r_in = area / s
-                    r_circ = (la * lb * lc) / (4 * area) if area > 0 else 0
-                    qualities[i] = 2 * r_in / r_circ if r_circ > 0 else 0
-            else:
-                angles = np.array([
-                    np.arccos(np.clip(np.dot(-c, a) / (lc * la + 1e-300), -1, 1)),
-                    np.arccos(np.clip(np.dot(-a, b) / (la * lb + 1e-300), -1, 1)),
-                    np.arccos(np.clip(np.dot(-b, c) / (lb * lc + 1e-300), -1, 1)),
-                ])
-                qualities[i] = angles.min() if metric == "min_angle" else angles.max()
-
-        return qualities
+        tri = self.connectivity_list[elem_ids][:, :3]  # triangles only for now
+        v0 = self.points[tri[:, 0], :2]
+        v1 = self.points[tri[:, 1], :2]
+        v2 = self.points[tri[:, 2], :2]
+        a = v1 - v0
+        b = v2 - v1
+        c = v0 - v2
+        # Batched 2-vector dots go through the same BLAS ddot as the legacy
+        # per-element np.dot / np.linalg.norm, so x86 FMA rounding matches.
+        def _dot(u, v):
+            return np.matmul(u[:, None, :], v[:, :, None])[:, 0, 0]
+        la = np.sqrt(_dot(a, a))
+        lb = np.sqrt(_dot(b, b))
+        lc = np.sqrt(_dot(c, c))
+        if metric == "aspect_ratio":
+            qualities = np.zeros(len(elem_ids))
+            s = (la + lb + lc) / 2
+            d2 = v2 - v0
+            area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
+            ok = (s > 0) & (la > 0) & (lb > 0) & (lc > 0) & (area > 0)
+            r_in = area[ok] / s[ok]
+            r_circ = (la[ok] * lb[ok] * lc[ok]) / (4 * area[ok])
+            good = r_circ > 0
+            q = np.zeros(r_in.shape)
+            q[good] = 2 * r_in[good] / r_circ[good]
+            qualities[ok] = q
+            return qualities
+        ang = np.stack([
+            np.arccos(np.clip(_dot(-c, a) / (lc * la + 1e-300), -1, 1)),
+            np.arccos(np.clip(_dot(-a, b) / (la * lb + 1e-300), -1, 1)),
+            np.arccos(np.clip(_dot(-b, c) / (lb * lc + 1e-300), -1, 1)),
+        ], axis=1)
+        out = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        return out.astype(np.float64, copy=False)
 
     def elem_quality(self, elem_ids=None, quality_type='skew', *, _progress=None, _tick=None) -> Tuple[np.ndarray, np.ndarray, dict]:
         """
@@ -3322,6 +3358,7 @@ class CHILmesh(CHILmeshPlotMixin):
             grid_name=grid_name,
             compute_layers=False,
             compute_adjacencies=False,
+            build_spatial_indices=False,  # built once below (#340)
         )
 
         # --- parse boundary segments (#129) ---
@@ -3408,6 +3445,69 @@ def _set_source_ids(mesh, node_src, elem_src) -> None:
         mesh.source_element_ids = np.asarray(elem_src, dtype=np.int64)
 
 
+_WS_ASCII = np.zeros(256, dtype=bool)
+_WS_ASCII[[9, 10, 11, 12, 13, 28, 29, 30, 31, 32]] = True
+
+
+def _bulk_tokens(lines: list, i: int, n: int):
+    """Tokens of ``lines[i:i+n]`` as ``(tokens, k)`` or None.
+
+    None unless every one of the n lines is present, newline-terminated, ASCII
+    and holds the same token count k >= 1. The per-line count is checked on
+    the bytes (str.split whitespace set), so a short row cannot hide behind a
+    long one.
+    """
+    if n <= 0 or i < 0:
+        return None
+    blk = lines[i:i + n]
+    if len(blk) != n:
+        return None
+    text = "".join(blk)
+    # n lines, each ending in "\n", and n newlines in all: one per line, at its end.
+    if (not text.isascii() or text.count("\n") != n
+            or not all(map(str.endswith, blk, repeat("\n")))):
+        return None
+    b = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
+    ws = _WS_ASCII[b]
+    start = ~ws
+    start[1:] &= ws[:-1]
+    nl = np.flatnonzero(b == 10)
+    if len(nl) != n:
+        return None
+    first = np.concatenate(([0], nl[:-1] + 1))
+    per = np.add.reduceat(start.view(np.uint8), first, dtype=np.int64)
+    k = int(per[0])
+    if k < 1 or not np.all(per == k):
+        return None
+    tokens = text.split()
+    if len(tokens) != n * k:
+        return None
+    return tokens, k
+
+
+def _fast_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int, ids_out):
+    """Bulk element parse for a dense, single-size file; None to fall back."""
+    try:
+        got = _bulk_tokens(lines, i, n_elems)
+        if got is None or got[1] not in (5, 6):
+            return None
+        tokens, k = got
+        arr = np.array(tokens, dtype=np.int64).reshape(n_elems, k)
+        if not np.array_equal(arr[:, 0], np.arange(1, n_elems + 1)):
+            return None
+        if not np.all(arr[:, 1] == k - 2):
+            return None
+        conn = arr[:, 2:]
+        if conn.min() < 1 or conn.max() > n_verts:
+            return None  # let the loop raise the exact message
+        conn = (conn - 1).astype(int)
+    except Exception:
+        return None
+    if ids_out is not None:
+        ids_out.extend(range(1, n_elems + 1))
+    return conn, i + n_elems
+
+
 def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
     """Parse ``n_verts`` node rows starting at line ``i``.
 
@@ -3462,6 +3562,10 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         If any element references an unknown node id (with ``pos``: an id not
         in the file; without it: an id < 1 or > n_verts).
     """
+    if pos is None:
+        fast = _fast_fort14_connectivity(lines, i, n_elems, n_verts, ids_out)
+        if fast is not None:
+            return fast
     elem_verts = []
     elem_ids: list = []
     has_tri = False
@@ -3735,6 +3839,49 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
     return True
 
 
+def _fort14_fast_points(block) -> bool:
+    """True when a point block can take the bulk ``%`` path (float, n x 3)."""
+    return (isinstance(block, np.ndarray) and block.dtype.kind == "f"
+            and block.ndim == 2 and block.shape[1] == 3)
+
+
+def _fort14_fast_conn(block) -> bool:
+    """True when a connectivity block can take the bulk path.
+
+    Integer dtype only: float connectivity prints ``4.0`` in the per-row path
+    and ``%d`` would print ``4``. Columns must be 3 or 4.
+    """
+    return (isinstance(block, np.ndarray) and block.dtype.kind == "i"
+            and block.ndim == 2 and block.shape[1] in (3, 4))
+
+
+def _fort14_elem_text(block, start: int) -> str:
+    """Element lines for one connectivity block (integer, 3 or 4 columns)."""
+    k = len(block)
+    if k == 0:
+        return ""
+    ids = np.arange(start + 1, start + k + 1, dtype=np.int64)
+    v = block.astype(np.int64) + 1
+    if block.shape[1] == 3 or bool((block[:, 3] == block[:, 0]).all()):
+        arr = np.column_stack([ids, np.full(k, 3, dtype=np.int64), v[:, :3]])
+        return ("%d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
+    tri = block[:, 3] == block[:, 0]
+    if not tri.any():
+        arr = np.column_stack([ids, np.full(k, 4, dtype=np.int64), v])
+        return ("%d %d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
+    arr = np.column_stack([ids, np.where(tri, 3, 4), v]).tolist()
+    fmts = []
+    args: list = []
+    for row, t in zip(arr, tri.tolist()):
+        if t:
+            fmts.append("%d %d %d %d %d\n")
+            args.extend(row[:5])
+        else:
+            fmts.append("%d %d %d %d %d %d\n")
+            args.extend(row)
+    return "".join(fmts) % tuple(args)
+
+
 def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
     """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private).
 
@@ -3748,18 +3895,29 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
         f.write(f"{mesh.n_elems} {mesh.n_verts}\n")
         for s in range(0, mesh.n_verts, chunk):
             block = mesh.points[s:s + chunk]
-            for i, pt in enumerate(block, start=s):
-                f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
+            if _fort14_fast_points(block):
+                k = len(block)
+                ids = np.arange(s + 1, s + k + 1, dtype=np.int64)
+                flat = np.empty((k, 4), dtype=object)
+                flat[:, 0] = ids
+                flat[:, 1:] = block
+                f.write(("%d %.10f %.10f %.10f\n" * k) % tuple(flat.ravel().tolist()))
+            else:
+                for i, pt in enumerate(block, start=s):
+                    f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
             _t.tick(len(block))
         for s in range(0, mesh.n_elems, chunk):
             block = mesh.connectivity_list[s:s + chunk]
-            for i, elem in enumerate(block, start=s):
-                if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
-                    verts = elem[:3]
-                    f.write(f"{i+1} 3 {' '.join(str(v+1) for v in verts)}\n")
-                else:
-                    verts = elem[:4]
-                    f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
+            if _fort14_fast_conn(block):
+                f.write(_fort14_elem_text(block, s))
+            else:
+                for i, elem in enumerate(block, start=s):
+                    if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
+                        verts = elem[:3]
+                        f.write(f"{i+1} 3 {' '.join(str(v+1) for v in verts)}\n")
+                    else:
+                        verts = elem[:4]
+                        f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
             _t.tick(len(block))
 
         return _write_fort14_boundaries(f, mesh)

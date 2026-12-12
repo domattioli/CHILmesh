@@ -410,7 +410,7 @@ def plot(mesh, elem_ids=None, elem_color="none", edge_color="k",
 
     if elem_color == "none":
         edges = mesh.elem2edge(elem_ids).flatten()
-        edges = edges[edges >= 0]
+        edges = np.unique(edges[edges >= 0])  # draw each shared edge once
         plot_edge(mesh, edges, color=edge_color, linewidth=linewidth,
                   linestyle=linestyle, ax=ax)
     else:
