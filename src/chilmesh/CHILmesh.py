@@ -3737,6 +3737,49 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
     return True
 
 
+def _fort14_fast_points(block) -> bool:
+    """True when a point block can take the bulk ``%`` path (float, n x 3)."""
+    return (isinstance(block, np.ndarray) and block.dtype.kind == "f"
+            and block.ndim == 2 and block.shape[1] == 3)
+
+
+def _fort14_fast_conn(block) -> bool:
+    """True when a connectivity block can take the bulk path.
+
+    Integer dtype only: float connectivity prints ``4.0`` in the per-row path
+    and ``%d`` would print ``4``. Columns must be 3 or 4.
+    """
+    return (isinstance(block, np.ndarray) and block.dtype.kind == "i"
+            and block.ndim == 2 and block.shape[1] in (3, 4))
+
+
+def _fort14_elem_text(block, start: int) -> str:
+    """Element lines for one connectivity block (integer, 3 or 4 columns)."""
+    k = len(block)
+    if k == 0:
+        return ""
+    ids = np.arange(start + 1, start + k + 1, dtype=np.int64)
+    v = block.astype(np.int64) + 1
+    if block.shape[1] == 3 or bool((block[:, 3] == block[:, 0]).all()):
+        arr = np.column_stack([ids, np.full(k, 3, dtype=np.int64), v[:, :3]])
+        return ("%d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
+    tri = block[:, 3] == block[:, 0]
+    if not tri.any():
+        arr = np.column_stack([ids, np.full(k, 4, dtype=np.int64), v])
+        return ("%d %d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
+    arr = np.column_stack([ids, np.where(tri, 3, 4), v]).tolist()
+    fmts = []
+    args: list = []
+    for row, t in zip(arr, tri.tolist()):
+        if t:
+            fmts.append("%d %d %d %d %d\n")
+            args.extend(row[:5])
+        else:
+            fmts.append("%d %d %d %d %d %d\n")
+            args.extend(row)
+    return "".join(fmts) % tuple(args)
+
+
 def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
     """Write fort.14 text for ``mesh`` to the open text stream ``f`` (private).
 
@@ -3750,18 +3793,29 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
         f.write(f"{mesh.n_elems} {mesh.n_verts}\n")
         for s in range(0, mesh.n_verts, chunk):
             block = mesh.points[s:s + chunk]
-            for i, pt in enumerate(block, start=s):
-                f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
+            if _fort14_fast_points(block):
+                k = len(block)
+                ids = np.arange(s + 1, s + k + 1, dtype=np.int64)
+                flat = np.empty((k, 4), dtype=object)
+                flat[:, 0] = ids
+                flat[:, 1:] = block
+                f.write(("%d %.10f %.10f %.10f\n" * k) % tuple(flat.ravel().tolist()))
+            else:
+                for i, pt in enumerate(block, start=s):
+                    f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
             _t.tick(len(block))
         for s in range(0, mesh.n_elems, chunk):
             block = mesh.connectivity_list[s:s + chunk]
-            for i, elem in enumerate(block, start=s):
-                if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
-                    verts = elem[:3]
-                    f.write(f"{i+1} 3 {' '.join(str(v+1) for v in verts)}\n")
-                else:
-                    verts = elem[:4]
-                    f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
+            if _fort14_fast_conn(block):
+                f.write(_fort14_elem_text(block, s))
+            else:
+                for i, elem in enumerate(block, start=s):
+                    if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
+                        verts = elem[:3]
+                        f.write(f"{i+1} 3 {' '.join(str(v+1) for v in verts)}\n")
+                    else:
+                        verts = elem[:4]
+                        f.write(f"{i+1} 4 {' '.join(str(v+1) for v in verts)}\n")
             _t.tick(len(block))
 
         return _write_fort14_boundaries(f, mesh)
