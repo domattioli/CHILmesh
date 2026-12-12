@@ -11,10 +11,6 @@ import chilmesh
 from _fixture_names import FIXTURE_NAMES, _load
 
 
-def _force_python(mesh):
-    mesh._peel_cpp = lambda: False
-
-
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
 def test_peel_matches_legacy(name, monkeypatch):
     monkeypatch.setenv("CHILMESH_BACKEND", "python")
