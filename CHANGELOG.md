@@ -8,6 +8,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Performance
 - `write_fort14` / `write_to_fort14` format each 20,000-row chunk with one bulk `%` call instead of one `f.write` per row; output is byte-identical (float-dtype connectivity keeps the per-row path). ENPAC2003 write 1.76 s to 0.55 s ([#338](https://github.com/domattioli/CHILmesh/issues/338)).
+- `CHILmesh.plot()` with `elem_color='none'` draws each shared edge once instead of once per adjacent element (#339). Same edge set, one `LineCollection`; ENPAC2003 plot plus `savefig` drops from about 10.0 s to about 5.8 s (median of 5). Pixels are not identical: shared edges were double-drawn and now render lighter, and segments come in ascending edge id. `plot_edge` and its relatives are unchanged.
 
 ## [1.8.0] — 2026-12-10
 
