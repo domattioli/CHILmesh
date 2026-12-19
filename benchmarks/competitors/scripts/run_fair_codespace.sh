@@ -17,6 +17,33 @@ while (($#)); do
 done
 [[ -n "$manifest" && -n "$out" ]] || { echo '--manifest and --out required' >&2; exit 2; }
 [[ "$mode" != run || "${CHILMESH_RUN_BENCH:-}" == 1 ]] || { echo 'CHILMESH_RUN_BENCH=1 required with --run' >&2; exit 2; }
+# MODE=phase: equal-work phase-timestamped campaign (benchmarks/competitors/phase).
+# The manifest must say "mode": "phase"; CHILMESH_FAIR_PYTHON is the chilmesh
+# interpreter (parent + chilmesh children), CHILMESH_BENCH_PY_ADCIRCPY the adcircpy one.
+if [[ "${MODE:-fair}" == phase ]]; then
+    base_python=${CHILMESH_FAIR_PYTHON:-}
+    [[ -n "$base_python" && -x "$base_python" ]] || { echo 'declare executable CHILMESH_FAIR_PYTHON (chilmesh env)' >&2; exit 2; }
+    "$base_python" -c 'import json,sys; m=json.load(open(sys.argv[1])); sys.exit(0 if m.get("mode")=="phase" else 3)' "$manifest" \
+        || { echo 'MODE=phase needs a manifest with "mode": "phase" (phase-prepare)' >&2; exit 2; }
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+    export CHILMESH_PHASE_PY_CHILMESH=${CHILMESH_PHASE_PY_CHILMESH:-$base_python}
+    mkdir -p "$out"
+    script_lock="$out/.controller-lock"
+    mkdir "$script_lock" 2>/dev/null || { echo 'output controller already active' >&2; exit 1; }
+    trap 'rmdir "$script_lock"' EXIT
+    if [[ "$mode" != run ]]; then
+        "$base_python" -c 'import json,sys; from benchmarks.competitors.phase import runner; ok,f=runner.preflight(json.load(open(sys.argv[1]))); print(json.dumps(f,indent=1)); sys.exit(0 if ok else 1)' "$manifest"
+        exit $?
+    fi
+    status=0
+    if [[ -n "${CHILMESH_BENCH_PY_ADCIRCPY:-}" && ! -e "$out/stage0/stage0.json" ]]; then
+        staging=$("$base_python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["staging"])' "$manifest")
+        "$base_python" -m benchmarks.competitors phase-stage0 --fixtures "$staging" --out "$out/stage0" >"$out/stage0.log" 2>&1 || status=$?
+    fi
+    "$base_python" -m benchmarks.competitors phase-run --manifest "$manifest" --out "$out" || status=$?
+    [[ -e "$out/phase-archive.tar.gz" ]] || tar -czf "$out/phase-archive.tar.gz" -C "$out" --exclude=phase-archive.tar.gz --exclude=.controller-lock .
+    exit "$status"
+fi
 base_python=${CHILMESH_FAIR_PYTHON:-}
 [[ -n "$base_python" && -x "$base_python" ]] || { echo 'declare executable CHILMESH_FAIR_PYTHON from frozen Python 3.11 base' >&2; exit 2; }
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1

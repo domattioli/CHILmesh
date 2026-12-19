@@ -329,3 +329,182 @@ def child_runtime_identity():
                                        "version": list(sys.implementation.version), "hexversion": sys.hexversion},
                 thread_environment={key: os.environ.get(key) for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS')},
                 platform=sysconfig.get_platform(), architecture=platform.machine(), executable=sys.executable, realpath=path, sha256=digest)
+
+
+# ---------------------------------------------------------------------------
+# MODE=phase: per-phase timestamps in one process (standard library only).
+# ---------------------------------------------------------------------------
+
+PHASES = ("P1", "P2", "P3", "P4", "P5", "P5q", "P6", "P7")
+PHASE_NAMES = {"P1": "read", "P2": "nodes (float64 N x 3)", "P3": "elements (int64 E x 4, -1 padded)",
+               "P4": "boundaries", "P5": "spatial index", "P5q": "nearest-node queries",
+               "P6": "adjacency", "P7": "quality"}
+DATA_READY = ("P1", "P2", "P3", "P4")
+QUERY_READY = DATA_READY + ("P5", "P5q")
+PHASE_EVENTS = ("READY", "START", "END")
+
+
+def _proc_fields(path, keys):
+    out = {}
+    try:
+        with open(path) as stream:
+            for line in stream:
+                name, _, value = line.partition(":")
+                if name in keys:
+                    out[name] = int(value.split()[0])
+    except OSError:
+        pass
+    return out
+
+
+def resource_snapshot():
+    """One boundary sample: CPU, faults, switches, RSS/HWM (kB), I/O, GC."""
+    import gc  # both are imported (and cached) by PhaseRecorder.__init__, before READY
+    import resource
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    status = _proc_fields("/proc/self/status", ("VmRSS", "VmHWM"))
+    io = _proc_fields("/proc/self/io", ("rchar", "read_bytes", "syscr"))
+    return dict(user_s=ru.ru_utime, sys_s=ru.ru_stime, minflt=ru.ru_minflt, majflt=ru.ru_majflt,
+                nvcsw=ru.ru_nvcsw, nivcsw=ru.ru_nivcsw, maxrss_kb=ru.ru_maxrss,
+                rss_kb=status.get("VmRSS"), hwm_kb=status.get("VmHWM"),
+                rchar=io.get("rchar"), read_bytes=io.get("read_bytes"), syscr=io.get("syscr"),
+                gc=[g["collections"] for g in gc.get_stats()])
+
+
+def reset_peak_rss():
+    """Reset VmHWM (Linux clear_refs 5); False when unsupported."""
+    try:
+        with open("/proc/self/clear_refs", "w") as stream:
+            stream.write("5")
+        return True
+    except OSError:
+        return False
+
+
+class PhaseRecorder:
+    """Record perf_counter_ns and resource samples at each phase boundary.
+
+    Order: READY (imports/metadata done) -> START -> phases in PHASES order,
+    each at most once, non-overlapping -> END. Hashing happens after END.
+    Probe cost sits between phases, outside every phase window; ``overhead_ns``
+    reports it. A fused phase names the canonical phases it covers.
+    """
+
+    def __init__(self, tool, *, clock=time.perf_counter_ns, snapshot=resource_snapshot, reset_peak=reset_peak_rss):
+        import gc, resource  # noqa: F401  load probe modules before READY, never inside START..END
+        self.tool, self.clock, self.snapshot, self.reset_peak = tool, clock, snapshot, reset_peak
+        self.events, self.phases, self.marks, self.unavailable = {}, [], [], {}
+        self._open = None
+        self.peak_scope = None
+        self.new_modules = None
+
+    def _event(self, name):
+        expected = PHASE_EVENTS[len(self.events)] if len(self.events) < len(PHASE_EVENTS) else None
+        if name != expected:
+            raise ProtocolError(f"phase event {name} out of order (expected {expected})")
+        if name == "END" and self._open is not None:
+            raise ProtocolError("END inside an open phase")
+        self.events[name] = self.clock()
+
+    def ready(self):
+        self._event("READY")
+
+    def start(self):
+        self._modules = set(sys.modules)
+        self._event("START")
+
+    def end(self):
+        self._event("END")
+        self.new_modules = sorted(set(sys.modules) - self._modules)
+
+    @contextmanager
+    def phase(self, pid, *, label=None, fused=None):
+        if "START" not in self.events or "END" in self.events:
+            raise ProtocolError(f"phase {pid} outside START/END")
+        if pid not in PHASES:
+            raise ProtocolError(f"unknown phase {pid}")
+        if self._open is not None:
+            raise ProtocolError(f"phase {pid} overlaps {self._open}")
+        done = [p["phase"] for p in self.phases]
+        if pid in done or (done and PHASES.index(pid) <= PHASES.index(done[-1])):
+            raise ProtocolError(f"phase {pid} repeated or out of order after {done}")
+        self._open = pid
+        before = self.snapshot()
+        reset = self.reset_peak()
+        if self.peak_scope is None:
+            self.peak_scope = "phase" if reset else "lifetime"
+        before_after_probe = self.snapshot() if reset else before
+        mark_start = len(self.marks)
+        t0 = self.clock()
+        try:
+            yield self
+        except BaseException:
+            self._open = None
+            raise
+        t1 = self.clock()
+        after = self.snapshot()
+        self._open = None
+        self.phases.append(dict(phase=pid, name=PHASE_NAMES[pid], label=label or PHASE_NAMES[pid],
+                                fused=list(fused) if fused else None, t0_ns=t0, t1_ns=t1, wall_ns=t1 - t0,
+                                marks=self.marks[mark_start:], **_delta(before, before_after_probe, after, self.peak_scope)))
+
+    def mark(self, label):
+        """Direct sub-boundary timestamp inside the open phase (never subtracted)."""
+        if self._open is None:
+            raise ProtocolError("mark outside a phase")
+        self.marks.append(dict(label=label, t_ns=self.clock()))
+
+    def no_equivalent(self, pid, reason):
+        self.unavailable[pid] = reason
+
+    def record(self):
+        if "END" not in self.events:
+            raise ProtocolError("record before END")
+        windows = sum(p["wall_ns"] for p in self.phases)
+        out = dict(tool=self.tool, events_ns=dict(self.events), phases=self.phases, no_equivalent=self.unavailable,
+                   region_ns=self.events["END"] - self.events["START"], overhead_ns=self.events["END"] - self.events["START"] - windows,
+                   peak_scope=self.peak_scope, new_modules=self.new_modules, clock=clock_metadata())
+        validate_phase_record(out)
+        return out
+
+
+def _delta(before, base, after, scope):
+    d = {k: (after[k] - before[k]) if after.get(k) is not None and before.get(k) is not None else None
+         for k in ("user_s", "sys_s", "minflt", "majflt", "nvcsw", "nivcsw", "rchar", "read_bytes", "syscr")}
+    d["gc_collections"] = [a - b for a, b in zip(after["gc"], before["gc"])]
+    d["rss_baseline_kb"] = base.get("rss_kb")
+    d["rss_end_kb"] = after.get("rss_kb")
+    peak = after.get("hwm_kb") if scope == "phase" else after.get("maxrss_kb")
+    d["rss_peak_kb"] = peak
+    d["rss_growth_kb"] = max(0, peak - base["rss_kb"]) if peak is not None and base.get("rss_kb") is not None else None
+    return d
+
+
+def validate_phase_record(record):
+    """Reject a phase record whose order or timestamps are inconsistent."""
+    ev = record.get("events_ns", {})
+    if list(ev) != list(PHASE_EVENTS):
+        raise ProtocolError(f"events {list(ev)} != {list(PHASE_EVENTS)}")
+    if not ev["READY"] <= ev["START"] <= ev["END"]:
+        raise ProtocolError("READY/START/END not monotonic")
+    last, prev = -1, ev["START"]
+    for p in record["phases"]:
+        if p["phase"] not in PHASES:
+            raise ProtocolError(f"unknown phase {p['phase']}")
+        idx = PHASES.index(p["phase"])
+        if idx <= last:
+            raise ProtocolError(f"phase {p['phase']} out of order")
+        if not prev <= p["t0_ns"] <= p["t1_ns"] <= ev["END"]:
+            raise ProtocolError(f"phase {p['phase']} window outside START/END or overlapping")
+        if p["wall_ns"] != p["t1_ns"] - p["t0_ns"]:
+            raise ProtocolError("wall_ns mismatch")
+        for m in p.get("marks", []):
+            if not p["t0_ns"] <= m["t_ns"] <= p["t1_ns"]:
+                raise ProtocolError(f"mark {m['label']} outside phase {p['phase']}")
+        last, prev = idx, p["t1_ns"]
+    present = {p["phase"] for p in record["phases"]}
+    covered = present | {f for p in record["phases"] for f in (p.get("fused") or [])}
+    missing = [p for p in DATA_READY if p not in covered]
+    if missing:
+        raise ProtocolError(f"data-ready phases missing: {missing}")
+    return True

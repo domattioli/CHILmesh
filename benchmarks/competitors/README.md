@@ -186,3 +186,59 @@ series, resource scope and raw hashes. Free prose and historical memory claims
 cannot be certified. Exit 0 means valid command artifacts; recorded tool failures
 alone are not controller errors. Exit 2 means malformed arguments/missing opt-in;
 exit 1 means preflight, coverage, integrity, publication or claim-gate failure.
+
+## Phase timing (MODE=phase)
+
+An equal-work comparison of fort.14 readers, one build component at a time
+(`benchmarks/competitors/phase/`). Each fresh child process records
+`perf_counter_ns` at every phase boundary, plus user/sys CPU, RSS baseline/peak/growth
+(VmHWM reset per phase via `/proc/self/clear_refs`), minor/major faults, read bytes,
+context switches and GC collections:
+
+| Phase | Work | Output (same bytes for every tool) |
+|---|---|---|
+| P1 | read | |
+| P2 | nodes | float64 (N, 3): x, y, depth (positive down), file row order |
+| P3 | elements | int64 (E, 4): 0-based node row offsets, -1 padded |
+| P4 | boundaries | int64: open segments in file order, then land segments by ibtype |
+| P5 | spatial index | |
+| P5q | 1000 nearest-node queries (lowest row offset on ties) | int64 (Q,) |
+| P6 | adjacency (chilmesh C++ vs Python only) | |
+| P7 | element quality (chilmesh only) | |
+
+Imports and metadata finish before READY; hashing happens after END. A library that
+does several phases in one call is reported fused (adcircpy's `AdcircMesh.open` covers
+P1-P4 parsing; its P2-P4 are the conversions to the canonical arrays). Nothing is
+derived by subtraction: sub-phase detail comes from direct timestamps (marks), such as the
+`pandas.read_csv` and `pyproj.CRS.from_user_input` calls inside adcircpy's parser.
+Data-ready = P1-P4. Query-ready = P1-P5q, or "no equivalent" (adcircpy 1.2.7 has no
+spatial index or nearest-node query).
+
+Tools: `adcircpy` (`open(path, crs=None)`, as in the earlier campaign), `adcircpy-nocrs`
+(`crs=False`, no title-line CRS probe), `chilmesh-cpp`, `chilmesh-python` and
+`chilmesh-legacy` (P1 = `read_from_fort14(compute_layers=False)` fused).
+
+Fixtures are synthetic (`phase/synth.py`, splitmix64, bit-identical across numpy
+versions): uniform lattices at 1k, 3k, 10k, 50k, 100k, 273k and 1M nodes, a 100k
+irregular mesh (sparse shuffled IDs, mixed tri/quad) and 3k meshes with 2, 16 and 64
+boundary segments. `phase/fixtures_expected.json` holds file and content hashes computed
+from the generator, never from a reader. A hash mismatch rejects the attempt.
+
+Noise control: parent and children pinned to one core, BLAS/OMP threads 1, a numpy
+sentinel before and after every attempt (drift over 3% drops it), steal jiffies logged,
+7 fresh-process blocks per cell (block 0 warm-up discarded, first 5 accepted of blocks 1-6
+used), order reshuffled every block, fixtures staged on tmpfs. Cells with IQR/median over
+3% are flagged. `phase-report` fits t = a + b*N per tool and phase on the uniform series.
+
+```bash
+bash benchmarks/competitors/scripts/setup_phase_envs.sh /opt/phase
+export CHILMESH_FAIR_PYTHON=/opt/phase/chilmesh/bin/python CHILMESH_BENCH_PY_ADCIRCPY=/opt/phase/adcircpy/bin/python
+$CHILMESH_FAIR_PYTHON -m benchmarks.competitors phase-prepare --out results/phase
+MODE=phase CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh --run \
+    --manifest results/phase/campaign.json --out results/phase/run
+```
+
+The wrapper runs Stage 0 (`phase-stage0`: first vs later `open()`, fresh vs warm process,
+rotated order, cProfile, forced materialisation, syscalls via strace, title-token count)
+before the campaign, then `phase-run` and `phase-report`, and archives everything to
+`phase-archive.tar.gz`.

@@ -58,9 +58,33 @@ def test_benchmarks_pruned_from_sdist():
     assert "prune benchmarks" in (REPO / "MANIFEST.in").read_text().splitlines()
 
 
-def test_fair_adapter_harness_imports_only_protocol():
+# Harness modules a GPL adapter process may load: standard library + numpy only (checked below).
+ADAPTER_HARNESS = {'benchmarks.competitors.protocol', 'benchmarks.competitors.phase.canonical',
+                   'benchmarks.competitors.phase.child'}
+
+
+def _imported(path):
     import ast
-    for path in ADAPTERS.glob('*_read.py'):
-        for node in ast.walk(ast.parse(path.read_text())):
-            names = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names] if isinstance(node, ast.Import) else []
-            assert all(not name.startswith('benchmarks.') or name == 'benchmarks.competitors.protocol' for name in names)
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom):
+            if node.module == 'benchmarks.competitors.phase':
+                yield from (f'{node.module}.{a.name}' for a in node.names)
+            else:
+                yield node.module or ''
+        elif isinstance(node, ast.Import):
+            yield from (a.name for a in node.names)
+
+
+def test_fair_adapter_harness_imports_only_protocol():
+    for path in list(ADAPTERS.glob('*_read.py')) + list(ADAPTERS.glob('adcircpy_*.py')):
+        names = list(_imported(path))
+        assert all(not name.startswith('benchmarks.') or name in ADAPTER_HARNESS for name in names), (path, names)
+
+
+def test_adapter_harness_modules_import_only_stdlib_numpy_and_each_other():
+    import sys
+    for module in ADAPTER_HARNESS:
+        path = REPO / (module.replace('.', '/') + '.py')
+        for name in _imported(path):
+            top = name.split('.')[0]
+            assert name in ADAPTER_HARNESS or top in sys.stdlib_module_names or top in ('numpy', '__future__'), (module, name)

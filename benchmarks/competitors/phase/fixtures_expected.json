@@ -1,0 +1,156 @@
+{
+ "bseg16_3k": {
+  "expected": {
+   "boundaries": "382883b418a5bdfc44e712ea9a7c62ba2ab5ff351677c4944b7c6cbd4090ce0a",
+   "elements": "0bfa23c13e0ae4e5fdf99d5447bb980608b29266126fac471ecddd64ea9a5183",
+   "nodes": "17e991c7d6d612b64a8dac96c0b38a4487e272deecbe685155e0f0e618add1e3",
+   "queries": "55467f3697dfe6ea62e29579d2041011d2b8d0fa9b116a4e369f1aae09e1f3e4"
+  },
+  "family": "boundary",
+  "file_bytes": 253125,
+  "file_sha256": "40c50275b985f9b89f8976248ff371569ec7b5e2de570c9ea1f2fadec53617bb",
+  "n_elems": 5832,
+  "n_nodes": 3025,
+  "n_segments": 16
+ },
+ "bseg2_3k": {
+  "expected": {
+   "boundaries": "ca1ec8319bb4ef8e77df33a5423004793c3c62b75653513f4ec50f3350185dd6",
+   "elements": "0bfa23c13e0ae4e5fdf99d5447bb980608b29266126fac471ecddd64ea9a5183",
+   "nodes": "17e991c7d6d612b64a8dac96c0b38a4487e272deecbe685155e0f0e618add1e3",
+   "queries": "55467f3697dfe6ea62e29579d2041011d2b8d0fa9b116a4e369f1aae09e1f3e4"
+  },
+  "family": "boundary",
+  "file_bytes": 252996,
+  "file_sha256": "b26021b1f8e5d8e26e8156101171c03c680c3efd82a157f237882542ce2d4907",
+  "n_elems": 5832,
+  "n_nodes": 3025,
+  "n_segments": 2
+ },
+ "bseg64_3k": {
+  "expected": {
+   "boundaries": "a8d296ed22f645ee42cd5529e0926aa93f98f82550c57645e77471b193e81010",
+   "elements": "0bfa23c13e0ae4e5fdf99d5447bb980608b29266126fac471ecddd64ea9a5183",
+   "nodes": "17e991c7d6d612b64a8dac96c0b38a4487e272deecbe685155e0f0e618add1e3",
+   "queries": "55467f3697dfe6ea62e29579d2041011d2b8d0fa9b116a4e369f1aae09e1f3e4"
+  },
+  "family": "boundary",
+  "file_bytes": 253502,
+  "file_sha256": "1dcc796f481ffa677e4f8a02b7b2bf47e3c5293078a17cf22f7ce79dba28fc9f",
+  "n_elems": 5832,
+  "n_nodes": 3025,
+  "n_segments": 64
+ },
+ "irregular_100k": {
+  "expected": {
+   "boundaries": "adaa87018760212af6ea84f4160ceb89bef250fb5cc6c9f12fa21c0695f8117b",
+   "elements": "47ce950afd512c087e5edccd4aaca48a92bf6488e06256ac72bdaa195b808ffb",
+   "nodes": "6187d92a7ec7c03fb8d047771bb2ff854823e4a8188e7d66a4500bf4497dc8b4",
+   "queries": "985a7b159d8eee63bcd792d580cee6a211b1093e76b2b52de18fe0b80ff373ad"
+  },
+  "family": "irregular",
+  "file_bytes": 9775098,
+  "file_sha256": "9cfb1fff2ede142443ff9fe19b9518de522f22882fe1e32a147e3982a6a5835f",
+  "n_elems": 178398,
+  "n_nodes": 99856,
+  "n_segments": 4
+ },
+ "uniform_100k": {
+  "expected": {
+   "boundaries": "487ab109d64de6d1203f6026c591ca873ddbb4e457eba069480aaa9ba526ef99",
+   "elements": "8c341154889a6e25280b441af9e55492e99bbf5ea6115737e88380ebd14b98bd",
+   "nodes": "1b18ddc612d982f69b55ae7d4b1b9a9f301b70d90fe6dbc589a68fb37fe05f67",
+   "queries": "3d36851b4c7ddcf59b60a003c2256e36c20fe418a571da6564e85f354018a688"
+  },
+  "family": "uniform",
+  "file_bytes": 9650777,
+  "file_sha256": "a2f723ee3bd7de4a1c457b72212a955987808540d3fa03cb0b662f6caf1beeec",
+  "n_elems": 198450,
+  "n_nodes": 99856,
+  "n_segments": 4
+ },
+ "uniform_10k": {
+  "expected": {
+   "boundaries": "f90c8f4fb0bbf42d9ee1b07f2cddeae0041cab8e88acd4222227635cfcfd18e0",
+   "elements": "a7bbbccf7a6b06276aac519f183e9ccdeef1828e5c3ccd1c6d6b08edc40f43a9",
+   "nodes": "9417641454f51daf30274b9d0b982d4e5713f6c257b821d1f9a4fd37cb3e151d",
+   "queries": "7fb8e6efc5983687cf3b7ebe46f825191ec6476ae25c56232dec77ed2352af41"
+  },
+  "family": "uniform",
+  "file_bytes": 871813,
+  "file_sha256": "742eee6ad20f2cf0deec2f9761151f6fc5c1b3f818cf14bb76f1643fe6a5797f",
+  "n_elems": 19602,
+  "n_nodes": 10000,
+  "n_segments": 4
+ },
+ "uniform_1k": {
+  "expected": {
+   "boundaries": "9e623a81d32b6ce891a95dc8e9d77cb3e8094ba433765b70e19925ead70b0338",
+   "elements": "6932e3a12be6b7a24af658342a53cfa446492cac3f14ef09b75bb622ae348609",
+   "nodes": "9cc7d31c791d16114b3ad60f6ba41b0433545b675c85d97a3070b192992ae5f4",
+   "queries": "2d5b16aebefd4685f550de13ce13abca3033757e37e1d09a79184ee29983222d"
+  },
+  "family": "uniform",
+  "file_bytes": 79376,
+  "file_sha256": "3cf2c417d0e85af557eb2ca7329c772f8e514d8142510f0305be7611769f46d6",
+  "n_elems": 1922,
+  "n_nodes": 1024,
+  "n_segments": 4
+ },
+ "uniform_1m": {
+  "expected": {
+   "boundaries": "2a7925c799f28a28a8dabd98e2c73303fc7b9703691a63da6f126a259320e306",
+   "elements": "052a0f67054a1330efc83175d1aa7a5fe689b91e7275d13ca454d56cf5c83724",
+   "nodes": "da6603e484a4a6f7d0578879cf7b0352b6f74cbb742559b0cc25f49f55136505",
+   "queries": "22ef14214a508099a8c49c1f3f6441d5d46a3b05a0650ce26eba785816b19a38"
+  },
+  "family": "uniform",
+  "file_bytes": 105805730,
+  "file_sha256": "4cd618862e3ccbd2cb233d8a78a30f26d0532a6fa6b0f0b76881b464a4e15437",
+  "n_elems": 1996002,
+  "n_nodes": 1000000,
+  "n_segments": 4
+ },
+ "uniform_273k": {
+  "expected": {
+   "boundaries": "3782e4fda1e9651efb08c56578a3d5757a73d9cab5c59f2e0bf323bb5763291c",
+   "elements": "1e79a1d51b62f832baa048c5d7ea72c54dfec0465769760f9bcd6f18ca641ac1",
+   "nodes": "ab79dfb5aa10a02dc41d9131396d2c0b8da80f7d3974c0d607dfbb31681db408",
+   "queries": "389210687dff151bb4214944bbb5231be8f8759f83fcbf49d2ad662b5fd76386"
+  },
+  "family": "uniform",
+  "file_bytes": 27896015,
+  "file_sha256": "6b30a3b297ef72f9a46d9ef2f9f56a446a9235bd3ee59c8a45e385c4da0599dc",
+  "n_elems": 542882,
+  "n_nodes": 272484,
+  "n_segments": 4
+ },
+ "uniform_3k": {
+  "expected": {
+   "boundaries": "37494fe9673f0da57c67141508a1e94134b50e041636385309a4ff19410bb621",
+   "elements": "0bfa23c13e0ae4e5fdf99d5447bb980608b29266126fac471ecddd64ea9a5183",
+   "nodes": "17e991c7d6d612b64a8dac96c0b38a4487e272deecbe685155e0f0e618add1e3",
+   "queries": "55467f3697dfe6ea62e29579d2041011d2b8d0fa9b116a4e369f1aae09e1f3e4"
+  },
+  "family": "uniform",
+  "file_bytes": 253014,
+  "file_sha256": "e9f439c2107d22c73450179322a95a9ba161a29340fdfb77869fdd30b2232cae",
+  "n_elems": 5832,
+  "n_nodes": 3025,
+  "n_segments": 4
+ },
+ "uniform_50k": {
+  "expected": {
+   "boundaries": "a7db8e821026fd69fa4c3131ffb9f739506e6fd6d0d91b1c68b2f26f342c5040",
+   "elements": "766e0d310b4d98d177f65074fb6bf54d5d2419c6f396d61076c834a9aa3025c2",
+   "nodes": "bb78b7299803c949b98c59fe1eb8a22eb36cf43400048773b4b56f8c48df5a28",
+   "queries": "63c728c9bd4b581f7825e7f3b6355e5a18da746161245fda0cddf71d8052daf5"
+  },
+  "family": "uniform",
+  "file_bytes": 4750632,
+  "file_sha256": "69c26bd5d9cb756ebe89f82a274be70bd83d929b574b8b7a58e50d9b0f218550",
+  "n_elems": 99458,
+  "n_nodes": 50176,
+  "n_segments": 4
+ }
+}

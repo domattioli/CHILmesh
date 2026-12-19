@@ -6,7 +6,8 @@ import os
 import sys
 from pathlib import Path
 
-COMMANDS = ("w2", "w1", "report", "fair-preflight", "fair-run", "fair-report")
+COMMANDS = ("w2", "w1", "report", "fair-preflight", "fair-run", "fair-report",
+            "phase-prepare", "phase-run", "phase-report", "phase-stage0")
 GATE_MESSAGE = ("refusing to run: real benchmark runs download meshes and take a long time. "
                 "Set CHILMESH_RUN_BENCH=1 to opt in.")
 
@@ -36,6 +37,30 @@ def _parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help='validate a frozen fair campaign' if name == 'fair-preflight' else 'execute a prepared fair campaign (opt-in)')
         p.add_argument('--manifest', required=True)
         p.add_argument('--out', required=True)
+    p = sub.add_parser('phase-prepare', help='MODE=phase: generate synthetic fixtures and campaign.json')
+    p.add_argument('--out', required=True, help='campaign directory (campaign.json is written here)')
+    p.add_argument('--staging', help='fixture directory (default /dev/shm/chilmesh-phase, tmpfs)')
+    p.add_argument('--mesh', action='append', help='fixture name; repeatable (default: all)')
+    p.add_argument('--tool', action='append', help='tool id; repeatable (default: all)')
+    p.add_argument('--blocks', type=int, default=7)
+    p.add_argument('--warmup', type=int, default=1)
+    p.add_argument('--timed', type=int, default=5)
+    p.add_argument('--seed', type=int, default=20261219)
+    p.add_argument('--core', type=int)
+    p.add_argument('--campaign-id')
+    p.add_argument('--drift-limit', type=float, default=0.03, help='sentinel drift that drops an attempt (default 0.03)')
+    p.add_argument('--drift-retries', type=int, default=2, help='immediate re-runs of a drift-dropped attempt')
+    p = sub.add_parser('phase-run', help='MODE=phase: run fresh-process blocks (needs CHILMESH_RUN_BENCH=1)')
+    p.add_argument('--manifest', required=True)
+    p.add_argument('--out', required=True)
+    p.add_argument('--timeout', type=float, default=1800.0)
+    p = sub.add_parser('phase-report', help='MODE=phase: medians, IQR flags and a + b*N fits')
+    p.add_argument('--campaign', required=True, help='directory with attempts.jsonl')
+    p.add_argument('--manifest')
+    p = sub.add_parser('phase-stage0', help='Stage 0 adcircpy open() probe (needs CHILMESH_RUN_BENCH=1)')
+    p.add_argument('--fixtures', required=True)
+    p.add_argument('--out', required=True)
+    p.add_argument('--core', type=int)
     p = sub.add_parser('fair-report', help='recompute saved fair evidence offline')
     p.add_argument('--campaign', required=True)
     p.add_argument('--published', action='store_true')
@@ -120,8 +145,50 @@ def _fair(args):
         return 1
 
 
+def _phase(args) -> int:
+    import json
+    from .phase import report, runner, stage0
+    if args.command == 'phase-prepare':
+        manifest, path = runner.prepare(args.out, meshes=args.mesh, tools=args.tool or runner.DEFAULT_TOOLS,
+                                        staging=args.staging, blocks=args.blocks, warmup=args.warmup, timed=args.timed,
+                                        seed=args.seed, campaign_id=args.campaign_id, core=args.core,
+                                        drift_limit=args.drift_limit, drift_retries=args.drift_retries)
+        print(f"manifest: {path} ({len(manifest['meshes'])} meshes x {len(manifest['tools'])} tools x {manifest['blocks']} blocks; "
+              f"staging {manifest['staging']} [{manifest['staging_fs']}])")
+        return 0
+    if args.command == 'phase-report':
+        _, md = report.write_report(args.campaign, args.manifest)
+        print(md)
+        return 0
+    if os.environ.get("CHILMESH_RUN_BENCH") != "1":
+        print(GATE_MESSAGE, file=sys.stderr)
+        return 2
+    if args.command == 'phase-stage0':
+        python = os.environ.get('CHILMESH_BENCH_PY_ADCIRCPY')
+        if not python:
+            print('set CHILMESH_BENCH_PY_ADCIRCPY', file=sys.stderr)
+            return 2
+        _, md = stage0.run(args.fixtures, args.out, python=python, core=args.core)
+        print(md)
+        return 0
+    manifest = json.loads(Path(args.manifest).read_text())
+    if manifest.get('mode') != 'phase':
+        print('manifest mode is not "phase"', file=sys.stderr)
+        return 2
+    try:
+        runner.run(manifest, args.out, timeout=args.timeout)
+    except runner.PhaseCampaignError as exc:
+        print(f'phase run blocked: {exc}', file=sys.stderr)
+        return 1
+    _, md = report.write_report(args.out, args.manifest)
+    print(md)
+    return 0
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    if args.command.startswith('phase-'):
+        return _phase(args)
     if args.command.startswith('fair-'):
         return _fair(args)
     if args.command == "report":
