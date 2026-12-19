@@ -41,7 +41,10 @@ if [[ "${MODE:-fair}" == phase ]]; then
         "$base_python" -m benchmarks.competitors phase-stage0 --fixtures "$staging" --out "$out/stage0" >"$out/stage0.log" 2>&1 || status=$?
     fi
     "$base_python" -m benchmarks.competitors phase-run --manifest "$manifest" --out "$out" || status=$?
-    [[ -e "$out/phase-archive.tar.gz" ]] || tar -czf "$out/phase-archive.tar.gz" -C "$out" --exclude=phase-archive.tar.gz --exclude=.controller-lock .
+    if [[ ! -e "$out/phase-archive.tar.gz" ]]; then
+        tmp_archive=$(mktemp "${TMPDIR:-/tmp}/phase-archive.XXXXXX")
+        tar -czf "$tmp_archive" -C "$out" --exclude=.controller-lock . && mv "$tmp_archive" "$out/phase-archive.tar.gz"
+    fi
     exit "$status"
 fi
 base_python=${CHILMESH_FAIR_PYTHON:-}
