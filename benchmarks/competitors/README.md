@@ -88,7 +88,8 @@ python -m benchmarks.competitors fair-report --campaign results/fair
 python -m benchmarks.competitors fair-report --campaign results/fair --published --rights rights.json --claims claims.json
 ```
 
-Preflight is read-only: no downloads, measured children or cache reset. It checks
+Preflight itself is read-only: no downloads, measured children or cache reset. (The Codespace wrapper
+runs `cgroups setup` before it; see below.) It checks
 the frozen manifest, physical locks, common Python 3.11 realpath/digest, host and
 allocation, readable cgroup OOM counters, reset permission and load observability.
 Real exact direct/transitive/native locks and successful install/import compatibility
@@ -115,6 +116,41 @@ For the Codespace wrapper, declare the same base interpreter and default to pref
 CHILMESH_FAIR_PYTHON=/absolute/base/python3.11 bash benchmarks/competitors/scripts/run_fair_codespace.sh --manifest campaign.json --out results/fair
 CHILMESH_RUN_BENCH=1 CHILMESH_FAIR_PYTHON=/absolute/base/python3.11 bash benchmarks/competitors/scripts/run_fair_codespace.sh --run --manifest campaign.json --out results/fair
 ```
+
+### Codespace or ssh shell, unattended
+
+Run the steps in this order from the repository root on the Linux host, as root, with the base
+interpreter declared once:
+
+```bash
+export CHILMESH_FAIR_PYTHON=/usr/local/bin/python3.11
+bash benchmarks/competitors/scripts/run_fair_codespace.sh --prepare --out-dir results/fair --skip-netcdf
+bash benchmarks/competitors/scripts/run_fair_codespace.sh --preflight --manifest results/fair/campaign.json --out results/fair/run
+CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh --run --manifest results/fair/campaign.json --out results/fair/run
+```
+
+- **Cgroup setup comes first, in every mode.** The wrapper runs `python -m benchmarks.competitors.cgroups setup`
+  before prepare and before preflight. Setup is idempotent: an existing layout is reused. The order
+  matters because `host_id` hashes the cgroup path. A campaign prepared before the harness cgroup exists
+  never matches the host at preflight. `prepare_fair_campaign` therefore refuses to run until the layout is
+  ready, and `--prepare` stops if setup fails. With `--preflight` and `--run` a failed setup is reported and
+  preflight records the layout reasons. The wrapper takes the output lock before setup, so a refused second
+  controller leaves the layout alone. No manual `cgroups setup` is needed on a fresh Codespace.
+- **`VALENCE_TOKEN` in `gh codespace ssh` shells.** Codespaces user secrets are not exported in ssh shells.
+  When `VALENCE_TOKEN` is unset, `prepare_fair_campaign` reads that one key (and no other) from
+  `/workspaces/.codespaces/shared/user-secrets-envs.json` into its own process environment. It never prints
+  the value, never writes it to disk and never passes it on a command line. If the variable is still missing,
+  prepare stops with a message that names `VALENCE_TOKEN`. An exported `VALENCE_TOKEN` always wins.
+- **Skipping NetCDF.** By default prepare schedules four operations: `parse`, `parse-netcdf`, `adjacency-cpp`
+  and `adjacency-python`. `--skip-netcdf` is opt-in. It drops the `parse-netcdf` cells and skips the NetCDF
+  conversion for both readers. The selection is recorded in the manifest (`operations`, which fixes the
+  frozen schedule) and in `evidence/prepared.json` under `operations` (`selected` and `skipped` with the
+  reason). Prepare also prints the selected operations. A campaign without NetCDF cannot support
+  conversion / NetCDF statements.
+- **Exit codes.** The wrapper appends the exit code of cgroup setup, preflight and `fair-run` to
+  `<out>/run.log`, one dated line each, so an unattended run leaves its result next to its evidence.
+- **Thread count.** `OMP_NUM_THREADS=1` makes plain `nproc` report 1. Use `nproc --all` to read the core
+  count of the host.
 
 The wrapper never installs packages or publishes. It serializes output controllers;
 Python also holds a host-wide campaign lock across output directories. Run mode

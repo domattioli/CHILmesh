@@ -38,7 +38,7 @@ def _runtime():
 
 def _args(tmp_path, **kw):
     d = dict(out_dir=str(tmp_path / "out"), campaign_id="c1", locks_dir=str(tmp_path / "locks"), mesh=["Small"],
-             valence_meta=None, extra_mesh=None, extra_sha256=None, extra_note="")
+             valence_meta=None, extra_mesh=None, extra_sha256=None, extra_note="", skip_netcdf=False)
     d.update(kw)
     return Namespace(**d)
 
@@ -129,3 +129,121 @@ def test_token_never_written(tmp_path, monkeypatch):
     monkeypatch.setenv("VALENCE_TOKEN", "SECRET-TOKEN-VALUE")
     manifest, prepared = _build(tmp_path, monkeypatch)
     assert "SECRET-TOKEN-VALUE" not in json.dumps([manifest, prepared])
+
+
+# --- opt-in NetCDF skip -----------------------------------------------------------------------------------------
+
+def _boom(*a, **k):
+    raise AssertionError("conversion must not run")
+
+
+def test_default_operations_keep_netcdf(tmp_path, monkeypatch):
+    manifest, prepared = _build(tmp_path, monkeypatch)
+    assert "parse-netcdf" in manifest["operations"]
+    assert any(e["operation"] == "parse-netcdf" for e in manifest["schedule"])
+    assert prepared["operations"]["selected"] == ["parse", "parse-netcdf", "adjacency-cpp", "adjacency-python"]
+    assert prepared["operations"]["skipped"] == {}
+
+
+def test_select_operations_default_is_unchanged():
+    assert prep.select_operations() == list(prep.OPERATIONS)
+    assert prep.select_operations(skip_netcdf=True) == [o for o in prep.OPERATIONS if o != "parse-netcdf"]
+
+
+def test_skip_netcdf_drops_cells_and_never_converts(tmp_path, monkeypatch):
+    d, envs = _locks(tmp_path)
+    _fake_reference(monkeypatch)
+    monkeypatch.setattr(prep.campaign, "prepare_conversion", _boom)
+    manifest, prepared = prep.build(_args(tmp_path, skip_netcdf=True), host=_host(), runtime=_runtime(), fetch=_fetch_ok,
+                                    environments=envs, runner=lambda *a, **k: type("R", (), {"returncode": 1, "stdout": ""})())
+    campaign.validate_manifest(manifest)
+    assert "parse-netcdf" not in manifest["operations"]
+    assert not any(e["operation"] == "parse-netcdf" for e in manifest["schedule"])
+    assert not any(i["operation"] == "parse-netcdf" for i in prepared["identities"].values())
+    assert prepared["conversions"] == {}
+    ops = prepared["operations"]
+    assert ops["selected"] == ["parse", "adjacency-cpp", "adjacency-python"]
+    assert list(ops["skipped"]) == ["parse-netcdf"] and "--skip-netcdf" in ops["skipped"]["parse-netcdf"]
+
+
+def test_skip_netcdf_flag_parses(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(prep, "_enter_harness_or_exit", lambda *a, **k: None)
+    monkeypatch.setattr(prep, "ensure_valence_token", lambda *a, **k: "environment")
+    def fake_build(args):
+        seen["skip"] = args.skip_netcdf
+        return {"missing": {}}, {"operations": {"selected": ["parse"], "skipped": {}}}
+    monkeypatch.setattr(prep, "build", fake_build)
+    assert prep.main(["--out-dir", str(tmp_path / "o"), "--skip-netcdf"]) == 0
+    assert seen["skip"] is True
+    seen.clear()
+    assert prep.main(["--out-dir", str(tmp_path / "o2")]) == 0
+    assert seen["skip"] is False
+
+
+# --- Valence token from the Codespaces secrets file (ssh shells lack it) ---------------------------------------
+
+SECRET = "tok-SECRET-VALUE-123"
+
+
+def test_token_already_in_environment_is_untouched(tmp_path):
+    env = {"VALENCE_TOKEN": SECRET}
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"VALENCE_TOKEN": "other"}))
+    assert prep.ensure_valence_token(env, f) == "environment"
+    assert env["VALENCE_TOKEN"] == SECRET
+
+
+@pytest.mark.parametrize("payload", [{"VALENCE_TOKEN": SECRET}, {"VALENCE_TOKEN": {"value": SECRET}},
+                                     [{"name": "VALENCE_TOKEN", "value": SECRET}]])
+def test_token_loaded_from_codespaces_file_only_that_key(tmp_path, payload):
+    f = tmp_path / "s.json"
+    data = payload if isinstance(payload, list) else {**payload, "OTHER_SECRET": "must-not-load"}
+    if isinstance(data, list): data.append({"name": "OTHER_SECRET", "value": "must-not-load"})
+    f.write_text(json.dumps(data))
+    env = {}
+    assert prep.ensure_valence_token(env, f) == "codespaces-secrets-file"
+    assert env == {"VALENCE_TOKEN": SECRET}
+
+
+@pytest.mark.parametrize("content", [None, "{}", "not json", json.dumps({"VALENCE_TOKEN": ""}), json.dumps({"X": "y"})])
+def test_token_missing_names_variable_not_value(tmp_path, content):
+    f = tmp_path / "s.json"
+    if content is not None:
+        f.write_text(content)
+    with pytest.raises(SystemExit) as exc:
+        prep.ensure_valence_token({}, f)
+    assert "VALENCE_TOKEN" in str(exc.value)
+
+
+def test_token_never_echoed_or_written(tmp_path, capsys):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"VALENCE_TOKEN": SECRET}))
+    before = {p.name for p in tmp_path.iterdir()}
+    prep.ensure_valence_token({}, f)
+    out = capsys.readouterr()
+    assert SECRET not in out.out + out.err
+    assert {p.name for p in tmp_path.iterdir()} == before and f.read_text().count(SECRET) == 1
+
+
+# --- cgroup layout must exist before host_id is hashed ------------------------------------------------------------
+
+def test_prepare_refuses_when_layout_not_ready(tmp_path):
+    entered = []
+    status = lambda root: dict(ready=False, reasons=["controller io not enabled in subtree_control"])
+    with pytest.raises(SystemExit) as exc:
+        prep._enter_harness_or_exit(tmp_path, enter=entered.append, status=status)
+    assert entered == [tmp_path]  # entered first, then judged
+    msg = str(exc.value)
+    assert "cgroups setup" in msg and "controller io not enabled" in msg
+
+
+def test_prepare_proceeds_when_layout_ready(tmp_path):
+    entered = []
+    prep._enter_harness_or_exit(tmp_path, enter=entered.append, status=lambda root: dict(ready=True, reasons=[]))
+    assert entered == [tmp_path]
+
+
+def test_prepare_unresolved_scope_is_noted_not_fatal(capsys):
+    prep._enter_harness_or_exit(None, enter=lambda r: pytest.fail("no scope"), status=lambda r: pytest.fail("no scope"))
+    assert "unresolved" in capsys.readouterr().err
