@@ -1,11 +1,19 @@
 """Prepare a frozen fair campaign (campaign.json + evidence/prepared.json) on the Linux host.
 
+Ordering: run ``python -m benchmarks.competitors.cgroups setup`` first. host_id hashes the
+cgroup path, so a campaign prepared before the harness cgroup exists never matches the
+host at preflight. This script refuses to run until the layout is ready. The wrapper's
+``--prepare`` mode (run_fair_codespace.sh) does both steps in the right order.
+
 Run with the base interpreter the campaign will use, thread env set to 1:
     CHILMESH_FAIR_PYTHON=... python -m benchmarks.competitors.scripts.prepare_fair_campaign --out-dir D
 
 Meshes come only through ``valence.fetch_mesh_file`` (token in env VALENCE_TOKEN,
-never written anywhere). An optional local fort.14 is registered internal-only.
-Values the host cannot supply stay absent, so preflight reports them.
+never written anywhere; in a Codespaces ssh shell, where secrets are not exported, only
+that one key is read from the Codespaces secrets file). An optional local fort.14 is
+registered internal-only. ``--skip-netcdf`` drops the parse-netcdf operation and the
+NetCDF conversion; the default keeps all four operations. Values the host cannot supply
+stay absent, so preflight reports them.
 """
 from __future__ import annotations
 
@@ -24,6 +32,9 @@ from benchmarks.competitors.w2 import tools
 
 # (operation, backend): the schedule backend must equal the contract's selected backend for each cell.
 OPERATIONS = ("parse", "parse-netcdf", ("adjacency-cpp", "cpp"), ("adjacency-python", "python"))
+NETCDF_OPERATION = "parse-netcdf"
+TOKEN_VAR = "VALENCE_TOKEN"
+CODESPACES_SECRETS = Path("/workspaces/.codespaces/shared/user-secrets-envs.json")
 TOOLS = ("chilmesh", "adcircpy", "thalassa", "xarray")
 TOOL_DISTRIBUTION = {"chilmesh": "chilmesh", "adcircpy": "adcircpy", "thalassa": "thalassa", "xarray": "xarray"}
 READERS = ("xarray", "thalassa")
@@ -31,6 +42,57 @@ DEFAULT_MESHES = ("ShinnecockInlet_coarse.14", "EasternPacific_ENPAC2003.14", "S
 RIGHTS_MARKER = "no ruling, internal only"
 ADAPTERS = Path(__file__).resolve().parents[1] / "adapters"
 CONVERTER = Path(__file__).resolve().parent / "convert_fair_netcdf.py"
+
+
+def select_operations(skip_netcdf=False):
+    """The frozen operation list; the NetCDF operation leaves it only when the operator opts out."""
+    return [op for op in OPERATIONS if not (skip_netcdf and op == NETCDF_OPERATION)]
+
+
+def _operation_name(op):
+    return op if isinstance(op, str) else op[0]
+
+
+def ensure_valence_token(environ=None, secrets_path=CODESPACES_SECRETS):
+    """Make VALENCE_TOKEN available without printing or storing it.
+
+    Codespaces secrets reach terminals but not ``gh codespace ssh`` shells. When the variable
+    is unset, read only that one key from the Codespaces secrets file into ``environ``.
+    Returns where it came from. A failure names the variable, never a value.
+    """
+    environ = os.environ if environ is None else environ
+    if environ.get(TOKEN_VAR):
+        return "environment"
+    value = None
+    try:
+        data = json.loads(Path(secrets_path).read_text())
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, list):
+        data = {e.get("name"): e.get("value") for e in data if isinstance(e, dict)}
+    if isinstance(data, dict):
+        value = data.get(TOKEN_VAR)
+        if isinstance(value, dict):
+            value = value.get("value")
+    if not isinstance(value, str) or not value:
+        raise SystemExit(f"{TOKEN_VAR} is not set and was not found in {secrets_path}; "
+                         f"export {TOKEN_VAR} (Codespaces user secret) and rerun")
+    environ[TOKEN_VAR] = value
+    return "codespaces-secrets-file"
+
+
+def _enter_harness_or_exit(scope, *, enter=None, status=None):
+    """Enter the harness cgroup, then require a ready layout: host_id hashes the cgroup path."""
+    from benchmarks.competitors import cgroups
+    if not scope:
+        print("note: load scope cgroup unresolved; host_id is not bound to a harness cgroup", file=sys.stderr)
+        return
+    (enter or cgroups.enter_harness)(scope)
+    layout = (status or cgroups.layout_status)(scope)
+    if not layout["ready"]:
+        raise SystemExit("cgroup layout not ready: " + "; ".join(layout["reasons"]) +
+                         "\nrun `python -m benchmarks.competitors.cgroups setup` first (as root), then prepare again: "
+                         "host_id hashes the cgroup path")
 
 
 def _sha(path):
@@ -126,14 +188,16 @@ def build(args, *, host=None, runtime=None, fetch=None, environments=None, runne
     if not meshes:
         raise SystemExit("no mesh acquired: " + json.dumps(notes, sort_keys=True))
     created = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    skip_netcdf = bool(getattr(args, "skip_netcdf", False))
+    operations = select_operations(skip_netcdf)
     manifest = campaign.make_manifest(
-        args.campaign_id, meshes, list(OPERATIONS), list(TOOLS), created_at=created,
+        args.campaign_id, meshes, operations, list(TOOLS), created_at=created,
         chilmesh_git_sha=machine.chilmesh_git_sha(), host_id=host["host_id"],
         host_manifest=dict(host), runtime_manifest=runtime,  # full record: preflight compares it whole
         environment_manifests=env_manifests)
     conversions, converted = {}, {}
     for mesh in meshes:
-        for reader in READERS:
+        for reader in ([] if skip_netcdf else READERS):
             conv = campaign.prepare_conversion(references[mesh], reader, out / "converted" / mesh,
                                                converter_evidence=by_tool[reader], python=by_tool[reader]["executable"])
             conversions[f"{mesh}:{reader}"] = conv
@@ -163,14 +227,13 @@ def build(args, *, host=None, runtime=None, fetch=None, environments=None, runne
             target = paths[entry["mesh"]]
         commands[entry["repeat_id"]] = command_for(entry["tool"], op, env["executable"], target,
                                                    str(out / "raw" / entry["repeat_id"] / "output.json"))
+    skipped = {NETCDF_OPERATION: "--skip-netcdf: parse-netcdf cells and NetCDF conversion not scheduled"} if skip_netcdf else {}
     return manifest, dict(identities=identities, references=references, commands=commands,
-                          conversions=repeat_conversions, notes=notes)
+                          conversions=repeat_conversions, notes=notes,
+                          operations=dict(selected=[_operation_name(op) for op in operations], skipped=skipped))
 
 
 def main(argv=None):
-    from benchmarks.competitors import cgroups
-    scope = machine.load_scope_path(machine.host_identity())
-    if scope: cgroups.enter_harness(scope)  # host_id hashes the cgroup path: enter before any host_identity call
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--campaign-id", default="fair-" + datetime.now(timezone.utc).strftime("%Y%m%d"))
@@ -180,10 +243,16 @@ def main(argv=None):
     ap.add_argument("--extra-mesh", help="NAME=PATH local fort.14, internal-only")
     ap.add_argument("--extra-sha256")
     ap.add_argument("--extra-note", default="")
+    ap.add_argument("--skip-netcdf", action="store_true",
+                    help="drop the parse-netcdf operation and the NetCDF conversion (default: all four operations)")
     args = ap.parse_args(argv)
     args.mesh = args.mesh or list(DEFAULT_MESHES)
     if args.extra_mesh and not (args.extra_sha256 and re.fullmatch("[0-9a-f]{64}", args.extra_sha256)):
         ap.error("--extra-mesh needs --extra-sha256 (64 hex)")
+    # host_id hashes the cgroup path: the layout must exist and this process must be inside it
+    # before build() calls host_identity.
+    _enter_harness_or_exit(machine.load_scope_path(machine.host_identity()))
+    print(f"{TOKEN_VAR}: from {ensure_valence_token()}")
     manifest, prepared = build(args)
     out = Path(args.out_dir)
     (out / "evidence").mkdir(parents=True, exist_ok=True)
@@ -191,6 +260,8 @@ def main(argv=None):
     (out / "evidence" / "prepared.json").write_text(json.dumps(prepared, sort_keys=True, allow_nan=False))
     missing = sorted(manifest["missing"])
     print(f"manifest: {out / 'campaign.json'}  missing evidence: {missing or 'none'}")
+    print("operations: " + ", ".join(prepared["operations"]["selected"]) +
+          (f"  (skipped: {', '.join(prepared['operations']['skipped'])})" if prepared["operations"]["skipped"] else ""))
     print(f"next: CHILMESH_FAIR_PYTHON={sys.executable} bash benchmarks/competitors/scripts/run_fair_codespace.sh "
           f"--preflight --manifest {out / 'campaign.json'} --out {out / 'run'}")
     return 0

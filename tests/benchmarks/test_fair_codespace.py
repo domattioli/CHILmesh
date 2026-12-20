@@ -48,3 +48,75 @@ def test_codespace_serial_output_lock_and_evidence_archive(tmp_path):
         assert {'evidence/campaign.json','attempts/a.json','raw/samples.json'} <= set(archive.getnames())
     assert log.read_text().count('immutable.json')==2
     assert not (out/'.controller-lock').exists()
+
+
+def _stub(tmp_path, body=''):
+    python=tmp_path/'python';python.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALL_LOG"\n'+body+'exit 0\n');python.chmod(0o755)
+    return python
+
+
+def _env(tmp_path,python,**extra):
+    env={**os.environ,'CHILMESH_FAIR_PYTHON':str(python),'CALL_LOG':str(tmp_path/'argv'),**extra}
+    env.pop('CHILMESH_RUN_BENCH',None)
+    env.update(extra)
+    return env
+
+
+def _calls(tmp_path):
+    return [l for l in (tmp_path/'argv').read_text().splitlines() if l]
+
+
+@pytest.mark.parametrize('mode,optin',[('--preflight',False),('--run',True)])
+def test_codespace_sets_up_cgroups_before_preflight_and_run(tmp_path,mode,optin):
+    python=_stub(tmp_path);out=tmp_path/'out'
+    env=_env(tmp_path,python,**({'CHILMESH_RUN_BENCH':'1'} if optin else {}))
+    p=subprocess.run(['bash',str(SCRIPT),mode,'--manifest','frozen.json','--out',str(out)],env=env,text=True,capture_output=True)
+    assert p.returncode==0,p.stderr
+    calls=_calls(tmp_path)
+    assert calls[0]=='-m benchmarks.competitors.cgroups setup'
+    assert 'fair-preflight' in calls[1] and ('fair-run' in calls[2] if optin else len(calls)==2)
+    assert not any('frozen.json' in c for c in calls[:1])
+
+
+def test_codespace_setup_failure_is_reported_and_preflight_still_decides(tmp_path):
+    python=_stub(tmp_path,'[ "$3" = setup ] && exit 1\n')
+    p=subprocess.run(['bash',str(SCRIPT),'--manifest','m.json','--out',str(tmp_path/'out')],env=_env(tmp_path,python),text=True,capture_output=True)
+    assert 'cgroups setup failed' in p.stderr
+    assert any('fair-preflight' in c for c in _calls(tmp_path))
+
+
+def test_codespace_records_exit_codes_in_run_log(tmp_path):
+    python=_stub(tmp_path,'[ "$3" = fair-run ] && exit 3\n');out=tmp_path/'out'
+    p=subprocess.run(['bash',str(SCRIPT),'--run','--manifest','m.json','--out',str(out)],env=_env(tmp_path,python,CHILMESH_RUN_BENCH='1'),text=True,capture_output=True)
+    assert p.returncode==3,p.stderr
+    log=(out/'run.log').read_text()
+    assert 'cgroups setup exit: 0' in log and 'preflight exit: 0' in log and 'fair-run exit: 3' in log
+    assert log.index('setup exit')<log.index('preflight exit')<log.index('fair-run exit')
+
+
+def test_codespace_prepare_mode_runs_setup_then_prepare_with_passthrough(tmp_path):
+    python=_stub(tmp_path)
+    p=subprocess.run(['bash',str(SCRIPT),'--prepare','--out-dir','D','--skip-netcdf','--mesh','Small.14'],env=_env(tmp_path,python),text=True,capture_output=True)
+    assert p.returncode==0,p.stderr
+    assert _calls(tmp_path)==['-m benchmarks.competitors.cgroups setup',
+        '-m benchmarks.competitors.scripts.prepare_fair_campaign --out-dir D --skip-netcdf --mesh Small.14']
+
+
+def test_codespace_prepare_mode_stops_when_setup_fails(tmp_path):
+    python=_stub(tmp_path,'[ "$3" = setup ] && exit 1\n')
+    p=subprocess.run(['bash',str(SCRIPT),'--prepare','--out-dir','D'],env=_env(tmp_path,python),text=True,capture_output=True)
+    assert p.returncode==1 and 'cgroups setup failed' in p.stderr
+    assert len(_calls(tmp_path))==1
+
+
+def test_codespace_prepare_mode_returns_prepare_exit_code(tmp_path):
+    python=_stub(tmp_path,'case "$2" in *prepare_fair_campaign) exit 4;; esac\n')
+    p=subprocess.run(['bash',str(SCRIPT),'--prepare','--out-dir','D'],env=_env(tmp_path,python),text=True,capture_output=True)
+    assert p.returncode==4
+
+
+def test_codespace_unknown_argument_still_refused_outside_prepare(tmp_path):
+    python=_stub(tmp_path)
+    p=subprocess.run(['bash',str(SCRIPT),'--manifest','m','--out',str(tmp_path/'o'),'--skip-netcdf'],env=_env(tmp_path,python),text=True,capture_output=True)
+    assert p.returncode==2 and 'unknown argument' in p.stderr
+    assert not (tmp_path/'argv').exists()
