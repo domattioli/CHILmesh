@@ -40,6 +40,16 @@ class LenientParseWarning(UserWarning):
     """
 
 
+class TruncatedBoundaryWarning(UserWarning):
+    """A fort.14 boundary block ends before the rows its header declares (#364).
+
+    Emitted by both readers, in strict and lenient mode, when the file ends
+    inside the NOPE/NBOU block: fewer segments than NOPE or NBOU declares, or
+    fewer node rows than a segment header declares. The file still loads with
+    what is present. The message names the file and the line where it ends.
+    """
+
+
 def _int_token(tok, what, notes=None, ctx="", lead=""):
     """Integer value of the file token ``tok`` (#364).
 
@@ -84,6 +94,65 @@ def _warn_lenient(fmt, notes, stacklevel) -> None:
         f"{fmt} read with strict=False accepted {len(notes)} malformed value(s); "
         f"first: {notes[0]}. The mesh may not match the file.",
         LenientParseWarning, stacklevel=stacklevel + 1)
+
+
+def _boundary_shortfall(lines, i):
+    """First place where the NOPE/NBOU block at line index ``i`` ends early (#364).
+
+    Walks the declared counts without parsing node ids. Returns ``None`` when
+    the block is complete, absent, or malformed (the parsers deal with those),
+    else ``(last_line, detail)`` with ``last_line`` the 1-based number of the
+    last non-blank line. A file that ends right after the NOPE block (no NBOU
+    count line) is a legacy layout and is not a shortfall; an NBOU count line
+    with no total-node line after it is.
+    """
+    n = len(lines)
+    while n and not lines[n - 1].strip():
+        n -= 1
+
+    def _count(pos):
+        try:
+            return int(lines[pos].split()[0]) if pos < n else None
+        except (IndexError, ValueError):
+            return None
+
+    pos = i
+    for label in ("NOPE", "NBOU"):
+        declared = _count(pos)
+        if declared is None:
+            return None
+        if label == "NBOU" and pos + 1 >= n:
+            return n, "NBOU total-node count line is missing"
+        pos += 2  # count line and total-node line
+        for k in range(declared):
+            if pos >= n:
+                return n, f"{label} declares {declared} segments, found {k}"
+            want = _count(pos)
+            if want is None:
+                return None
+            header = pos + 1
+            pos += 1
+            if want > n - pos:
+                return n, (f"{label} segment {k + 1} (header at line {header}) "
+                           f"declares {want} node rows, found {n - pos}")
+            pos += want
+    return None
+
+
+def _warn_truncated_boundary(lines, i, path, stacklevel) -> None:
+    """Emit one :class:`TruncatedBoundaryWarning` if the boundary block ends early.
+
+    ``stacklevel`` is relative to the public reader that calls this helper:
+    2 points at that reader's caller.
+    """
+    found = _boundary_shortfall(lines, i)
+    if found is None:
+        return
+    last, detail = found
+    warnings.warn(
+        f"{path}: boundary block ends early at line {last}: {detail}. "
+        "The mesh loads with the rows that are present.",
+        TruncatedBoundaryWarning, stacklevel=stacklevel + 1)
 
 
 def _lead_int(tokens, idx, notes=None):
@@ -558,6 +627,8 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
         raw.report = _build_report(lines, raw)
     if _stacklevel is not None:
         _warn_lenient("fort.14", notes, _stacklevel)
+        if boundaries_present:
+            _warn_truncated_boundary(lines, i, path, _stacklevel)
     return raw
 
 
@@ -608,4 +679,5 @@ def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
 __all__ = [
     "Fort14Raw", "OpenBoundary", "FlowBoundary", "Fort14Report", "Fort14ReportEntry",
     "read_fort14_raw", "write_fort14_raw", "Fort14ParseError", "LenientParseWarning",
+    "TruncatedBoundaryWarning",
 ]

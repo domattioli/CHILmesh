@@ -386,6 +386,7 @@ Every method in this document is stable through v1.0:
 | `ValueError` | Invalid parameter | Check enum/type constraints |
 | `fort14_io.Fort14ParseError` (a `ValueError`) | A fort.14 element row lists fewer node ids than it declares, or a count or node id is not an integer (#364) | Fix the file, or read with `strict=False` |
 | `fort14_io.LenientParseWarning` (a `UserWarning`) | A `strict=False` read of fort.14 or 2dm accepted malformed values (#364) | Fix the file; the mesh may not match it |
+| `fort14_io.TruncatedBoundaryWarning` (a `UserWarning`) | A fort.14 boundary block ends before the rows its header declares; the mesh loads with the rows present (#364) | Fix the file |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
 | `IOError` | File not found | Verify file path exists |
 

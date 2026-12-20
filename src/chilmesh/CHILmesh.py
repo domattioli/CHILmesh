@@ -7,7 +7,7 @@ import warnings
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._progress import track as _track
 from .fort14_io import (
-    Fort14ParseError, _int_token, _warn_lenient,
+    Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
     _lead_int as _fort14_lead_int,
 )
 
@@ -3374,7 +3374,8 @@ class CHILmesh(CHILmeshPlotMixin):
             lines = f.readlines()
         notes = None if strict else []
         mesh = cls._from_fort14_lines(
-            lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes)
+            lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
+            _warn_path=filename, _stacklevel=_stacklevel + 1)
         _warn_lenient("fort.14", notes, _stacklevel)
         if report:
             from .fort14_io import _build_report, read_fort14_raw
@@ -3397,11 +3398,14 @@ class CHILmesh(CHILmeshPlotMixin):
         *,
         _progress=None,
         notes: Opt[list] = None,
+        _warn_path=None,
+        _stacklevel: int = 3,
     ) -> "CHILmesh":
         """Build a mesh from the lines of a fort.14 file (private).
 
         ``notes=None`` is the strict read (#364). A list selects the lenient
-        read and collects the defects it tolerates.
+        read and collects the defects it tolerates. With ``_warn_path`` set, a
+        boundary block that ends early warns once, naming that path (#364).
         """
         i = 0
         grid_name = lines[i].strip(); i += 1
@@ -3432,6 +3436,9 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_adjacencies=False,
             build_spatial_indices=False,  # built once below (#340)
         )
+
+        if _warn_path is not None:
+            _warn_truncated_boundary(lines, i, _warn_path, _stacklevel)
 
         # --- parse boundary segments (#129) ---
         boundary_segments, boundaries_present = _read_fort14_boundary_segments(
