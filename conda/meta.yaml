@@ -43,8 +43,11 @@ about:
     skeletonization. First-class I/O for ADCIRC fort.14 and SMS 2dm formats,
     angle-based FEM smoothing (Zhou & Shimada 2000), and spatial query API
     via centroid kd-tree.
-  license: MIT
-  license_file: LICENSE
+  license: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0
+  license_file:
+    - LICENSE
+    - LICENSE-AI.md
+    - NOTICE
   doc_url: https://github.com/domattioli/CHILmesh#readme
   dev_url: https://github.com/domattioli/CHILmesh
 

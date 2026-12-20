@@ -6,7 +6,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Package metadata (#367): the `Development Status` classifier is `4 - Beta` (was `5 - Production/Stable`), because this release still lands correctness fixes. `pyproject.toml` names both authors, Dominik O. Mattioli and Ethan J. Kubatko, as `CITATION.cff`, `.zenodo.json` and `NOTICE` already do.
+- `chilmesh-cpp` 0.6.2 (#367): wheels and sdist now carry `LICENSE`, `LICENSE-AI.md` and `NOTICE` and name both authors. The compiled code is unchanged; `chilmesh[cpp]` still requires `chilmesh-cpp>=0.6,<0.7`.
+
 ### Fixed
+- `CITATION.cff` links the additional no-AI-training terms through `license-url` (#367). CFF 1.2.0 cannot express `PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0`, so `license` keeps the SPDX id. Both terms apply as before; no licence text changed.
+- `conda/meta.yaml` declared `license: MIT`. It now gives the same expression as `pyproject.toml` and lists all three licence files (#367).
 - `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
 
 ## [1.9.0] - 2026-12-12
