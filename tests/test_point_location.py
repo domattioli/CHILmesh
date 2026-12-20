@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 from scipy.spatial import Delaunay
 
-from chilmesh import CHILmesh
 from chilmesh import CHILmesh as Mesh
 from chilmesh.examples import fixture_path
 from chilmesh.mutations import MutableMesh
