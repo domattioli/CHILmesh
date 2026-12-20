@@ -113,3 +113,11 @@ def test_strict_false_adds_only_the_warning(tmp_path):
         b = _plain(p, strict=False)
     assert a.connectivity_list.tolist() == b.connectivity_list.tolist()
     assert len(a.boundary_segments) == len(b.boundary_segments)
+
+
+def test_bundled_examples_are_silent():
+    from chilmesh import examples
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TruncatedBoundaryWarning)
+        for name in ("annulus", "donut", "block_o", "structured"):
+            getattr(examples, name)()

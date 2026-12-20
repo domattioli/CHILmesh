@@ -12,10 +12,12 @@ Example::
 """
 from __future__ import annotations
 
+import warnings
 from importlib import resources
 from pathlib import Path
 
 from .CHILmesh import CHILmesh
+from .fort14_io import TruncatedBoundaryWarning
 
 __all__ = ["annulus", "donut", "block_o", "structured", "quad_2x2", "fixture_path"]
 
@@ -34,7 +36,10 @@ def fixture_path(name: str) -> Path:
 
 
 def _load(name: str, grid_name: str | None = None) -> CHILmesh:
-    mesh = CHILmesh.read_from_fort14(fixture_path(name))
+    with warnings.catch_warnings():
+        # donut_domain.fort.14 lacks the NBOU total-node line (#364); the mesh is fine.
+        warnings.simplefilter("ignore", TruncatedBoundaryWarning)
+        mesh = CHILmesh.read_from_fort14(fixture_path(name))
     if grid_name is not None:
         mesh.grid_name = grid_name
     return mesh
