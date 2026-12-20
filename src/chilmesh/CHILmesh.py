@@ -16,11 +16,10 @@ from copy import deepcopy
 
 __all__ = ['CHILmesh', 'write_fort14']
 
-# One-time warn state for the source-install pure-Python perf gap (#202).
+# One-time warn state for the pure-Python layerization path (#202).
 # When no compiled C++/Rust backend is present, layerization runs the
-# pure-Python path. It is linear in element count (~1s per 60k elems;
-# Block_O ~5k elems is ~0.2s) — slower than the compiled backend but not
-# catastrophic. Warn once, only for large meshes where the gap is material.
+# pure-Python path, which is linear in element count. Warn once, only
+# for meshes with at least _SLOW_PATH_ELEM_THRESHOLD elements.
 _SLOW_PATH_WARNED = False
 _ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
 _SLOW_PATH_ELEM_THRESHOLD = 50000
@@ -48,12 +47,12 @@ class CHILmesh(CHILmeshPlotMixin):
 
     Supports multiple file formats (ADCIRC `.fort.14`, SMS `.2dm`) and integrates
     with Valence catalog. Provides mesh analysis (layer structure, element
-    quality, interior angles), geometric operations (smoothing), and fast metadata
+    quality, interior angles), geometric operations (smoothing), and metadata
     queries for bulk loading.
 
     Key Features:
     - Element Types: Triangles, quads, and mixed-element meshes (padded convention)
-    - Fast Init: Optional layerization for <2s bulk loading (compute_layers=False)
+    - Init without layers: pass compute_layers=False to skip the layer peel
     - Metadata: Node count, element count, element type, bounding box (Valence compatible)
     - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
     - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
@@ -107,7 +106,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Load from Valence catalog:
             mesh = CHILmesh.from_admesh_domain(record)
 
-        Fast metadata query:
+        Metadata query:
             metadata = mesh.admesh_metadata()
             print(f"Nodes: {metadata['node_count']}, Type: {metadata['element_type']}")
 
@@ -431,11 +430,9 @@ class CHILmesh(CHILmeshPlotMixin):
                     warnings.warn(
                         f"chilmesh: layerizing a {self.n_elems}-element mesh "
                         "on the pure-Python backend (no compiled C++/Rust extension "
-                        "found). The pure-Python path is linear in element count "
-                        "(~1s per 60k elements) but slower than the compiled backend; "
-                        "the gap grows with mesh size and repeated re-inits. Build the "
+                        "found). The pure-Python path is linear in element count. Build the "
                         "extension (pip install ./src/chilmesh_cpp) or pass "
-                        "compute_layers=False for fast metadata-only loading. Introspect "
+                        "compute_layers=False to skip the layer peel. Introspect "
                         "with chilmesh.backend_info(). See CHILmesh #202.",
                         UserWarning,
                         stacklevel=3,

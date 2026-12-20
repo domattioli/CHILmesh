@@ -6,6 +6,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Documentation and package metadata no longer make speed claims (#368). The citation title in `CITATION.cff`, `.zenodo.json` and the README BibTeX entry is now "CHILmesh: a 2D mesh library for triangular, quadrilateral, and mixed-element grids". The PyPI summary, the README, `docs/ARCHITECTURE.md`, `docs/DOWNSTREAM_MIGRATION_GUIDE.md`, the `CHILmesh` class docstring and the pure-Python layerization warning no longer carry timings or backend speed ratios. Behaviour is unchanged.
+
 ### Fixed
 - `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
 
