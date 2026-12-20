@@ -27,6 +27,11 @@ __all__ = ['CHILmesh', 'write_fort14']
 _SLOW_PATH_WARNED = False
 _ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
 _SLOW_PATH_ELEM_THRESHOLD = 50000
+_FIND_ELEMENT_K = 20          # nearest-centroid fast path of find_element
+_BARY_TOL = 1e-10             # barycentric slack, dimensionless
+_DEGENERATE_TOL = 1e-12       # |2*area| <= tol * (longest edge)^2 means a triangle contains nothing
+_REACH_PAD = 1e-6             # relative inflation of the reach radii in find_element's second pass
+_REACH_BIN_FACTOR = 4.0       # geometric width of one element-size class
 
 def _unique_in_order(row: np.ndarray) -> list:
     """Vertex IDs of one connectivity row without padding repeats, order kept."""
@@ -265,6 +270,7 @@ class CHILmesh(CHILmeshPlotMixin):
             self.points = new_points
         else:
             raise ValueError("new_points must have 2 or 3 columns")
+        self._invalidate_spatial_indices()
 
     def __init__( self, connectivity: Opt[np.ndarray] = None, points: Opt[np.ndarray] = None, grid_name: Opt[str] = None, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None, build_spatial_indices: bool = True, validate: bool = True ) -> None:
         """
@@ -293,10 +299,12 @@ class CHILmesh(CHILmeshPlotMixin):
                 Combined with ``seed_boundary_kinds`` via intersection. ``None``
                 (default) applies no ibtype filter. Ignored when
                 ``compute_layers=False``. (#129)
-            build_spatial_indices: If False, skip KD-tree centroid and vertex spatial
-                index build (default: True). Set to False when downstream consumers need
-                only topology adjacencies and can skip the O(n log n) spatial indexing
-                overhead. (#204)
+            build_spatial_indices: If False, do not build the vertex and centroid KD-trees
+                during construction (default: True). They are then built by the first
+                spatial query (``find_element``, ``find_elements_in_radius``,
+                ``nearest_vertices``, ``nearest_elements``), which pays the one-time build
+                cost. Set to False when downstream consumers need only topology
+                adjacencies. (#204, #366)
             validate: If False, skip adjacency validation checks (default: True). Set to
                 False when consumer trusts mesh coherence and can skip validation overhead
                 on large meshes. (#204)
@@ -379,7 +387,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 for that consistency (enforced in ``__init__``).
             seed_boundary_kinds: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
             seed_ibtypes: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
-            build_spatial_indices: If False, skip spatial index build (default: True). (#204)
+            build_spatial_indices: If False, defer the spatial index build to the first spatial query (default: True). (#204, #366)
             validate: If False, skip adjacency validation (default: True). (#204)
         """
         if self.points is not None and self.connectivity_list is not None:
@@ -1043,15 +1051,38 @@ class CHILmesh(CHILmeshPlotMixin):
         Clears ``self.adjacencies`` so that subsequent adjacency-dependent
         accesses raise rather than return stale data. Call ``rebuild_adjacencies()``
         before any further adjacency queries. Spatial indices and layer caches
-        are left untouched — invalidate them separately if needed.
+        are left untouched; spatial indices refresh automatically on the next
+        spatial query after a mesh edit.
         """
         self.adjacencies = {}
         self.n_edges = 0
 
     def _build_spatial_indices(self) -> None:
-        """Build KD-trees for fast spatial queries on vertices and element centroids."""
+        """Build KD-trees for fast spatial queries on vertices and element centroids.
+
+        Also drops the cached centroids and the reach structure used by
+        ``find_element`` so they are recomputed from the current mesh (#366).
+        """
         self._vertex_tree = cKDTree(self.points[:, :2])
         self._centroid_tree = cKDTree(self._get_centroids())
+        self._centroids_cache = None      # `centroids` recomputes on next access
+        self._reach_index = None          # built on the first find_element fallback query
+        self._spatial_dirty = False
+
+    def _invalidate_spatial_indices(self) -> None:
+        """Mark the KD-trees and cached centroids stale; the next spatial query rebuilds them."""
+        self._spatial_dirty = True
+        self._centroids_cache = None
+        self._reach_index = None
+
+    def _ensure_spatial_indices(self) -> None:
+        """Build or rebuild the KD-trees when missing, invalidated, or sized for another mesh."""
+        ct = getattr(self, '_centroid_tree', None)
+        vt = getattr(self, '_vertex_tree', None)
+        if (getattr(self, '_spatial_dirty', False) or ct is None or vt is None
+                or ct.n != self.connectivity_list.shape[0]
+                or vt.n != self.points.shape[0]):
+            self._build_spatial_indices()
 
     def _get_centroids(self) -> np.ndarray:
         """Compute element centroids (mean of vertex coordinates).
@@ -1067,20 +1098,32 @@ class CHILmesh(CHILmeshPlotMixin):
 
     @property
     def centroids(self) -> np.ndarray:
-        """Get element centroids (lazy computation)."""
-        if not hasattr(self, '_centroids_cache'):
-            self._centroids_cache = self._get_centroids()
-        return self._centroids_cache
+        """Get element centroids (lazy computation, recomputed after mesh edits)."""
+        c = getattr(self, '_centroids_cache', None)
+        if c is None or c.shape[0] != self.connectivity_list.shape[0]:
+            c = self._centroids_cache = self._get_centroids()
+        return c
 
     def _point_in_triangle(self, point: np.ndarray, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> bool:
-        """Check if point is inside triangle using barycentric coordinates."""
-        denom = (v1[1] - v2[1]) * (v0[0] - v2[0]) + (v2[0] - v1[0]) * (v0[1] - v2[1])
-        if abs(denom) < 1e-10:
+        """Check if point is inside triangle using barycentric coordinates.
+
+        A triangle whose twice-signed-area is within ``1e-12`` of ``(longest
+        edge)^2`` (a sliver, a zero-size row, or NaN coordinates) contains
+        nothing. The test is relative, so it does not depend on the units of the
+        coordinates (#365).
+        """
+        e1x, e1y = v0[0] - v2[0], v0[1] - v2[1]
+        e2x, e2y = v1[0] - v2[0], v1[1] - v2[1]
+        denom = e1x * e2y - e2x * e1y                      # 2 * signed area
+        scale = max(e1x * e1x + e1y * e1y, e2x * e2x + e2y * e2y,
+                    (e1x - e2x) ** 2 + (e1y - e2y) ** 2)   # longest edge squared
+        if not abs(denom) > _DEGENERATE_TOL * scale:       # also catches 0 and NaN
             return False
-        a = ((v1[1] - v2[1]) * (point[0] - v2[0]) + (v2[0] - v1[0]) * (point[1] - v2[1])) / denom
-        b = ((v2[1] - v0[1]) * (point[0] - v2[0]) + (v0[0] - v2[0]) * (point[1] - v2[1])) / denom
+        px, py = point[0] - v2[0], point[1] - v2[1]
+        a = (e2y * px - e2x * py) / denom
+        b = (e1x * py - e1y * px) / denom
         c = 1 - a - b
-        return a >= -1e-10 and b >= -1e-10 and c >= -1e-10
+        return a >= -_BARY_TOL and b >= -_BARY_TOL and c >= -_BARY_TOL
 
     def _point_in_quad(self, point: np.ndarray, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray, v3: np.ndarray) -> bool:
         """Check if point is inside quad by checking two triangles."""
@@ -1096,30 +1139,85 @@ class CHILmesh(CHILmeshPlotMixin):
         else:
             return self._point_in_quad(point, verts[0], verts[1], verts[2], verts[3])
 
+    def _contains(self, point: np.ndarray, elem_id: int) -> bool:
+        """``_point_in_element`` that skips deleted (all-zero) rows."""
+        if np.all(self.connectivity_list[elem_id] == 0):
+            return False
+        return self._point_in_element(point, elem_id)
+
+    def _build_reach_index(self):
+        """Group elements by size for the exact fallback search of ``find_element`` (#365).
+
+        The reach of an element is the largest distance from its stored centroid to
+        one of its vertices; the centroid is a mean of the vertices, so every point
+        of the element lies within that distance of the centroid. Elements with reach
+        0 (tombstoned rows) are left out. The rest are grouped by
+        ``floor(log4(reach / smallest reach))`` and each group gets its own
+        centroid tree.
+        """
+        data = self._centroid_tree.data
+        verts = self.points[self.connectivity_list, :2]
+        reach = np.sqrt(((verts - data[:, None, :]) ** 2).sum(axis=2).max(axis=1))
+        live = np.flatnonzero(reach > 0)
+        levels = []
+        if live.size:
+            lev = np.floor(np.log(reach[live] / reach[live].min())
+                           / np.log(_REACH_BIN_FACTOR)).astype(np.intp)
+            for j in np.unique(lev):
+                ids = live[lev == j]
+                levels.append((cKDTree(data[ids]), ids, float(reach[ids].max())))
+        cmax = float(np.abs(data).max()) if data.size else 0.0
+        self._reach_index = (reach, levels, cmax)
+        return self._reach_index
+
     def find_element(self, point: np.ndarray) -> int:
         """
-        Find element containing point using KD-tree + barycentric check.
+        Find the element containing a point, in two passes.
+
+        Pass 1 tests the 20 elements with the nearest centroids (KD-tree order) and
+        returns the first that contains the point. If none does and the mesh has
+        more than 20 elements, pass 2 searches exactly: every element whose reach
+        (largest centroid-to-vertex distance) covers the point is tested, nearest
+        centroid first. Pass 2 keeps large elements next to much smaller ones from
+        being missed.
 
         Parameters:
             point: 2D coordinate [x, y]
 
         Returns:
-            Element ID if found, -1 if point is outside mesh
+            Element ID (``int``) of the containing element with the nearest centroid;
+            boundary points count as inside. -1 when no element contains the point.
 
         Example:
             >>> elem_id = mesh.find_element(np.array([0.5, 0.5]))
         """
+        self._ensure_spatial_indices()
         point = np.asarray(point)
-        _, candidates = self._centroid_tree.query(point, k=min(20, self.n_elems))
+        n = self._centroid_tree.n
+        k = min(_FIND_ELEMENT_K, n)
+        _, cand = self._centroid_tree.query(point, k=k)
         # k=1 returns a bare scalar (Python int or numpy int); normalise to 1-D.
-        candidates = np.atleast_1d(candidates)
-        for elem_id in candidates:
-            # Skip deleted elements (marked as all zeros)
-            elem = self.connectivity_list[elem_id]
-            if np.all(elem == 0):
-                continue
-            if self._point_in_element(point, elem_id):
-                return int(elem_id)
+        cand = np.atleast_1d(cand)
+        for e in cand:
+            if self._contains(point, e):
+                return int(e)
+        if k == n:
+            return -1
+        reach, levels, cmax = self._reach_index or self._build_reach_index()
+        slack = 8 * np.spacing(max(cmax, float(np.abs(point[:2]).max())))
+        hits = [ids[h] for tree, ids, rmax in levels
+                if (h := tree.query_ball_point(point, rmax * (1 + _REACH_PAD) + slack))]
+        if not hits:
+            return -1
+        ids = np.concatenate(hits)
+        data = self._centroid_tree.data
+        d = np.hypot(data[ids, 0] - point[0], data[ids, 1] - point[1])
+        keep = d <= reach[ids] * (1 + _REACH_PAD) + slack
+        ids, d = ids[keep], d[keep]
+        tested = {int(e) for e in cand}
+        for e in ids[np.lexsort((ids, d))]:                # nearest centroid first, then id
+            if int(e) not in tested and self._contains(point, e):
+                return int(e)
         return -1
 
     def find_elements_in_radius(self, point: np.ndarray, radius: float) -> np.ndarray:
@@ -1138,6 +1236,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         if radius < 0:
             raise ValueError(f"radius must be >= 0, got {radius}")
+        self._ensure_spatial_indices()
         point = np.asarray(point)
         elem_ids = self._centroid_tree.query_ball_point(point, radius)
         return np.array(elem_ids, dtype=int)
@@ -1160,6 +1259,7 @@ class CHILmesh(CHILmeshPlotMixin):
         k = min(k, self.n_verts)
         if k <= 0:
             return np.array([], dtype=int)
+        self._ensure_spatial_indices()
         _, vert_ids = self._vertex_tree.query(point, k=k)
         if k == 1:
             return np.array([vert_ids], dtype=int)
@@ -1183,6 +1283,7 @@ class CHILmesh(CHILmeshPlotMixin):
         k = min(k, self.n_elems)
         if k <= 0:
             return np.array([], dtype=int)
+        self._ensure_spatial_indices()
         _, elem_ids = self._centroid_tree.query(point, k=k)
         if k == 1:
             return np.array([elem_ids], dtype=int)
@@ -1988,6 +2089,9 @@ class CHILmesh(CHILmeshPlotMixin):
             saved_grid_name = self.grid_name
             optimized = optimize_with_admesh_truss(self, sdf, size_fn=size_fn)
             self.__dict__.update(optimized.__dict__)
+            # The optimized mesh may carry no trees, and the update keeps this
+            # mesh's old centroid cache: make the next query rebuild (#366).
+            self._invalidate_spatial_indices()
             # In-place smooth preserves mesh identity: the internal truss mesh is
             # unnamed, so __dict__.update would clobber grid_name to None. Restore
             # it so a named mesh keeps its name across smoothing (matches copy()).
@@ -2777,6 +2881,7 @@ class CHILmesh(CHILmeshPlotMixin):
         # Rebuild adjacencies (invalidates layers)
         self._build_adjacencies()
         self.layers = {}  # Clear layers since mesh changed
+        self._invalidate_spatial_indices()
 
         return new_elem_id
 
@@ -2837,6 +2942,7 @@ class CHILmesh(CHILmeshPlotMixin):
         # Rebuild adjacencies (will create new valid indices)
         self._build_adjacencies()
         self.layers = {}  # Clear layers
+        self._invalidate_spatial_indices()
 
     def pinch_points(self, width_threshold: float = 0.5) -> List[int]:
         """
