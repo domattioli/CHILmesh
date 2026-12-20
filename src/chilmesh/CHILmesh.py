@@ -6,7 +6,10 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._progress import track as _track
-from .fort14_io import _lead_int as _fort14_lead_int
+from .fort14_io import (
+    Fort14ParseError, _int_token, _warn_lenient,
+    _lead_int as _fort14_lead_int,
+)
 
 import numpy as np
 from scipy.spatial import Delaunay, cKDTree
@@ -3053,7 +3056,7 @@ class CHILmesh(CHILmeshPlotMixin):
             raise ValueError(f"Unrecognized file format: {suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
     @classmethod
-    def load(cls, filename: str, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, *, limits=None) -> "CHILmesh":
+    def load(cls, filename: str, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, *, limits=None, strict: bool = True) -> "CHILmesh":
         """
         Load a mesh from a file.
 
@@ -3065,13 +3068,20 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_layers: If False, skip layerization for fast init.
             compute_adjacencies: Forwarded to the reader. (#192)
             limits: ``chil_io.ChilLimits`` for a `.chil` file; ignored otherwise.
+            strict: Forwarded to ``read_from_fort14`` (`.14`, `.fort14`) and
+                ``read_from_2dm`` (`.2dm`); ignored for `.chil` and `.gr3`,
+                which are always strict. Default True raises on a short
+                element row or a non-integer node id; False reads the old
+                lossy way and warns. (#364)
 
         Returns:
             A CHILmesh instance.
 
         Raises:
             FileNotFoundError: If the file does not exist.
-            ValueError: If the file format is not recognized.
+            ValueError: If the file format is not recognized, or a `.14` or
+                `.2dm` file has a malformed element row (``Fort14ParseError``
+                for fort.14, a subclass of ``ValueError``).
 
         Example:
             >>> mesh = CHILmesh.load("input.14")
@@ -3085,9 +3095,11 @@ class CHILmesh(CHILmeshPlotMixin):
             return chil_io.load_chil(path, compute_layers=compute_layers,
                                      compute_adjacencies=compute_adjacencies, limits=limits)
         if path.suffix in (".14", ".fort14"):
-            return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+            return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                        strict=strict, _stacklevel=3)
         elif path.suffix == ".2dm":
-            return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+            return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                     strict=strict, _stacklevel=3)
         elif path.suffix == ".gr3":
             return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
         else:
@@ -3144,7 +3156,8 @@ class CHILmesh(CHILmeshPlotMixin):
         self.write_to_2dm(filename)
 
     @classmethod
-    def read_from_2dm(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
+    def read_from_2dm(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None,
+                      *, strict: bool = True, _stacklevel: int = 2) -> "CHILmesh":
         """
         Read mesh from SMS 2dm format.
 
@@ -3152,14 +3165,23 @@ class CHILmesh(CHILmeshPlotMixin):
             filename: Path to the 2dm file.
             compute_layers: If False, skip layerization for fast init.
             compute_adjacencies: See :meth:`read_from_fort14`. (#192)
+            strict: If True (default), an ``E3T`` or ``E4Q`` card with fewer
+                than 3 or 4 node ids, a node id that is not an integer on an
+                element card, or a numeric but non-integer token on an ``NS``
+                card raises ``ValueError`` naming the line. Integer-valued
+                forms (``3.0``, ``1e0``) are accepted. If False, the old
+                lossy read is kept (short cards pad, ``1.9`` reads 1) and one
+                :class:`~chilmesh.fort14_io.LenientParseWarning` names the
+                first defect. (#364)
 
         Node ids need not run 1..N. Elements and ``NS`` strings are remapped
         through the ids in file order; when the ids are not 1..N the file ids
         are kept in ``source_node_ids`` / ``source_element_ids``.
 
         Raises:
-            ValueError: duplicate node id, or an element or nodestring that
-                references an unknown node id.
+            ValueError: duplicate node id, an element or nodestring that
+                references an unknown node id, or (``strict=True``) a short
+                element card or a non-integer node id.
 
         Returns:
             A CHILmesh instance. ``NS`` nodestring cards fill
@@ -3176,22 +3198,41 @@ class CHILmesh(CHILmeshPlotMixin):
         has_tri = False
         has_quad = False
 
+        notes = None if strict else []
+
+        def _card_ids(parts, n, ln):
+            # Node ids of an E3T/E4Q card (#364). Strict: arity and integer checks.
+            ids = parts[2:2 + n]
+            lead = f"2dm line {ln}: "
+            if len(ids) != n:
+                msg = f"{lead}{parts[0]} element {parts[1]} needs {n} node ids, found {len(ids)}"
+                if notes is None:
+                    raise ValueError(msg)
+                notes.append(msg)
+            try:
+                return [_int_token(x, "node id", notes, ctx=f"element {parts[1]} has ", lead=lead)
+                        for x in ids]
+            except ValueError as e:
+                if notes is None:
+                    raise ValueError(f"{lead}{e}") from None
+                raise
+
         with open(filename, encoding='utf-8') as f:
-            for line in f:
+            for ln, line in enumerate(f, 1):
                 parts = line.split()
                 if not parts:
                     continue
                 if parts[0] == 'E3T':
                     # E3T: elem_id n1 n2 n3 material_id
                     # Take only vertex indices (parts[2:5]), skip material_id
-                    vertices = [int(float(x)) for x in parts[2:5]]
+                    vertices = _card_ids(parts, 3, ln)
                     elems.append(vertices)
                     elem_ids.append(int(parts[1]))
                     has_tri = True
                 elif parts[0] == 'E4Q':
                     # E4Q: elem_id n1 n2 n3 n4 material_id
                     # Take only vertex indices (parts[2:6]), skip material_id
-                    vertices = [int(float(x)) for x in parts[2:6]]
+                    vertices = _card_ids(parts, 4, ln)
                     elems.append(vertices)
                     elem_ids.append(int(parts[1]))
                     has_quad = True
@@ -3204,9 +3245,16 @@ class CHILmesh(CHILmeshPlotMixin):
                     # NS: up to 10 node ids per card; a negative id ends the string.
                     for tok in parts[1:]:
                         try:
-                            v = int(float(tok))
+                            float(tok)
                         except ValueError:
-                            break
+                            break  # a name or comment after the node ids
+                        try:
+                            v = _int_token(tok, "node id", notes, ctx="nodestring has ",
+                                           lead=f"2dm line {ln}: ")
+                        except ValueError as e:
+                            if notes is not None:
+                                break  # old behaviour: nan ends the card
+                            raise ValueError(f"2dm line {ln}: {e}") from None
                         if v < 0:
                             cur_ns.append(-v)
                             strings.append(cur_ns)
@@ -3261,6 +3309,7 @@ class CHILmesh(CHILmeshPlotMixin):
             for ns in strings if len(ns) >= 2
         ]
         _set_source_ids(mesh, node_src, elem_src)
+        _warn_lenient("2dm", notes, _stacklevel)
         return mesh
 
     @classmethod
@@ -3272,6 +3321,8 @@ class CHILmesh(CHILmeshPlotMixin):
         *,
         _progress=None,
         report: bool = False,
+        strict: bool = True,
+        _stacklevel: int = 2,
     ) -> "CHILmesh":
         """
         Read mesh from ADCIRC fort.14 format.
@@ -3291,6 +3342,18 @@ class CHILmesh(CHILmeshPlotMixin):
                 The report covers reads only: it says what this reader
                 missed, defaulted or dropped, and nothing about what a
                 write would emit. (#311)
+            strict: If True (default), an element row that lists fewer node
+                ids than it declares, or a node id that is not an integer,
+                raises :class:`~chilmesh.fort14_io.Fort14ParseError` naming
+                the line and element. Integer-valued float forms (``3.0``,
+                ``1e0``) are accepted, tokens after the declared node count
+                are ignored, and the arity is not limited to 3 or 4. If
+                False, the old lossy read is kept (a short row is padded,
+                ``1.9`` reads 1) and one
+                :class:`~chilmesh.fort14_io.LenientParseWarning` names the
+                first defect; a clean file warns nothing. A fractional IBTYPE
+                or IBTYPEE token reads as ``None`` with a ``UserWarning`` when
+                strict, and truncates when not. (#364)
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
@@ -3303,16 +3366,20 @@ class CHILmesh(CHILmeshPlotMixin):
         Raises:
             ValueError: duplicate node id, or an element or boundary that
                 references an unknown node id.
+            Fort14ParseError: (``strict=True``) a short element row or a
+                non-integer node id. A subclass of ``ValueError``.
         """
         filename = Path(filename)
         with open(filename, encoding='utf-8') as f:
             lines = f.readlines()
+        notes = None if strict else []
         mesh = cls._from_fort14_lines(
-            lines, compute_layers, compute_adjacencies, _progress=_progress)
+            lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes)
+        _warn_lenient("fort.14", notes, _stacklevel)
         if report:
             from .fort14_io import _build_report, read_fort14_raw
             try:
-                raw = read_fort14_raw(filename)
+                raw = read_fort14_raw(filename, strict=strict, _stacklevel=None)
                 mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
             except Exception as e:  # the report must never fail a load that succeeded
                 from .fort14_io import Fort14Report, Fort14ReportEntry
@@ -3329,8 +3396,13 @@ class CHILmesh(CHILmeshPlotMixin):
         compute_adjacencies: Opt[bool] = None,
         *,
         _progress=None,
+        notes: Opt[list] = None,
     ) -> "CHILmesh":
-        """Build a mesh from the lines of a fort.14 file (private)."""
+        """Build a mesh from the lines of a fort.14 file (private).
+
+        ``notes=None`` is the strict read (#364). A list selects the lenient
+        read and collects the defects it tolerates.
+        """
         i = 0
         grid_name = lines[i].strip(); i += 1
         parts = lines[i].split(); i += 1
@@ -3346,7 +3418,7 @@ class CHILmesh(CHILmeshPlotMixin):
             if order is not None:
                 pts = pts[order]
             _t.tick(n_verts)
-            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids)
+            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
             _t.tick(n_elems)
             elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
             if elem_src is not None:
@@ -3363,7 +3435,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
         # --- parse boundary segments (#129) ---
         boundary_segments, boundaries_present = _read_fort14_boundary_segments(
-            lines, i, (pos, n_verts))
+            lines, i, (pos, n_verts), notes)
 
         mesh.boundary_segments = boundary_segments
         mesh.boundaries_present = boundaries_present
@@ -3529,7 +3601,8 @@ def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = 
 
 
 def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
-                              pos: Opt[dict] = None, ids_out: Opt[list] = None) -> tuple:
+                              pos: Opt[dict] = None, ids_out: Opt[list] = None,
+                              notes: Opt[list] = None) -> tuple:
     """Parse ``n_elems`` element rows starting at line ``i``.
 
     Triangles are padded to 4 columns (``[v0, v1, v2, v0]``) only when the
@@ -3550,6 +3623,10 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         given, element node ids are looked up in it (ids need not run 1..N).
     ids_out : list, optional
         Receives the element ids in file order.
+    notes : list, optional
+        ``None`` (default) is the strict read (#364). A list selects the
+        lenient read: a short row is padded and a fractional id truncated as
+        before, and each defect is appended to ``notes``.
 
     Returns
     -------
@@ -3558,6 +3635,9 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
 
     Raises
     ------
+    Fort14ParseError
+        Strict read only: a row lists fewer node ids than it declares, or a
+        node id is not an integer. Integer-valued floats (``3.0``) pass.
     ValueError
         If any element references an unknown node id (with ``pos``: an id not
         in the file; without it: an id < 1 or > n_verts).
@@ -3575,10 +3655,24 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         elem_id = int(p[0])
         n_verts_elem = int(p[1])
         slc = p[2:2 + n_verts_elem]
+        if len(slc) != n_verts_elem:  # i is now the 1-based line number of this row
+            msg = (f"fort.14 line {i}: element {elem_id} declares {n_verts_elem} nodes, "
+                   f"found {len(slc)}")
+            if notes is None:
+                raise Fort14ParseError(msg)
+            notes.append(msg)
         try:
             node_ids_1based = [int(x) for x in slc]
         except ValueError:  # e.g. "3.0"
-            node_ids_1based = [int(float(x)) for x in slc]
+            try:
+                node_ids_1based = [
+                    _int_token(x, "node id", notes, ctx=f"element {elem_id} has ",
+                               lead=f"fort.14 line {i}: ")
+                    for x in slc]
+            except ValueError as e:
+                if notes is None:
+                    raise Fort14ParseError(f"fort.14 line {i}: {e}") from None
+                raise
         elem_ids.append(elem_id)
         if pos is not None:
             node_ids_1based = [_lookup_id(pos, n_verts, nid, f"element {elem_id}", "fort.14")
@@ -3647,7 +3741,7 @@ def _quad_corners_ok(px, py) -> bool:
 
 
 def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
-                               nmap: tuple = _NO_NMAP) -> int:
+                               nmap: tuple = _NO_NMAP, notes: Opt[list] = None) -> int:
     """Parse the NOPE block, appending to ``segments``; returns the next index.
 
     Sets ``state["present"]`` once the NOPE/NBOU header has been seen so the
@@ -3659,26 +3753,28 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
     for _ in range(nope):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = _fort14_lead_int(hdr, 1)  # IBTYPEE (#309, #334)
+        ibtype = _fort14_lead_int(hdr, 1, notes)  # IBTYPEE (#309, #334)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP) -> int:
+def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP,
+                               notes: Opt[list] = None) -> int:
     """Parse the NBOU block, appending to ``segments``; returns the next index."""
     nbou = int(lines[i].split()[0]); i += 1
     int(lines[i].split()[0]); i += 1  # total_nbou (not used)
     for _ in range(nbou):
         hdr = lines[i].split(); i += 1
         n_seg = int(hdr[0])
-        ibtype = _fort14_lead_int(hdr, 1)
+        ibtype = _fort14_lead_int(hdr, 1, notes)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP) -> tuple:
+def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
+                                   notes: Opt[list] = None) -> tuple:
     """Parse the NOPE/NBOU block into boundary-segment dicts.
 
     A missing block (``IndexError``) leaves the segments read so far; a
@@ -3693,8 +3789,8 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP) 
     segments: list = []
     state = {"present": False}
     try:
-        i = _read_fort14_open_segments(lines, i, segments, state, nmap)
-        _read_fort14_flow_segments(lines, i, segments, nmap)
+        i = _read_fort14_open_segments(lines, i, segments, state, nmap, notes)
+        _read_fort14_flow_segments(lines, i, segments, nmap, notes)
     except IndexError:
         pass  # Boundary section absent (legacy mesh) — leave segments empty
     except _MeshIdError:

@@ -27,15 +27,76 @@ _IBTYPE_1SIDED_BARRIER = frozenset({3, 13, 23})
 _IBTYPE_2SIDED_BARRIER = frozenset({4, 24, 64, 5, 25})
 
 
-def _lead_int(tokens, idx):
+class Fort14ParseError(ValueError):
+    """Raised when parsing a fort.14 file encounters an error."""
+
+
+class LenientParseWarning(UserWarning):
+    """A ``strict=False`` read accepted malformed values (#364).
+
+    Emitted once per read, after a successful parse, when the lenient reader
+    padded a short element row or truncated a fractional id. A clean file read
+    with ``strict=False`` emits nothing.
+    """
+
+
+def _int_token(tok, what, notes=None, ctx="", lead=""):
+    """Integer value of the file token ``tok`` (#364).
+
+    A token is an integer when ``int(tok)`` works, or when ``float(tok)`` works
+    and is integer-valued, so ``3``, ``+3``, ``3.0`` and ``1e0`` pass while
+    ``1.9``, ``1e-1``, ``nan``, ``inf`` and ``x`` do not.
+
+    With ``notes=None`` (strict) a bad token raises ``ValueError``
+    ``"{ctx}non-integer {what} {tok!r}"``. With a ``notes`` list (lenient) the
+    old expression ``int(float(tok))`` runs, so a fractional token truncates
+    and ``nan``/``inf`` raise as they did before; each truncation appends
+    ``"{lead}{ctx}non-integer {what} {tok!r}"`` to ``notes``.
+    """
+    try:
+        return int(tok)
+    except ValueError:
+        pass
+    if notes is None:
+        try:
+            val = float(tok)
+        except ValueError:
+            val = None
+        if val is None or not val.is_integer():
+            raise ValueError(f"{ctx}non-integer {what} {tok!r}") from None
+        return int(val)
+    val = float(tok)
+    out = int(val)
+    if out != val:
+        notes.append(f"{lead}{ctx}non-integer {what} {tok!r}")
+    return out
+
+
+def _warn_lenient(fmt, notes, stacklevel) -> None:
+    """Emit the one :class:`LenientParseWarning` for a ``strict=False`` read.
+
+    ``stacklevel`` is relative to the public reader that calls this helper:
+    2 points at that reader's caller.
+    """
+    if not notes:
+        return
+    warnings.warn(
+        f"{fmt} read with strict=False accepted {len(notes)} malformed value(s); "
+        f"first: {notes[0]}. The mesh may not match the file.",
+        LenientParseWarning, stacklevel=stacklevel + 1)
+
+
+def _lead_int(tokens, idx, notes=None):
     """IBTYPE-style integer from ``tokens[idx]``, or None.
 
     Shared by ``read_fort14_raw`` and ``CHILmesh.read_from_fort14`` so both
     agree (#334). A token that starts with a non-numeric character (``!``,
     ``=``, a letter) is a trailing comment: None. A numeric-looking token
-    parses as an integer, accepting float form (``0.0``, ``1.0e0``). A
-    numeric-looking token that does not parse (``2x``, ``0!c``) warns and
-    reads as None.
+    parses as an integer, accepting integer-valued float form (``0.0``,
+    ``1.0e0``). A numeric-looking token that is not an integer (``2x``,
+    ``0!c``, ``1.9``, ``inf``) warns and reads as None. With a ``notes`` list
+    (``strict=False``) a fractional token truncates instead (``1.9`` reads 1)
+    and is recorded in ``notes``. (#364)
     """
     if idx >= len(tokens):
         return None
@@ -43,20 +104,12 @@ def _lead_int(tokens, idx):
     if not tok or tok[0] not in "+-.0123456789":
         return None
     try:
-        return int(tok)
-    except ValueError:
-        pass
-    try:
-        return int(float(tok))
+        return _int_token(tok, "IBTYPE", notes, ctx="boundary header ")
     except (ValueError, OverflowError):
         warnings.warn(
             f"fort.14 boundary header token {tok!r} is not an integer IBTYPE; reading it as None",
             UserWarning, stacklevel=2)
         return None
-
-
-class Fort14ParseError(ValueError):
-    """Raised when parsing a fort.14 file encounters an error."""
 
 
 @dataclass
@@ -149,7 +202,7 @@ class _Cursor:
         self.i = i
 
 
-def _read_node_rows(lines: list, i: int, n_nodes: int, path) -> tuple:
+def _read_node_rows(lines: list, i: int, n_nodes: int, path, notes=None) -> tuple:
     """Parse the node block starting at line ``i``.
 
     Returns
@@ -160,14 +213,16 @@ def _read_node_rows(lines: list, i: int, n_nodes: int, path) -> tuple:
     Raises
     ------
     Fort14ParseError
-        On a short or non-numeric node row.
+        On a short or non-numeric node row, or (``notes=None``) a node id
+        that is not an integer.
     """
     node_ids: list = []
     coords: dict = {}
     try:
         for _ in range(n_nodes):
             p = lines[i].split(); i += 1
-            nid = int(float(p[0]))
+            nid = _int_token(p[0], "node id", notes,
+                             lead=f"bad node row near line {i}: ")
             x, y = float(p[1]), float(p[2])
             dp = float(p[3]) if len(p) > 3 else 0.0
             node_ids.append(nid)
@@ -177,7 +232,7 @@ def _read_node_rows(lines: list, i: int, n_nodes: int, path) -> tuple:
     return node_ids, coords, i
 
 
-def _read_element_rows(lines: list, i: int, n_elems: int, path) -> tuple:
+def _read_element_rows(lines: list, i: int, n_elems: int, path, notes=None) -> tuple:
     """Parse the element block starting at line ``i``.
 
     Returns
@@ -188,15 +243,19 @@ def _read_element_rows(lines: list, i: int, n_elems: int, path) -> tuple:
     Raises
     ------
     Fort14ParseError
-        On a short row, non-numeric token, or an arity mismatch.
+        On a short row, non-numeric token, an arity mismatch, or (``notes=None``)
+        an element id, node count or node id that is not an integer.
     """
     elem_ids: list = []
     elements: dict = {}
     try:
         for _ in range(n_elems):
             p = lines[i].split(); i += 1
-            eid = int(float(p[0])); nhy = int(float(p[1]))
-            verts = tuple(int(float(v)) for v in p[2:2 + nhy])
+            lead = f"bad element row near line {i}: "
+            eid = _int_token(p[0], "element id", notes, lead=lead)
+            nhy = _int_token(p[1], "node count", notes, lead=lead)
+            verts = tuple(_int_token(v, "node id", notes, ctx=f"element {eid} has ", lead=lead)
+                          for v in p[2:2 + nhy])
             if len(verts) != nhy:
                 raise ValueError(f"element {eid} declares {nhy} nodes, found {len(verts)}")
             elem_ids.append(eid)
@@ -206,7 +265,7 @@ def _read_element_rows(lines: list, i: int, n_elems: int, path) -> tuple:
     return elem_ids, elements, i
 
 
-def _parse_open_segment(lines: list, cur: _Cursor) -> OpenBoundary:
+def _parse_open_segment(lines: list, cur: _Cursor, notes=None) -> OpenBoundary:
     """Parse one NOPE segment: a header row then NVDLL node rows.
 
     Stops early (without error) if the file ends mid-segment, mirroring the
@@ -214,7 +273,7 @@ def _parse_open_segment(lines: list, cur: _Cursor) -> OpenBoundary:
     """
     parts = lines[cur.i].split(); cur.i += 1
     nvdll = int(parts[0])
-    ibtypee = _lead_int(parts, 1)
+    ibtypee = _lead_int(parts, 1, notes)
     nodes = []
     for _ in range(nvdll):
         if cur.i >= len(lines):
@@ -223,17 +282,18 @@ def _parse_open_segment(lines: list, cur: _Cursor) -> OpenBoundary:
     return OpenBoundary(nodes=nodes, ibtype=ibtypee)
 
 
-def _parse_open_boundaries(lines: list, cur: _Cursor, nope: int) -> list:
+def _parse_open_boundaries(lines: list, cur: _Cursor, nope: int, notes=None) -> list:
     """Parse ``nope`` open-boundary segments, stopping at end of file."""
     segments = []
     for _ in range(nope):
         if cur.i >= len(lines):
             break
-        segments.append(_parse_open_segment(lines, cur))
+        segments.append(_parse_open_segment(lines, cur, notes))
     return segments
 
 
-def _accumulate_flow_node(toks: list, ibtype, nodes, back_nodes, heights, coeffs, node_extra) -> None:
+def _accumulate_flow_node(toks: list, ibtype, nodes, back_nodes, heights, coeffs, node_extra,
+                          notes=None, lead="") -> None:
     """Append one flow-boundary node row to the per-segment accumulators.
 
     Barrier ibtypes carry extra numeric columns that are decoded into
@@ -245,7 +305,7 @@ def _accumulate_flow_node(toks: list, ibtype, nodes, back_nodes, heights, coeffs
     node_extra.append(rest)
     if ibtype in _IBTYPE_2SIDED_BARRIER:
         if len(rest) >= 1:
-            back_nodes.append(int(float(rest[0])))
+            back_nodes.append(_int_token(rest[0], "node id", notes, lead=lead))
         if len(rest) >= 2:
             heights.append(float(rest[1]))
         coeffs.append([float(t) for t in rest[2:]])
@@ -255,11 +315,11 @@ def _accumulate_flow_node(toks: list, ibtype, nodes, back_nodes, heights, coeffs
         coeffs.append([float(t) for t in rest[1:]])
 
 
-def _parse_flow_segment(lines: list, cur: _Cursor) -> FlowBoundary:
+def _parse_flow_segment(lines: list, cur: _Cursor, notes=None) -> FlowBoundary:
     """Parse one NBOU segment: a header row then NVELL node rows."""
     parts = lines[cur.i].split(); cur.i += 1
     nvell = int(parts[0])
-    ibtype = _lead_int(parts, 1)
+    ibtype = _lead_int(parts, 1, notes)
     nodes: list = []
     back_nodes: list = []
     heights: list = []
@@ -269,7 +329,8 @@ def _parse_flow_segment(lines: list, cur: _Cursor) -> FlowBoundary:
         if cur.i >= len(lines):
             break
         toks = lines[cur.i].split(); cur.i += 1
-        _accumulate_flow_node(toks, ibtype, nodes, back_nodes, heights, coeffs, node_extra)
+        _accumulate_flow_node(toks, ibtype, nodes, back_nodes, heights, coeffs, node_extra,
+                              notes, f"malformed boundary block near line {cur.i}: ")
     return FlowBoundary(
         ibtype=ibtype,
         nodes=nodes,
@@ -280,7 +341,7 @@ def _parse_flow_segment(lines: list, cur: _Cursor) -> FlowBoundary:
     )
 
 
-def _parse_flow_boundaries(lines: list, cur: _Cursor) -> list:
+def _parse_flow_boundaries(lines: list, cur: _Cursor, notes=None) -> list:
     """Parse the NBOU block; returns ``[]`` if the file ended after NOPE."""
     segments: list = []
     # Guard: if file truncated after open boundaries, skip flow boundaries
@@ -292,11 +353,11 @@ def _parse_flow_boundaries(lines: list, cur: _Cursor) -> list:
     for _ in range(nbou):
         if cur.i >= len(lines):
             break
-        segments.append(_parse_flow_segment(lines, cur))
+        segments.append(_parse_flow_segment(lines, cur, notes))
     return segments
 
 
-def _read_boundary_block(lines: list, i: int, path) -> tuple:
+def _read_boundary_block(lines: list, i: int, path, notes=None) -> tuple:
     """Parse the NOPE/NBOU block starting at line ``i``.
 
     Returns
@@ -307,14 +368,15 @@ def _read_boundary_block(lines: list, i: int, path) -> tuple:
     Raises
     ------
     Fort14ParseError
-        On a malformed boundary row.
+        On a malformed boundary row, or (``notes=None``) a barrier back node
+        that is not an integer.
     """
     cur = _Cursor(i)
     try:
         nope = int(lines[cur.i].split()[0]); cur.i += 1
         cur.i += 1  # NETA (total open nodes) — recomputed on write
-        open_boundaries = _parse_open_boundaries(lines, cur, nope)
-        flow_boundaries = _parse_flow_boundaries(lines, cur)
+        open_boundaries = _parse_open_boundaries(lines, cur, nope, notes)
+        flow_boundaries = _parse_flow_boundaries(lines, cur, notes)
     except (IndexError, ValueError) as e:
         raise Fort14ParseError(f"{path}: malformed boundary block near line {cur.i}: {e}") from e
     return open_boundaries, flow_boundaries
@@ -426,7 +488,8 @@ def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort
     return Fort14Report(ibt + rest)
 
 
-def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = False) -> Fort14Raw:
+def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = False, *,
+                    strict: bool = True, _stacklevel: Optional[int] = 2) -> Fort14Raw:
     """Read an ADCIRC fort.14 preserving ids, winding, arity, and boundaries.
 
     Parameters:
@@ -434,11 +497,19 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
         parse_boundaries: if False, skip the boundary block and return empty
             ``open_boundaries`` / ``flow_boundaries``. Default True preserves
             all boundary data for byte-faithful I/O.
+        strict: if True (default), a count or id that is not an integer raises
+            :class:`Fort14ParseError`. Integer-valued float forms (``3.0``,
+            ``1e0``) are accepted. If False, such a token is truncated as
+            before (``1.9`` reads 1) and one :class:`LenientParseWarning`
+            names the first of them. A short element row raises in both modes.
+            A fractional IBTYPEE or IBTYPE token reads as ``None`` with a
+            ``UserWarning`` when strict. (#364)
 
     Raises:
         Fort14ParseError: on a malformed header, node/element block, or
-            boundary block. A legacy mesh with no boundary block is accepted
-            (empty ``open_boundaries`` / ``flow_boundaries``).
+            boundary block, on a short element row, and (``strict=True``) on a
+            non-integer count or id. A legacy mesh with no boundary block is
+            accepted (empty ``open_boundaries`` / ``flow_boundaries``).
 
     ``report`` (default False): when True, ``Fort14Raw.report`` holds a
     :class:`Fort14Report` listing missing, defaulted and dropped fields per
@@ -452,6 +523,7 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
         ``parse_boundaries=False`` (the block was skipped, not inspected).
     """
     path = Path(filename)
+    notes = None if strict else []
     with open(path, encoding="utf-8") as fh:
         lines = fh.readlines()
     if len(lines) < 2:
@@ -461,19 +533,20 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     grid_name = lines[i].rstrip("\n"); i += 1
     try:
         hdr = lines[i].split(); i += 1
-        n_elems, n_nodes = int(float(hdr[0])), int(float(hdr[1]))
+        n_elems = _int_token(hdr[0], "count", notes, lead="bad NE/NP header: ")
+        n_nodes = _int_token(hdr[1], "count", notes, lead="bad NE/NP header: ")
     except (IndexError, ValueError) as e:
         raise Fort14ParseError(f"{path}: bad NE/NP header: {e}") from e
 
-    node_ids, coords, i = _read_node_rows(lines, i, n_nodes, path)
-    elem_ids, elements, i = _read_element_rows(lines, i, n_elems, path)
+    node_ids, coords, i = _read_node_rows(lines, i, n_nodes, path, notes)
+    elem_ids, elements, i = _read_element_rows(lines, i, n_elems, path, notes)
 
     open_boundaries: list = []
     flow_boundaries: list = []
     boundaries_present = False
     if parse_boundaries and i < len(lines) and lines[i].strip():
         boundaries_present = True
-        open_boundaries, flow_boundaries = _read_boundary_block(lines, i, path)
+        open_boundaries, flow_boundaries = _read_boundary_block(lines, i, path, notes)
 
     raw = Fort14Raw(
         grid_name=grid_name, n_nodes=n_nodes, n_elems=n_elems,
@@ -483,6 +556,8 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     )
     if report:
         raw.report = _build_report(lines, raw)
+    if _stacklevel is not None:
+        _warn_lenient("fort.14", notes, _stacklevel)
     return raw
 
 
@@ -532,5 +607,5 @@ def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
 
 __all__ = [
     "Fort14Raw", "OpenBoundary", "FlowBoundary", "Fort14Report", "Fort14ReportEntry",
-    "read_fort14_raw", "write_fort14_raw", "Fort14ParseError",
+    "read_fort14_raw", "write_fort14_raw", "Fort14ParseError", "LenientParseWarning",
 ]
