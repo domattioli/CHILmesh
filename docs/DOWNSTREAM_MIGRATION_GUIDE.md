@@ -138,6 +138,13 @@ Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `c
 - `compute_adjacencies` kwarg on the constructor and `read_from_fort14` / `read_from_2dm` / `from_admesh_domain` (#134).
 - `chilmesh.backend_info()`: runtime backend introspection.
 
+### v1.10.0: strict fort.14 and 2dm element rows (#364)
+Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.
+- `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` now reject a short element row (fewer node ids than declared) and a node id that is not an integer (`1.9`). Before, the row was padded or the id truncated and the mesh loaded with wrong geometry.
+- The new errors are `fort14_io.Fort14ParseError` (fort.14) and `ValueError` (2dm). `Fort14ParseError` subclasses `ValueError`, so `except ValueError` keeps working. The message names the line and the element.
+- `3.0`, `1e0` and tokens after the declared node count are still accepted. Calls with a path plus keywords need no change.
+- To read an old bad file as before, pass `strict=False`. It warns once with `fort14_io.LenientParseWarning`. A clean file read with `strict=False` warns nothing.
+
 ### Guarantees
 - The public API is frozen under semver. Breaking changes require a v2.x bump.
 - The `CHILmesh` import stays through v1.x. A DeprecationWarning arrives in v1.1. Earliest removal is v2.0.
