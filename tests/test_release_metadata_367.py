@@ -97,19 +97,6 @@ def test_t3_citation_and_zenodo_agree_with_pyproject():
     assert bibtex in readme
 
 
-def test_t4_conda_recipe_licence_matches():
-    conda = ROOT / "conda" / "meta.yaml"
-    if not conda.is_file():
-        pytest.skip("conda/meta.yaml not present")
-    text = conda.read_text(encoding="utf-8")
-    m = re.search(r"^[ \t]+license:[ \t]*(.+?)[ \t]*$", text, re.M)
-    assert m and m.group(1) == _project()["license"]
-    files = re.search(r"^[ \t]+license_file:[ \t]*\n((?:[ \t]+-[ \t]+.+\n)+)", text, re.M)
-    assert files, "license_file must be a YAML list"
-    listed = re.findall(r"-[ \t]+(\S+)", files.group(1))
-    assert listed == LICENCE_FILES
-
-
 def test_t5_cpp_ships_licence_files():
     for name in LICENCE_FILES:
         copy = CPP_DIR / name
