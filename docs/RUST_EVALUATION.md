@@ -1,5 +1,7 @@
 # Rust Backend Evaluation
 
+> Historical record: measured on 2026-07-14 on an Intel Xeon @ 2.80 GHz (4 cores), Linux, Python 3.11.15; the file records no chilmesh version. Not a current performance claim.
+
 Rust does not beat C++ on any measured operation, and no Python functionality should move to Rust for speed. Full init on Block_O takes 24 ms in Rust, 5 ms in C++ and 68 ms in Python. The Rust backend is frozen (2026-07-14): it stays output-equivalent and gets no further development.
 
 **Date:** 2026-07-14

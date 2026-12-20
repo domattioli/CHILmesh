@@ -1,5 +1,7 @@
 # chilmesh_core (Rust backend) — STATUS: FROZEN
 
+> Historical record: the speed ratios below were measured on 2026-07-14 on an Intel Xeon @ 2.80 GHz (4 cores) and are reported in `docs/RUST_EVALUATION.md`, which records no chilmesh version. Not a current performance claim.
+
 **Status:** ❄️ **FROZEN** (2026-07-14, operator-directed)
 **Evaluation:** [`docs/RUST_EVALUATION.md`](../../docs/RUST_EVALUATION.md)
 
