@@ -14,6 +14,8 @@ from typing import Optional
 
 import numpy as np
 
+from .fort14_io import _int_token
+
 __all__ = ["OutputSeries", "read_adcirc_output"]
 
 FILL = -99999.0
@@ -80,8 +82,18 @@ def _scan(f, ndsets: int, n: int, ncomp: int):
     return offsets, heads
 
 
-def _read_set(f, off: int, head, n: int, ncomp: int) -> np.ndarray:
-    """Read one data set into an (n, ncomp) array (NaN where fill or unlisted)."""
+def _line_at(f, off: int) -> int:
+    """1-based file line number of the byte offset ``off`` (error paths only)."""
+    f.seek(0)
+    return f.read(off).count(b"\n") + 1
+
+
+def _read_set(f, off: int, head, n: int, ncomp: int, path="") -> np.ndarray:
+    """Read one data set into an (n, ncomp) array (NaN where fill or unlisted).
+
+    A node id that is not an integer (``2.5``) raises ``ValueError`` naming
+    ``path`` and the line (#364).
+    """
     sparse = len(head) >= 4
     nrec = int(head[2]) if sparse else n
     defval = float(head[3]) if sparse else FILL
@@ -89,10 +101,18 @@ def _read_set(f, off: int, head, n: int, ncomp: int) -> np.ndarray:
     f.seek(off)
     f.readline()
     left = nrec
+    done = 0
     while left > 0:
         lines = [f.readline() for _ in range(min(_CHUNK, left))]
         left -= len(lines)
         a = np.array(b"".join(lines).split(), dtype=float).reshape(-1, 1 + ncomp)
+        bad = ~np.isfinite(a[:, 0]) | (a[:, 0] != np.floor(a[:, 0]))
+        if bad.any():
+            j = int(np.flatnonzero(bad)[0])
+            tok = lines[j].split()[0].decode()
+            raise ValueError(f"{path} line {_line_at(f, off) + 1 + done + j}: "
+                             f"non-integer node id {tok!r}")
+        done += len(lines)
         ids = a[:, 0].astype(np.int64) - 1
         vals = a[:, 1:]
         vals[(vals == FILL) | (vals == defval)] = np.nan
@@ -138,11 +158,13 @@ def read_adcirc_output(path, mesh=None, step: Optional[int] = None) -> OutputSer
             if not -len(offsets) <= step < len(offsets):
                 raise IndexError(f"step {step} out of range for {len(offsets)} complete record(s)")
             idx = [step % len(offsets)]
-        vals = np.stack([_read_set(f, offsets[i], heads[i], n, ncomp) for i in idx]) \
+        vals = np.stack([_read_set(f, offsets[i], heads[i], n, ncomp, path) for i in idx]) \
             if len(idx) else np.empty((0, n, ncomp))
+        its = np.array([_int_token(heads[i][1].decode(), "iteration number",
+                                   ctx=f"{path} line {_line_at(f, offsets[i])}: ")
+                        for i in idx], dtype=int)
     if irtype == 1:
         vals = vals[..., 0]
     times = np.array([float(heads[i][0]) for i in idx])
-    its = np.array([int(float(heads[i][1])) for i in idx], dtype=int)
     return OutputSeries(times, its, vals, "scalar" if irtype == 1 else "vector",
                         location, dropped)
