@@ -91,7 +91,7 @@ from chilmesh import Mesh
 mesh = Mesh.read_from_fort14("ocean.14")          # ADCIRC grid, boundaries preserved
 mesh.smooth_mesh(method="fem", acknowledge_change=True)
 quality, angles, stats = mesh.elem_quality()      # per-element skew quality
-elem = mesh.find_element(np.array([-75.2, 35.1]))  # O(log n) point location
+elem = mesh.find_element(np.array([-75.2, 35.1]))  # KD-tree candidate search, then exact containment test
 mesh.write_to_fort14("ocean_smoothed.14")
 ```
 

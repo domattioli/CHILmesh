@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "chilmesh"
 version = "1.9.0"
 description = "2D mesh library for hydrodynamic domains, with a Python API and an optional C++ backend"
-authors = [{name = "Dominik Mattioli"}]
+authors = [{name = "Dominik O. Mattioli"}, {name = "Ethan J. Kubatko"}]
 license = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,7 +23,7 @@ keywords = [
     "computational-geometry",
 ]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
