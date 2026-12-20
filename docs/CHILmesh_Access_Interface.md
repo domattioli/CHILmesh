@@ -122,12 +122,16 @@ Meshes come through Valence.
 
 ```python
 @staticmethod
-def read_from_fort14(full_file_name: Path, compute_layers: bool = True) -> "CHILmesh":
-    """Load from ADCIRC .fort.14. Raises FileNotFoundError, ValueError."""
+def read_from_fort14(full_file_name: Path, compute_layers: bool = True, compute_adjacencies=None, *,
+                     report: bool = False, strict: bool = True) -> "CHILmesh":
+    """Load from ADCIRC .fort.14. Raises FileNotFoundError, ValueError (Fort14ParseError
+    for a short element row or a non-integer node id unless strict=False)."""
 
 @staticmethod
-def read_from_2dm(full_file_name: Path, compute_layers: bool = True) -> "CHILmesh":
-    """Load from SMS .2dm. Raises FileNotFoundError, ValueError."""
+def read_from_2dm(full_file_name: Path, compute_layers: bool = True, compute_adjacencies=None, *,
+                  strict: bool = True) -> "CHILmesh":
+    """Load from SMS .2dm. Raises FileNotFoundError, ValueError (a short E3T/E4Q card or a
+    non-integer node id unless strict=False)."""
 
 @staticmethod
 def from_admesh_domain(record, compute_layers: bool = True) -> "CHILmesh":

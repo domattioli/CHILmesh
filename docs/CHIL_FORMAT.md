@@ -61,7 +61,7 @@ Byte-identical saves hold only within one Python and zlib build. Two saves of th
 
 ## Load
 
-`CHILmesh.load("x.chil")` validates the archive, decodes the `fort.14` as UTF-8, and parses it. A parse failure becomes `ChilFormatError` with check `fort14-parse`. A `.chil` carries triangle and quad meshes only: an element row with a node count other than 3 or 4 is refused as `fort14-parse` (naming the element id) in `pack`, validation, load and the summaries. Load writes nothing to disk. Companions and extension members are not parsed; read them with `read_member`.
+`CHILmesh.load("x.chil")` validates the archive, decodes the `fort.14` as UTF-8, and parses it. A parse failure becomes `ChilFormatError` with check `fort14-parse`. A `.chil` carries triangle and quad meshes only: an element row with a node count other than 3 or 4 is refused as `fort14-parse` (naming the element id) in `pack`, validation, load and the summaries. A non-integer node id in an element row (`1.9`) is refused as `fort14-parse` as well; integer-valued forms such as `3.0` are accepted. Load writes nothing to disk. Companions and extension members are not parsed; read them with `read_member`.
 
 ## Summary
 

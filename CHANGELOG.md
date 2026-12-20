@@ -6,7 +6,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `strict: bool = True` (keyword-only, last) on `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` (forwarded for `.14`, `.fort14` and `.2dm`; `.chil` and `.gr3` are always strict). `strict=False` restores the old lossy read and emits one `fort14_io.LenientParseWarning` (new, a `UserWarning`; not exported from `chilmesh`) naming the first malformed value. A clean file read with `strict=False` warns nothing (#364).
+- `fort14_io.TruncatedBoundaryWarning` (new, a `UserWarning`). `read_from_fort14`, `load` and `read_fort14_raw` emit it, in strict and lenient mode, when the file ends inside the NOPE/NBOU block: fewer segments or node rows than a header declares, or an NBOU count line with no total-node line. The message names the file and the line where the file ends, and the mesh still loads with the rows present. A file with no NBOU block at all is unchanged (#364).
+
+### Changed
+- Files that loaded before now raise (#364). `read_from_fort14` and `load` raise `Fort14ParseError` (a `ValueError`) for an element row with fewer node ids than declared and for a node id that is not an integer. `read_fort14_raw` raises `Fort14ParseError` for a non-integer count or id. `read_from_2dm` raises `ValueError` for a short `E3T`/`E4Q` card, a non-integer node id, or a numeric non-integer token on an `NS` card. A `.chil` archive whose fort.14 has a non-integer element node id is refused as `fort14-parse`. Integer-valued forms (`3.0`, `1e0`) and tokens after the declared node count are still accepted, and the plain reader still accepts any node count per row (a uniform 5-node file loads). A fractional IBTYPE or IBTYPEE token reads as `None` with the existing `UserWarning`. `strict=False` is the way back.
+
 ### Fixed
+- Silent corruption on malformed element rows (#364). `read_from_fort14` padded a short row (`2 4 1 3 4` became a triangle) and truncated a fractional node id (`1.9` read as 1); `read_fort14_raw` and `read_from_2dm` truncated fractional counts and ids the same way, and the `.chil` fort.14 scanner truncated element node ids, so `validate_chil` could pass an archive that `load` then refused. Errors name the line, the element and the counts or token.
+- `read_fort13` and `read_adcirc_output` truncated ids with `int(float(tok))`, so a node id `1.9` read as node 1 (#364). They now raise (`Fort13ParseError`, `ValueError`) naming the file and line, for a fort.13 data-row node id, an ASCII output record node id and a data-set iteration number that is not an integer. Integer-valued forms (`3.0`, `1e0`) are accepted and valid files read as before. Neither reader takes `strict`.
 - `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
 
 ## [1.9.0] - 2026-12-12
