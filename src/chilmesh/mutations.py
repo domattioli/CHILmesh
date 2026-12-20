@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 from typing import Optional as Opt, Tuple
-from .CHILmesh import CHILmesh
+from .CHILmesh import CHILmesh, _DEGENERATE_TOL
 from .mesh_topology import quad_from_tri_pair
 
 
@@ -334,7 +334,7 @@ class MutableMesh:
         # Incremental O(1) adjacency patch; KD-trees deferred (marked dirty).
         self._patch_swap_adjacency(edge_id, int(v0), int(v1), int(v2), int(v3),
                                    int(elem_a_id), int(elem_b_id))
-        self.mesh._spatial_dirty = True
+        self.mesh._invalidate_spatial_indices()
         self._validate_invariants()
         return new_elem_ids
 
@@ -731,7 +731,6 @@ class MutableMesh:
                 break
         if n_swapped > 0:
             self.mesh._build_spatial_indices()
-            self.mesh._spatial_dirty = False
         return n_swapped
 
     def repeel_local(
@@ -998,7 +997,7 @@ class MutableMesh:
         Reuses ``old_eid`` slot for the new edge (no array resizing). Updates:
         Edge2Vert, EdgeMap, Vert2Edge, Edge2Elem (for 3 affected edges),
         Vert2Elem (4 vertices), Elem2Edge (2 elements).  KD-trees are NOT
-        rebuilt here — caller must set ``mesh._spatial_dirty = True``.
+        rebuilt here — caller must call ``mesh._invalidate_spatial_indices()``.
         """
         adj = self.mesh.adjacencies
         edge_map = adj['EdgeMap']
@@ -1084,8 +1083,11 @@ class MutableMesh:
 
         denom = dot00 * dot11 - dot01 * dot01
 
-        # Check for degenerate triangle (zero or near-zero area)
-        if abs(denom) < 1e-12:
+        # Check for degenerate triangle (zero or near-zero area). The test is
+        # relative to the longest edge, so it does not depend on coordinate units.
+        cross = v1[0] * v0[1] - v1[1] * v0[0]
+        scale = max(dot00, dot11, float(np.dot(v0 - v1, v0 - v1)))
+        if not abs(cross) > _DEGENERATE_TOL * scale:
             raise RuntimeError(
                 f"Point {point} cannot be validated against degenerate triangle (zero area)"
             )
