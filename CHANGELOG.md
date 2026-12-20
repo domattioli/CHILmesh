@@ -8,6 +8,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
+- `CHILmesh.find_element` (#365): a point inside a large element is no longer missed when more than 20 much smaller elements have nearer centroids. After the 20 nearest centroids it now searches exactly, using each element's reach (largest centroid-to-vertex distance), and returns -1 only when no live element contains the point. Tombstoned rows no longer crowd out live ones. Whenever 1.9.0 returned an element, the same element is returned.
+- `CHILmesh._point_in_triangle` (#365): the degenerate-triangle test is relative to the longest edge (`|2*area| <= 1e-12 * edge^2`) instead of an absolute `1e-10` on twice the area, so elements with legs below about 1e-5 (lon/lat metre-scale meshes) are located. Slivers are rejected at any size.
+- Spatial indices refresh after edits (#366): `change_points`, `smooth_mesh` (including `'sdf'`), `add_advancing_front_element`, `remove_boundary_loop` and `MutableMesh.swap_edge` mark the KD-trees and the cached `centroids` stale, and every spatial query (`find_element`, `find_elements_in_radius`, `nearest_vertices`, `nearest_elements`) rebuilds them first. The rebuild also drops the cached centroids after `smooth`, the `MutableMesh` operations and `rebuild_adjacencies`, which kept stale values. `find_element` after `remove_boundary_loop` no longer raises `IndexError`.
+- `CHILmesh(build_spatial_indices=False)` (#366): the first spatial query builds the trees instead of raising `AttributeError`. No tree exists before that query.
+- `MutableMesh.split_triangle` and `split_triangles` (#365): the degenerate-triangle guard is relative to the longest edge, so triangles with legs below about 1e-3 can be split. A collinear triangle and an outside point still raise `RuntimeError`.
 
 ## [1.9.0] - 2026-12-12
 
