@@ -15,6 +15,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Silent corruption on malformed element rows (#364). `read_from_fort14` padded a short row (`2 4 1 3 4` became a triangle) and truncated a fractional node id (`1.9` read as 1); `read_fort14_raw` and `read_from_2dm` truncated fractional counts and ids the same way, and the `.chil` fort.14 scanner truncated element node ids, so `validate_chil` could pass an archive that `load` then refused. Errors name the line, the element and the counts or token.
+- `read_fort13` and `read_adcirc_output` truncated ids with `int(float(tok))`, so a node id `1.9` read as node 1 (#364). They now raise (`Fort13ParseError`, `ValueError`) naming the file and line, for a fort.13 data-row node id, an ASCII output record node id and a data-set iteration number that is not an integer. Integer-valued forms (`3.0`, `1e0`) are accepted and valid files read as before. Neither reader takes `strict`.
 - `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
 
 ## [1.9.0] - 2026-12-12
