@@ -26,9 +26,9 @@ bit-for-bit (`n_layers` parity holds across both; see
 
 | Operation | Cost | How |
 |---|---|---|
-| Edge lookup / dedup | **O(1)** | `EdgeMap` hash (was O(n²) pre-v0.2; the 937× init speedup) |
+| Edge lookup / dedup | **O(1)** | `EdgeMap` hash (was O(n²) before v0.2) |
 | Adjacency build | **O(n log n)** | vectorized `np.unique` / argsort |
-| Layer peel (`_peel`) | **O(n)** | concentric layer peel, ~1 s / 60k elems in Python; ~15× faster in C++ |
+| Layer peel (`_peel`) | **O(n)** | concentric layer peel |
 | Nearest-neighbour query (nearest_vertices, nearest_elements, find_elements_in_radius) | KD-tree search | cKDTree |
 | Point location (find_element) | KD-tree candidate search, then exact containment tests; cost grows with local size grading | cKDTree on centroids |
 | Vertex valence / 1-ring | **O(1) + O(degree)** | dict lookup |
@@ -49,11 +49,11 @@ is set in [#221](https://github.com/domattioli/CHILmesh/issues/221).
 | Backend | Role | Status | How to get it |
 |---|---|---|---|
 | Python | Reference implementation; every other backend is validated against it | Default | `pip install chilmesh` |
-| C++ (half-edge) | Accelerator, bit-identical output, 8.6× to 14.7× on extension-level full init, about 1.3× on end-to-end `CHILmesh(...)` construction ([`BENCHMARK.md`](BENCHMARK.md) section 2) | Recommended | `pip install "chilmesh[cpp]"` (prebuilt wheel), or `pip install ./src/chilmesh_cpp` (source build) |
-| Rust (quad-edge) | Output-equivalent on all four fixtures (`rust-equivalence` CI); measured 2× to 5× slower than C++ on full init | Frozen, not developed further ([`docs/RUST_EVALUATION.md`](RUST_EVALUATION.md)) | `maturin build` in `src/chilmesh_core`, not recommended |
+| C++ (half-edge) | Optional compiled backend for the half-edge build, adjacency and layer peel; output bit-identical to Python | Recommended | `pip install "chilmesh[cpp]"` (prebuilt wheel), or `pip install ./src/chilmesh_cpp` (source build) |
+| Rust (quad-edge) | Output-equivalent on all four fixtures (`rust-equivalence` CI) | Frozen, not developed further ([`docs/RUST_EVALUATION.md`](RUST_EVALUATION.md)) | `maturin build` in `src/chilmesh_core`, not recommended |
 | MATLAB | Original 2017 implementation | Archived | [`src/@CHILmesh/CHILmesh.m`](../src/@CHILmesh/CHILmesh.m) |
 
-With `CHILMESH_BACKEND` unset, CHILmesh selects the fastest available backend in the order C++, Rust, Python. Force one with `CHILMESH_BACKEND=python|cpp|rust` and inspect the choice with `chilmesh.backend_info()`:
+With `CHILMESH_BACKEND` unset, CHILmesh selects the first available backend in the order C++, Rust, Python. Force one with `CHILMESH_BACKEND=python|cpp|rust` and inspect the choice with `chilmesh.backend_info()`:
 
 ```python
 import chilmesh

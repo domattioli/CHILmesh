@@ -1,5 +1,7 @@
 # CHILmesh Performance Benchmarks
 
+> Historical record: measured on chilmesh 0.3.0 to 1.4.1 (headline figures at 1.2.2) on single maintainer machines that this file does not name or specify. Not a current performance claim.
+
 The C++ extension runs adjacency plus layer peel on the 531,680-element ENPAC2003 mesh in 1.44 s against 12.30 s for the Python full init on the same arrays, an 8.6× speedup at chilmesh 1.2.2. That is an extension-level figure: in releases up to 1.6.0, `CHILmesh(...)` construction did not call the C++ backend. With the wiring added after 1.6.0, end-to-end `CHILmesh(...)` construction gains about 1.3× (section 2). Every number below regenerates from the committed harness. Absolute times are machine-dependent.
 
 **Version:** 1.2.2
