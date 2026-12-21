@@ -238,7 +238,8 @@ def read_gr3(filename, compute_layers: bool = True,
         raise Gr3ParseError(f"malformed boundary block: {exc}") from None
 
     mesh = CHILmesh(connectivity=conn, points=pts, grid_name=title,
-                    compute_layers=False, compute_adjacencies=False)
+                    compute_layers=False, compute_adjacencies=False,
+                    build_spatial_indices=False)  # built once below (#345)
     mesh.boundary_segments = segments
     mesh.boundaries_present = present
     if not np.array_equal(node_ids, np.arange(1, npts + 1)):

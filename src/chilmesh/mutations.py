@@ -1202,8 +1202,13 @@ class MutableMesh:
         new_b = [v1, v2, v3]
         if self._signed_area(pts[v1, :2], pts[v2, :2], pts[v3, :2]) < 0:
             new_b = [v1, v3, v2]
-        self.mesh.connectivity_list[elem_a_id, :3] = new_a
-        self.mesh.connectivity_list[elem_b_id, :3] = new_b
+        conn = self.mesh.connectivity_list
+        for elem_id, tri in ((elem_a_id, new_a), (elem_b_id, new_b)):
+            conn[elem_id, :3] = tri
+            if conn.shape[1] == 4:
+                # Re-pad as [a, b, c, a]: the old fourth entry may no longer
+                # belong to the triangle, which would turn the row into a quad.
+                conn[elem_id, 3] = tri[0]
         return (elem_a_id, elem_b_id)
 
     def _find_shared_edge(self, elem_a: int, elem_b: int) -> Opt[int]:
