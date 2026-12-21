@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download SHA-256-pinned real ADCIRC/SMS files and parse them with chilmesh readers.
 
-Usage: python scripts/check_adcirc_testsuite.py [--stage B1|B2|B3|all] [--cache DIR]
+Usage: python scripts/check_adcirc_testsuite.py [--stage B1|B2|B3|B4|all] [--cache DIR]
 
 Exit 0 only when every selected manifest entry downloads, is not a Git LFS
 pointer, matches its sha256, and parses with the reader registered for its
@@ -75,6 +75,45 @@ def _read_f24(path: Path) -> str:
     return f"{len(c)} constituent(s) [{', '.join(x.name for x in c)}], {c[0].amp.size} nodes"
 
 
+def _read_hotstart(path: Path, entry: dict) -> str:
+    """Parse a hot start file and compare it with the entry's ``expect`` block.
+
+    ``expect`` holds NP and NE from the case's fort.14 and the time and
+    iteration from its fort.15 (NHSINC x DTDP), so a reader that misplaces a
+    header field fails here even when the file size happens to fit.
+    """
+    from types import SimpleNamespace
+
+    import numpy as np
+    from chilmesh import read_hotstart
+    x = entry["expect"]
+    hs = read_hotstart(path, mesh=SimpleNamespace(n_verts=x["np"], n_elems=x["ne"]))
+    got = {"np": hs.n_nodes, "ne": hs.n_elems, "time": hs.time, "iths": hs.iths,
+           "imhs": hs.imhs, "harmonic": hs.harmonic is not None,
+           "radiation_stress": hs.radiation_stress is not None}
+    bad = {k: (got[k], v) for k, v in x.items() if got[k] != v}
+    if bad:
+        raise ValueError(f"header differs from the case (got, expected): {bad}")
+    for name in ("eta1", "eta2", "uu2", "vv2"):
+        a = getattr(hs, name)
+        if a.shape != (hs.n_nodes,) or not np.isfinite(a).all() or np.abs(a).max() > 100.0:
+            raise ValueError(f"{name} is not a finite, plausible nodal array")
+    if not (np.isin(hs.nodecode, (0, 1)).all() and np.isin(hs.noff, (0, 1)).all()):
+        raise ValueError("NODECODE or NOFF holds a value other than 0 or 1")
+    extra = ""
+    if hs.harmonic is not None:
+        h = hs.harmonic
+        if not np.isfinite(h.lhs).all() or h.itud != hs.iths:
+            raise ValueError("harmonic block is not consistent with the header")
+        extra = f", harmonic {h.names} mm={h.mm}"
+    if hs.radiation_stress is not None:
+        extra += f", {len(hs.radiation_stress)} radiation stress arrays"
+    return (f"{hs.form} IMHS={hs.imhs} t={hs.time:g} it={hs.iths} NP={hs.n_nodes} "
+            f"NE={hs.n_elems}, eta2=[{hs.eta2.min():.4g}..{hs.eta2.max():.4g}]{extra}")
+
+
+_read_hotstart.wants_entry = True
+
 _B2_ASCII = ["fort.61", "fort.62", "fort.63", "fort.64", "maxele.63", "maxvel.63"]
 
 # format -> reader(path) -> description; raises on parse failure.
@@ -86,6 +125,7 @@ READERS.update({
     "fort.221": _read_owi_file, "fort.222": _read_owi_file, "fort.24": _read_f24,
 })
 READERS.update({f + ".nc": _read_output_nc for f in _B2_ASCII})
+READERS.update({f: _read_hotstart for f in ("fort.67", "fort.68", "fort.67.nc", "fort.68.nc")})
 
 
 def _fetch(url: str, dest: Path) -> None:
@@ -117,7 +157,7 @@ def check_entry(e: dict, cache: Path) -> str | None:
     if reader is None:
         return f"no reader registered for format {e['format']!r}"
     try:
-        info = reader(dest)
+        info = reader(dest, e) if getattr(reader, "wants_entry", False) else reader(dest)
     except Exception as exc:
         return f"parse failed: {type(exc).__name__}: {exc}"
     print(f"  parsed: {info}")
@@ -126,7 +166,7 @@ def check_entry(e: dict, cache: Path) -> str | None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--stage", default="all", choices=["B1", "B2", "B3", "all"])
+    ap.add_argument("--stage", default="all", choices=["B1", "B2", "B3", "B4", "all"])
     ap.add_argument("--cache", type=Path, default=ROOT / ".adcirc_testsuite")
     args = ap.parse_args(argv)
     entries = json.loads(MANIFEST.read_text())["entries"]

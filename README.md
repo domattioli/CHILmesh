@@ -56,7 +56,7 @@
 pip install chilmesh             # PyPI, pure Python
 pip install "chilmesh[cpp]"      # adds the prebuilt C++ backend
 pip install "chilmesh[gpu]"      # adds the experimental GPU renderer
-pip install "chilmesh[netcdf]"   # adds netCDF4 for read_adcirc_output_nc
+pip install "chilmesh[netcdf]"   # adds netCDF4 for read_adcirc_output_nc and NetCDF hot start files
 pip install "chilmesh[partition]" # adds pymetis for partition_mesh(method="metis")
 ```
 
@@ -70,6 +70,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | ADCIRC fort.13 / fort.15 | `read_fort13`, `read_fort15` | `write_fort13`, `write_fort15`, `chilmesh.fort15_io.edit_fort15` (named scalar edit, rest byte-identical) |
 | ADCIRC output fort.61/62/63/64, maxele.63, maxvel.63 | `read_adcirc_output` | none |
 | ADCIRC NetCDF output (`.nc`) | `read_adcirc_output_nc` (needs `[netcdf]`) | none |
+| ADCIRC hot start fort.67 / fort.68 (binary) and fort.67.nc / fort.68.nc | `read_hotstart` (2D runs only; `.nc` needs `[netcdf]`; experimental parts are listed in the `chilmesh.hotstart_io` docstring) | none |
 | ADCIRC fort.19 / fort.20 boundary forcing | `read_fort19`, `read_fort20` | `write_fort19`, `write_fort20` |
 | ADCIRC fort.24 tidal potential | `read_fort24` | `write_fort24` |
 | fort.22 best-track (ATCF) | `read_fort22_besttrack` | `write_fort22_besttrack` |
