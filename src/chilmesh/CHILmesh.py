@@ -1124,7 +1124,18 @@ class CHILmesh(CHILmeshPlotMixin):
         return a >= -_BARY_TOL and b >= -_BARY_TOL and c >= -_BARY_TOL
 
     def _point_in_quad(self, point: np.ndarray, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray, v3: np.ndarray) -> bool:
-        """Check if point is inside quad by checking two triangles."""
+        """Check if point is inside quad by checking two triangles.
+
+        The quad is split along v0-v2. When v1 or v3 is a reflex corner that
+        diagonal lies outside the quad, so the split is along v1-v3 instead (#374).
+        """
+        def side(a, b, p):
+            return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+        if (side(v0, v2, v1) * side(v0, v2, v3) > 0
+                and side(v1, v3, v0) * side(v1, v3, v2) < 0):
+            return (self._point_in_triangle(point, v1, v2, v3) or
+                    self._point_in_triangle(point, v1, v3, v0))
         return (self._point_in_triangle(point, v0, v1, v2) or
                 self._point_in_triangle(point, v0, v2, v3))
 

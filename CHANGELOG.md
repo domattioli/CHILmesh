@@ -8,6 +8,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - `CHILmesh.read_from_2dm` ignores tokens after the negative id that ends an `NS` nodestring (#373). They used to be prepended to the next nodestring, or to fail the read as an unknown node id.
+- `CHILmesh.find_element` no longer reports a point as inside a non-convex quad when it lies outside, next to a reflex corner at the second or fourth vertex (#374). Results for convex quads are unchanged.
 
 ## [1.10.0] - 2026-12-21
 
