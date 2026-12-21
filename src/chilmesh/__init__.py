@@ -96,6 +96,9 @@ _LAZY_ATTRS = {
     "write_fort24": ".boundary_forcing_io",
     # .adcirc_netcdf_io
     "read_adcirc_output_nc": ".adcirc_netcdf_io",
+    # .hotstart_io
+    "HotStart": ".hotstart_io",
+    "read_hotstart": ".hotstart_io",
     "score_mesh": ".scoresheet",
     "ScoreSheet": ".scoresheet",
     "draw_sheet": ".picturesheet",
@@ -259,6 +262,8 @@ __all__ = [
     "OutputSeries",
     "read_adcirc_output",
     "read_adcirc_output_nc",
+    "HotStart",
+    "read_hotstart",
     "StormRecord",
     "StormTrack",
     "read_fort22_besttrack",
