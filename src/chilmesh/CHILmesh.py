@@ -8,7 +8,7 @@ from .utils.plot_utils import CHILmeshPlotMixin
 from ._progress import track as _track
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
-    _lead_int as _fort14_lead_int,
+    _boundary_int, _lead_int as _fort14_lead_int,
 )
 
 import numpy as np
@@ -713,7 +713,7 @@ class CHILmesh(CHILmeshPlotMixin):
         self.n_edges = n_edges
         edge2vert = unique_edges
 
-        elem2edge = np.zeros((n_elems, n_cols), dtype=int)
+        elem2edge = np.full((n_elems, n_cols), -1, dtype=int)  # -1 = padded slot (#343)
         elem2edge[elem_flat, slot_flat] = inverse
 
         edge2elem = np.full((n_edges, 2), -1, dtype=int)
@@ -877,7 +877,8 @@ class CHILmesh(CHILmeshPlotMixin):
                 If None, all elements are queried.
         
         Returns:
-            Array of edge indices for each element
+            Array of edge indices for each element. A slot without an edge
+            (the padded fourth slot of a triangle in a mixed mesh) holds -1.
         """
         if elem_ids is None:
             elem_ids = np.arange( self.n_elems )
@@ -1600,8 +1601,13 @@ class CHILmesh(CHILmeshPlotMixin):
             aspect_ratio (default): 2 * inradius / circumradius, range [0, 1].
                 1 = equilateral, 0 = degenerate.
             min_angle: The minimum interior angle across all angles in the element (radians).
-                Range [0, pi/3] for non-degenerate triangles.
+                Range [0, pi/3] for triangles, [0, pi/2] for quads.
             max_angle: The maximum interior angle across all angles in the element (radians).
+
+        A quad is scored on all four vertices, as ``chilmesh.element_quality``
+        does: ``aspect_ratio`` is the lower value of triangles (v0, v1, v2) and
+        (v0, v2, v3); the angle metrics use the four corner angles, each in
+        [0, pi]. Before 1.10.0 a quad was scored as the triangle (v0, v1, v2). (#344)
 
         Parameters:
             metric: Quality metric to compute. One of 'aspect_ratio', 'min_angle', 'max_angle'.
@@ -1627,7 +1633,33 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.array([elem_ids])
         elem_ids = np.asarray(elem_ids, dtype=int)
 
-        tri = self.connectivity_list[elem_ids][:, :3]  # triangles only for now
+        rows = self.connectivity_list[elem_ids]
+        out = self._tri_quality(rows[:, :3], metric)
+        if rows.shape[1] == 4:
+            quad = ~self._padded_tri_mask(rows)
+            if quad.any():
+                q = rows[quad]
+                if metric == "aspect_ratio":
+                    out[quad] = np.minimum(out[quad], self._tri_quality(q[:, [0, 2, 3]], metric))
+                else:
+                    ang = np.radians(self._corner_angles(self.points[q, :2]))
+                    out[quad] = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        return out
+
+    @staticmethod
+    def _padded_tri_mask(rows: np.ndarray) -> np.ndarray:
+        """True for 4-column rows that repeat a vertex (padded triangles, deleted rows)."""
+        return (
+            (rows[:, 0] == rows[:, 1])
+            | (rows[:, 1] == rows[:, 2])
+            | (rows[:, 2] == rows[:, 3])
+            | (rows[:, 3] == rows[:, 0])
+            | (rows[:, 0] == rows[:, 2])
+            | (rows[:, 1] == rows[:, 3])
+        )
+
+    def _tri_quality(self, tri: np.ndarray, metric: str) -> np.ndarray:
+        """``element_quality`` metric for vertex-id triples ``tri`` of shape (n, 3)."""
         v0 = self.points[tri[:, 0], :2]
         v1 = self.points[tri[:, 1], :2]
         v2 = self.points[tri[:, 2], :2]
@@ -1642,7 +1674,7 @@ class CHILmesh(CHILmeshPlotMixin):
         lb = np.sqrt(_dot(b, b))
         lc = np.sqrt(_dot(c, c))
         if metric == "aspect_ratio":
-            qualities = np.zeros(len(elem_ids))
+            qualities = np.zeros(len(tri))
             s = (la + lb + lc) / 2
             d2 = v2 - v0
             area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
@@ -1698,14 +1730,7 @@ class CHILmesh(CHILmeshPlotMixin):
             quad_mask = np.zeros(len(elem_ids), dtype=bool)
         else:
             rows = self.connectivity_list[elem_ids]
-            tri_mask = (
-                (rows[:, 0] == rows[:, 1])
-                | (rows[:, 1] == rows[:, 2])
-                | (rows[:, 2] == rows[:, 3])
-                | (rows[:, 3] == rows[:, 0])
-                | (rows[:, 0] == rows[:, 2])
-                | (rows[:, 1] == rows[:, 3])
-            )
+            tri_mask = self._padded_tri_mask(rows)
             quad_mask = ~tri_mask
 
         # Calculate interior angles
@@ -1876,7 +1901,8 @@ class CHILmesh(CHILmeshPlotMixin):
         return report
 
     @classmethod
-    def read_from_gr3(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
+    def read_from_gr3(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None,
+                      *, _stacklevel: int = 2) -> "CHILmesh":
         """Read a SCHISM ``hgrid.gr3`` file (see :meth:`write_to_gr3`).
 
         Non-sequential node and element ids are mapped to positions and kept
@@ -1887,7 +1913,8 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         from . import gr3_io
 
-        return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+        return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                               _stacklevel=_stacklevel + 1)
 
     def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False, _progress=None) -> bool:
         """
@@ -2435,14 +2462,7 @@ class CHILmesh(CHILmeshPlotMixin):
             return all_indices, np.array([], dtype=int)
         elif n_cols == 4:
             rows = self.connectivity_list
-            tri_mask = (
-                (rows[:, 0] == rows[:, 1])
-                | (rows[:, 1] == rows[:, 2])
-                | (rows[:, 2] == rows[:, 3])
-                | (rows[:, 3] == rows[:, 0])
-                | (rows[:, 0] == rows[:, 2])
-                | (rows[:, 1] == rows[:, 3])
-            )
+            tri_mask = self._padded_tri_mask(rows)
             all_indices = np.arange(len(rows))
             return all_indices[tri_mask], all_indices[~tri_mask]
         else:
@@ -3204,7 +3224,8 @@ class CHILmesh(CHILmeshPlotMixin):
             return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                      strict=strict, _stacklevel=3)
         elif path.suffix == ".gr3":
-            return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+            return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                     _stacklevel=3)
         else:
             raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
@@ -3545,7 +3566,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
         # --- parse boundary segments (#129) ---
         boundary_segments, boundaries_present = _read_fort14_boundary_segments(
-            lines, i, (pos, n_verts), notes)
+            lines, i, (pos, n_verts), notes, _warn_path, _stacklevel)
 
         mesh.boundary_segments = boundary_segments
         mesh.boundaries_present = boundaries_present
@@ -3826,7 +3847,7 @@ def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NM
     pos, n_verts = nmap
     nodes = []
     for _ in range(n_seg):
-        nid = int(lines[i].split()[0])
+        nid, _toks = _boundary_int(lines, i, "boundary node id")
         nodes.append(_lookup_id(pos, n_verts, nid, "boundary", "fort.14"))
         i += 1
     return nodes, i
@@ -3857,12 +3878,11 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
     Sets ``state["present"]`` once the NOPE/NBOU header has been seen so the
     caller can report it even if a later row is malformed.
     """
-    nope = int(lines[i].split()[0]); i += 1
-    int(lines[i].split()[0]); i += 1  # total_nope (not used)
+    nope, _ = _boundary_int(lines, i, "NOPE count"); i += 1
+    _boundary_int(lines, i, "NOPE total-node count"); i += 1  # not used
     state["present"] = True  # NOPE/NBOU block physically present (#259)
     for _ in range(nope):
-        hdr = lines[i].split(); i += 1
-        n_seg = int(hdr[0])
+        n_seg, hdr = _boundary_int(lines, i, "segment node count"); i += 1
         ibtype = _fort14_lead_int(hdr, 1, notes)  # IBTYPEE (#309, #334)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
@@ -3872,11 +3892,10 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
 def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP,
                                notes: Opt[list] = None) -> int:
     """Parse the NBOU block, appending to ``segments``; returns the next index."""
-    nbou = int(lines[i].split()[0]); i += 1
-    int(lines[i].split()[0]); i += 1  # total_nbou (not used)
+    nbou, _ = _boundary_int(lines, i, "NBOU count"); i += 1
+    _boundary_int(lines, i, "NBOU total-node count"); i += 1  # not used
     for _ in range(nbou):
-        hdr = lines[i].split(); i += 1
-        n_seg = int(hdr[0])
+        n_seg, hdr = _boundary_int(lines, i, "segment node count"); i += 1
         ibtype = _fort14_lead_int(hdr, 1, notes)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
@@ -3884,12 +3903,15 @@ def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple 
 
 
 def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
-                                   notes: Opt[list] = None) -> tuple:
+                                   notes: Opt[list] = None, path=None,
+                                   stacklevel: int = 1) -> tuple:
     """Parse the NOPE/NBOU block into boundary-segment dicts.
 
-    A missing block (``IndexError``) leaves the segments read so far; a
-    non-numeric row (``ValueError``) warns and likewise keeps what was read.
-    Both paths are deliberate: legacy meshes have no boundary block.
+    A missing block leaves the list empty without a warning, because legacy
+    meshes have none. A block that ends early keeps the segments read so far;
+    ``_warn_truncated_boundary`` reports it. A malformed row keeps the segments
+    before it and warns with the line number, the parse error and what was
+    kept (#346). ``stacklevel`` counts from the caller of this helper.
 
     Returns
     -------
@@ -3902,13 +3924,17 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
         i = _read_fort14_open_segments(lines, i, segments, state, nmap, notes)
         _read_fort14_flow_segments(lines, i, segments, nmap, notes)
     except IndexError:
-        pass  # Boundary section absent (legacy mesh) — leave segments empty
+        pass  # file ended: no block (legacy mesh), or a truncated one
     except _MeshIdError:
         raise  # duplicate/unknown node id is a hard error, not a skipped block
-    except ValueError:
+    except ValueError as e:
+        n_open = sum(s["kind"] == "open" for s in segments)
+        where = f"{path}: " if path is not None else ""
         warnings.warn(
-            "Malformed boundary section in fort.14 file; skipping boundary section",
-            UserWarning
+            f"{where}Malformed boundary section in fort.14 file: {e}. Kept the "
+            f"{len(segments)} segments before it ({n_open} open, "
+            f"{len(segments) - n_open} flow); the rest of the section is skipped.",
+            UserWarning, stacklevel=stacklevel + 1
         )
     return segments, state["present"]
 

@@ -96,6 +96,31 @@ def _warn_lenient(fmt, notes, stacklevel) -> None:
         LenientParseWarning, stacklevel=stacklevel + 1)
 
 
+def _boundary_tokens(line) -> list:
+    """Tokens of a NOPE/NBOU row, without a trailing ``!`` comment (#346).
+
+    The comment may touch the last token: ``75!c`` gives ``["75"]``.
+    """
+    return line.split("!", 1)[0].split()
+
+
+def _boundary_int(lines, i, what) -> tuple:
+    """Leading integer of boundary row ``lines[i]``; returns ``(value, tokens)`` (#346).
+
+    Raises ``IndexError`` when the file has ended (only blank lines remain) and
+    ``ValueError`` naming the 1-based line when the row holds no integer.
+    """
+    toks = _boundary_tokens(lines[i])
+    if not toks:
+        if not any(ln.strip() for ln in lines[i:]):
+            raise IndexError(f"file ends before the {what}")
+        raise ValueError(f"line {i + 1}: expected the {what}, found a blank or comment-only row")
+    try:
+        return int(toks[0]), toks
+    except ValueError:
+        raise ValueError(f"line {i + 1}: {what} is not an integer: {toks[0]!r}") from None
+
+
 def _boundary_shortfall(lines, i):
     """First place where the NOPE/NBOU block at line index ``i`` ends early (#364).
 
@@ -112,7 +137,7 @@ def _boundary_shortfall(lines, i):
 
     def _count(pos):
         try:
-            return int(lines[pos].split()[0]) if pos < n else None
+            return int(_boundary_tokens(lines[pos])[0]) if pos < n else None
         except (IndexError, ValueError):
             return None
 
@@ -162,8 +187,9 @@ def _lead_int(tokens, idx, notes=None):
     agree (#334). A token that starts with a non-numeric character (``!``,
     ``=``, a letter) is a trailing comment: None. A numeric-looking token
     parses as an integer, accepting integer-valued float form (``0.0``,
-    ``1.0e0``). A numeric-looking token that is not an integer (``2x``,
-    ``0!c``, ``1.9``, ``inf``) warns and reads as None. With a ``notes`` list
+    ``1.0e0``). The callers strip ``!`` comments first, so ``0!c`` in a file
+    reads as 0 (#346). A numeric-looking token that is not an integer (``2x``,
+    ``1.9``, ``inf``) warns and reads as None. With a ``notes`` list
     (``strict=False``) a fractional token truncates instead (``1.9`` reads 1)
     and is recorded in ``notes``. (#364)
     """
@@ -340,14 +366,14 @@ def _parse_open_segment(lines: list, cur: _Cursor, notes=None) -> OpenBoundary:
     Stops early (without error) if the file ends mid-segment, mirroring the
     tolerant legacy behaviour.
     """
-    parts = lines[cur.i].split(); cur.i += 1
+    parts = _boundary_tokens(lines[cur.i]); cur.i += 1
     nvdll = int(parts[0])
     ibtypee = _lead_int(parts, 1, notes)
     nodes = []
     for _ in range(nvdll):
         if cur.i >= len(lines):
             break
-        nodes.append(int(lines[cur.i].split()[0])); cur.i += 1
+        nodes.append(int(_boundary_tokens(lines[cur.i])[0])); cur.i += 1
     return OpenBoundary(nodes=nodes, ibtype=ibtypee)
 
 
@@ -362,16 +388,17 @@ def _parse_open_boundaries(lines: list, cur: _Cursor, nope: int, notes=None) -> 
 
 
 def _accumulate_flow_node(toks: list, ibtype, nodes, back_nodes, heights, coeffs, node_extra,
-                          notes=None, lead="") -> None:
+                          notes=None, lead="", comment=()) -> None:
     """Append one flow-boundary node row to the per-segment accumulators.
 
     Barrier ibtypes carry extra numeric columns that are decoded into
     ``back_nodes`` / ``heights`` / ``coeffs``; the raw trailing tokens are
-    always kept in ``node_extra`` so the row round-trips verbatim.
+    always kept in ``node_extra``, followed by the tokens of a trailing ``!``
+    comment (``comment``), so the row round-trips.
     """
     nodes.append(int(toks[0]))
     rest = toks[1:]
-    node_extra.append(rest)
+    node_extra.append(rest + list(comment))
     if ibtype in _IBTYPE_2SIDED_BARRIER:
         if len(rest) >= 1:
             back_nodes.append(_int_token(rest[0], "node id", notes, lead=lead))
@@ -386,7 +413,7 @@ def _accumulate_flow_node(toks: list, ibtype, nodes, back_nodes, heights, coeffs
 
 def _parse_flow_segment(lines: list, cur: _Cursor, notes=None) -> FlowBoundary:
     """Parse one NBOU segment: a header row then NVELL node rows."""
-    parts = lines[cur.i].split(); cur.i += 1
+    parts = _boundary_tokens(lines[cur.i]); cur.i += 1
     nvell = int(parts[0])
     ibtype = _lead_int(parts, 1, notes)
     nodes: list = []
@@ -397,9 +424,11 @@ def _parse_flow_segment(lines: list, cur: _Cursor, notes=None) -> FlowBoundary:
     for _ in range(nvell):
         if cur.i >= len(lines):
             break
-        toks = lines[cur.i].split(); cur.i += 1
+        row = lines[cur.i]; cur.i += 1
+        toks = _boundary_tokens(row)
+        comment = row[row.index("!"):].split() if "!" in row else ()
         _accumulate_flow_node(toks, ibtype, nodes, back_nodes, heights, coeffs, node_extra,
-                              notes, f"malformed boundary block near line {cur.i}: ")
+                              notes, f"malformed boundary block near line {cur.i}: ", comment)
     return FlowBoundary(
         ibtype=ibtype,
         nodes=nodes,
@@ -416,7 +445,7 @@ def _parse_flow_boundaries(lines: list, cur: _Cursor, notes=None) -> list:
     # Guard: if file truncated after open boundaries, skip flow boundaries
     if cur.i >= len(lines):
         return segments
-    nbou = int(lines[cur.i].split()[0]); cur.i += 1
+    nbou = int(_boundary_tokens(lines[cur.i])[0]); cur.i += 1
     if cur.i < len(lines):
         cur.i += 1  # NVEL (total flow nodes)
     for _ in range(nbou):
@@ -442,11 +471,11 @@ def _read_boundary_block(lines: list, i: int, path, notes=None) -> tuple:
     """
     cur = _Cursor(i)
     try:
-        nope = int(lines[cur.i].split()[0]); cur.i += 1
+        nope = int(_boundary_tokens(lines[cur.i])[0]); cur.i += 1
         cur.i += 1  # NETA (total open nodes) — recomputed on write
         open_boundaries = _parse_open_boundaries(lines, cur, nope, notes)
         flow_boundaries = _parse_flow_boundaries(lines, cur, notes)
-    except (IndexError, ValueError) as e:
+    except (IndexError, ValueError, OverflowError) as e:
         raise Fort14ParseError(f"{path}: malformed boundary block near line {cur.i}: {e}") from e
     return open_boundaries, flow_boundaries
 
@@ -462,7 +491,7 @@ def _truncation_entries(lines: list, raw: Fort14Raw) -> list:
 
     def _count(pos: int):
         try:
-            return int(lines[pos].split()[0])
+            return int(_boundary_tokens(lines[pos])[0])
         except (IndexError, ValueError):
             return None
 

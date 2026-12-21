@@ -68,7 +68,7 @@ class MeshAdapterForMADMESHR:
         neighbors = set()
         edges = self.mesh.elem2edge(elem_id)
 
-        for edge_id in edges:
+        for edge_id in edges[edges >= 0]:  # -1 = padded slot (#343)
             edge_elems = self.mesh.edge2elem(edge_id)[0]  # Get first (only) row
             e1, e2 = edge_elems
             if e1 == elem_id and e2 >= 0:
@@ -368,7 +368,7 @@ class MeshAdapterForADMESHDomains:
         for e in range(min(self.mesh.n_elems, 1000)):  # Sample to avoid O(n²)
             edges = self.mesh.elem2edge(e)
             neighbors = 0
-            for edge_id in edges:
+            for edge_id in edges[edges >= 0]:  # -1 = padded slot (#343)
                 edge_elems = self.mesh.edge2elem(edge_id)[0]  # Get first (only) row
                 e1, e2 = edge_elems
                 if e1 == e and e2 >= 0:

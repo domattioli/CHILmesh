@@ -139,7 +139,7 @@ all_verts = mesh.edge2vert()
 #### `elem2edge(elem_ids: Optional[int|List[int]]) -> np.ndarray`
 **Stability:** Stable | **Complexity:** O(m)
 
-Returns an array of shape (m, 3|4) with the edge IDs of the specified elements (None = all).
+Returns an array of shape (m, 3|4) with the edge IDs of the specified elements (None = all). In a mixed mesh the padded fourth slot of a triangle holds -1; skip negative ids.
 
 ---
 
@@ -386,7 +386,8 @@ Every method in this document is stable through v1.0:
 | `ValueError` | Invalid parameter | Check enum/type constraints |
 | `fort14_io.Fort14ParseError` (a `ValueError`) | A fort.14 element row lists fewer node ids than it declares, or a count or node id is not an integer (#364) | Fix the file, or read with `strict=False` |
 | `fort14_io.LenientParseWarning` (a `UserWarning`) | A `strict=False` read of fort.14 or 2dm accepted malformed values (#364) | Fix the file; the mesh may not match it |
-| `fort14_io.TruncatedBoundaryWarning` (a `UserWarning`) | A fort.14 boundary block ends before the rows its header declares; the mesh loads with the rows present (#364) | Fix the file |
+| `fort14_io.TruncatedBoundaryWarning` (a `UserWarning`) | A fort.14 or gr3 boundary block ends before the rows its header declares; the mesh loads with the rows present (#364) | Fix the file |
+| `UserWarning` "Malformed boundary section" | A fort.14 boundary row holds no integer; the message names the line and the segments kept (#346). `read_fort14_raw` and the gr3 reader raise instead | Fix the row |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
 | `IOError` | File not found | Verify file path exists |
 
