@@ -168,8 +168,8 @@ mesh = CHILmesh.read_from_fort14("domain.fort.14")
 def get_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0:
             neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0:
@@ -189,8 +189,8 @@ mesh = CHILmesh.read_from_fort14("domain.fort.14")
 def get_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0:
             neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0:
@@ -348,8 +348,8 @@ Compare the profile before and after the upgrade.
 def get_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0:
             neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0:

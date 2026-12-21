@@ -480,3 +480,50 @@ def test_copy_after_fallback_query_answers_the_same():
     c.change_points(c.points[:, :2] + 5.0, acknowledge_change=True)
     assert c.find_element(np.array([54.5, 54.9])) == 0
     assert m.find_element(np.array([49.5, 49.9])) == 0
+
+
+# ---------------------------------------------------------------- reflex quads (#374)
+
+_DART = np.array([[4, 0], [1, 1], [0, 4], [0, 0]], float)   # reflex corner at (1, 1)
+
+
+@pytest.mark.parametrize("shift", range(4))
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("scale", [1.0, 1e-5])
+def test_reflex_quad_matches_polygon(shift, flip, scale):
+    """Every start vertex and both windings agree with a reference polygon test."""
+    from matplotlib.path import Path as Polygon
+    xy = np.roll(_DART, shift, axis=0)
+    if flip:
+        xy = xy[::-1]
+    m = Mesh(np.array([[0, 1, 2, 3]]), np.column_stack([xy * scale, np.zeros(4)]),
+             compute_layers=False)
+    grid = np.random.default_rng(374).uniform(-0.5, 4.5, (400, 2))
+    want = Polygon(_DART).contains_points(grid)
+    got = [m.find_element(p * scale) == 0 for p in grid]
+    assert want.any() and not want.all()
+    np.testing.assert_array_equal(got, want)
+
+
+def test_reflex_quad_issue_repro():
+    pts = np.column_stack([_DART, np.zeros(4)])
+    m = Mesh(connectivity=np.array([[0, 1, 2, 3]]), points=pts, compute_layers=False)
+    p = np.array([1.5, 1.5])
+    assert not m._point_in_quad(p, *pts[:, :2])
+    assert m.find_element(p) == -1
+    assert m.find_element(np.array([0.5, 0.5])) == 0
+
+
+def test_convex_quads_keep_their_split():
+    """Convex quads give the result of the two v0-v2 triangles, edges included."""
+    rng = np.random.default_rng(0)
+    m = Mesh(np.array([[0, 1, 2, 3]]), np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float),
+             compute_layers=False)
+    for _ in range(200):
+        t = np.sort(rng.uniform(0, 2 * np.pi, 4))
+        q = np.column_stack([np.cos(t), np.sin(t)])
+        pts = np.vstack([rng.uniform(-1, 1, (10, 2)), q, (q + np.roll(q, -1, axis=0)) / 2])
+        for p in pts:
+            old = (m._point_in_triangle(p, q[0], q[1], q[2])
+                   or m._point_in_triangle(p, q[0], q[2], q[3]))
+            assert m._point_in_quad(p, *q) == old

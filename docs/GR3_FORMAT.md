@@ -48,6 +48,8 @@ The runtime fort.14 reader keeps only the main node column of a flow boundary, s
 
 On read, an open segment returns `{"kind": "open", "ibtype": None}` and a land segment returns `{"kind": "flow", "ibtype": flag}` with flag 0 or 1. The original fort.14 IBTYPE is not recoverable from gr3.
 
+Text from `!` on is a comment in every boundary row, also when it touches the number (`285!c`). A land header without an integer flag (`285 ! land`) reads as flag 0. A malformed boundary row raises `Gr3ParseError` naming the line. A block that ends before its declared counts are met emits `fort14_io.TruncatedBoundaryWarning` and keeps the rows present.
+
 ## Loss report
 
 `write_to_gr3` returns the dict below and stores it as `mesh.last_gr3_report`.

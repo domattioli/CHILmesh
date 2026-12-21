@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
+from .fort14_io import _boundary_int, _lead_int, _warn_truncated_boundary
+
 if TYPE_CHECKING:
     from .CHILmesh import CHILmesh
 
@@ -38,14 +40,6 @@ PIPE_IBTYPES = frozenset({5, 25})
 
 class Gr3ParseError(ValueError):
     """Raised when an hgrid.gr3 file cannot be parsed."""
-
-
-def _lead_int(line: str, what: str) -> int:
-    tok = line.split()
-    try:
-        return int(tok[0])
-    except (IndexError, ValueError):
-        raise Gr3ParseError(f"malformed {what}: {line.strip()!r}") from None
 
 
 def _seg_ids(mesh, key: str, n: int) -> Optional[np.ndarray]:
@@ -145,7 +139,8 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
 
 
 def read_gr3(filename, compute_layers: bool = True,
-             compute_adjacencies: Optional[bool] = None) -> "CHILmesh":
+             compute_adjacencies: Optional[bool] = None, *,
+             _stacklevel: int = 2) -> "CHILmesh":
     """Read a SCHISM ``hgrid.gr3`` file into a :class:`CHILmesh`.
 
     Node and element ids may be non-sequential; they are mapped to positions.
@@ -154,6 +149,13 @@ def read_gr3(filename, compute_layers: bool = True,
     renumbering. The boundary block is optional. Open segments become
     ``{"kind": "open", "ibtype": None}``; land segments become
     ``{"kind": "flow", "ibtype": flag}`` (0 land, 1 island).
+
+    Boundary rows follow the fort.14 comment rule: text from ``!`` on is
+    dropped, and a land header without an integer flag reads as flag 0. A
+    malformed boundary row raises :class:`Gr3ParseError` naming the line. A
+    block that ends before its declared counts are met warns
+    (:class:`~chilmesh.fort14_io.TruncatedBoundaryWarning`) and keeps the
+    segments read before that point. (#346)
     """
     from .CHILmesh import CHILmesh
 
@@ -206,28 +208,30 @@ def read_gr3(filename, compute_layers: bool = True,
 
     segments: list = []
     present = False
+    _warn_truncated_boundary(lines, i, filename, _stacklevel)
     try:
-        nope = _lead_int(lines[i], "NOPE"); i += 1
-        _lead_int(lines[i], "NETA"); i += 1
+        nope, _ = _boundary_int(lines, i, "NOPE count"); i += 1
+        _boundary_int(lines, i, "NETA count"); i += 1
         present = True
         for _ in range(nope):
-            n = _lead_int(lines[i], "open boundary count"); i += 1
-            nodes = [pos[_lead_int(lines[i + k], "open boundary node")] for k in range(n)]
+            n, _toks = _boundary_int(lines, i, "open boundary node count"); i += 1
+            nodes = [pos[_boundary_int(lines, i + k, "open boundary node id")[0]]
+                     for k in range(n)]
             i += n
             segments.append({"kind": "open", "ibtype": None,
                              "nodes": np.array(nodes, dtype=int)})
-        nbou = _lead_int(lines[i], "NBOU"); i += 1
-        _lead_int(lines[i], "NVEL"); i += 1
+        nbou, _ = _boundary_int(lines, i, "NBOU count"); i += 1
+        _boundary_int(lines, i, "NVEL count"); i += 1
         for _ in range(nbou):
-            hdr = lines[i].split(); i += 1
-            n = int(hdr[0])
-            flag = int(hdr[1]) if len(hdr) > 1 and hdr[1] != "=" else 0
-            nodes = [pos[_lead_int(lines[i + k], "land boundary node")] for k in range(n)]
+            n, hdr = _boundary_int(lines, i, "land boundary node count"); i += 1
+            flag = _lead_int(hdr, 1) or 0
+            nodes = [pos[_boundary_int(lines, i + k, "land boundary node id")[0]]
+                     for k in range(n)]
             i += n
             segments.append({"kind": "flow", "ibtype": flag,
                              "nodes": np.array(nodes, dtype=int)})
     except IndexError:
-        pass  # boundary block absent or cut short: keep what was read
+        pass  # block absent, or cut short (warned above): keep what was read
     except KeyError as exc:
         raise Gr3ParseError(f"boundary list references unknown node id {exc.args[0]}") from None
     except ValueError as exc:

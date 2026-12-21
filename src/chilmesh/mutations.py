@@ -1051,6 +1051,7 @@ class MutableMesh:
         n_cols = conn.shape[1]
         for elem_id in (ea, eb):
             row = conn[elem_id]
+            adj['Elem2Edge'][elem_id] = -1  # padded slots stay -1 (#343)
             n_v = 3 if n_cols == 3 or int(row[2]) == int(row[3 if n_cols == 4 else 2]) else 4
             for i in range(n_v):
                 va, vb = int(row[i]), int(row[(i + 1) % n_v])
@@ -1211,7 +1212,7 @@ class MutableMesh:
         edge_a = elem2edge_all[elem_a]
         edge_b = elem2edge_all[elem_b]
 
-        shared = set(edge_a) & set(edge_b)
+        shared = (set(edge_a) & set(edge_b)) - {-1}  # -1 = padded slot (#343)
         return list(shared)[0] if shared else None
 
     def _merge_elements_internal(

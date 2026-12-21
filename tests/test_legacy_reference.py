@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import _legacy_reference as legacy
+import _reference_1_10 as ref110
 from _fixture_names import FIXTURE_NAMES, _load
 from chilmesh import CHILmesh
 import sys
@@ -35,15 +36,15 @@ def _same(a, b):
 
 def check_quality(mesh):
     for metric in ("aspect_ratio", "min_angle", "max_angle"):
-        _same(legacy.element_quality(mesh, metric), mesh.element_quality(metric))
+        _same(ref110.element_quality(mesh, metric), mesh.element_quality(metric))
         for ids in (None, 0, [0, mesh.n_elems - 1], np.arange(0, mesh.n_elems, 3)):
-            _same(legacy.element_quality(mesh, metric, ids),
+            _same(ref110.element_quality(mesh, metric, ids),
                   mesh.element_quality(metric, ids))
 
 
 def check_adjacency(mesh):
     a, b = mesh.copy(), mesh.copy()
-    legacy.build_adjacencies(a, True)
+    ref110.build_adjacencies(a, True)
     b._build_adjacencies(True)
     assert a.type == b.type and a.n_edges == b.n_edges
     _same(a.connectivity_list, b.connectivity_list)

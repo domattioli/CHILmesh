@@ -37,7 +37,7 @@ import zipfile
 import zlib
 from typing import Any
 
-from .fort14_io import _int_token
+from .fort14_io import _boundary_tokens, _int_token
 
 _UNSET_UMASK: int | None = None
 _MAX_JSON_DEPTH = 64
@@ -684,7 +684,7 @@ class _Fort14Scanner:
         keeping the segments it parsed before it stops.
         """
         try:
-            tok = ln.decode("utf-8").split()
+            tok = _boundary_tokens(ln.decode("utf-8"))  # #346
             st = self._b
             if st == 0:
                 self._blocks_left = int(tok[0])

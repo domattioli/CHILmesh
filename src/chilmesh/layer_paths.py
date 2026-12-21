@@ -114,10 +114,9 @@ def _build_outer_vertex_subgraph(
     layer_elem_mask[layer_elems_arr] = True
 
     # Step 1: scope candidate edges to those touching a layer element.
-    # Mixed meshes pad triangle rows of Elem2Edge with edge id 0; the
-    # downstream "exactly one layer neighbour" check below filters any
-    # spurious inclusions, so we don't need to scrub padding here.
+    # Mixed meshes pad triangle rows of Elem2Edge with -1 (#343).
     layer_eids = np.unique(mesh.elem2edge(layer_elems_arr).ravel())
+    layer_eids = layer_eids[layer_eids >= 0]
 
     # Step 2: bitmap-filter to edges with BOTH endpoints in OV.
     e2v_subset = edge2vert[layer_eids]
