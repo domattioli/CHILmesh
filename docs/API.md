@@ -70,7 +70,7 @@ Loads a mesh from an SMS `.2dm` file. With `strict=True` (default) an `E3T` or `
 
 ---
 
-#### `write_to_fort14(filename: str, grid_name: str = "CHILmesh Grid") -> bool`
+#### `write_to_fort14(filename: str, grid_name: str = None, *, strict: bool = False, report: bool = False) -> bool`
 **Stability:** Stable | **Complexity:** O(n)
 
 Writes the mesh in ADCIRC `.fort.14` format. Returns True on success.
