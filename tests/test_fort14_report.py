@@ -143,3 +143,78 @@ def test_last_report_initialised_none():
     import numpy as np
     m = CHILmesh(np.array([[0, 1, 2]]), np.array([[0., 0, 0], [1, 0, 0], [0, 1, 0]]))
     assert m.last_fort14_report is None
+
+
+# ---------------------------------------------------------------- write side (#311)
+
+import warnings
+
+import numpy as np
+
+from chilmesh.CHILmesh import write_fort14
+
+
+def _mesh(segments=(), name="m"):
+    pts = np.array([[0, 0, 1], [1, 0, 1], [0, 1, 1]], float)
+    m = CHILmesh(np.array([[0, 1, 2]]), pts, grid_name=name, compute_layers=False)
+    m.boundary_segments = [dict(s, nodes=np.array(s["nodes"])) for s in segments]
+    return m
+
+
+def _by_field(rep):
+    return {e.field: e for e in rep.entries}
+
+
+def test_write_report_default_off_and_same_bytes(tmp_path):
+    m = _mesh([{"kind": "open", "ibtype": None, "nodes": [0, 1]}])
+    assert m.last_fort14_write_report is None
+    m.write_to_fort14(tmp_path / "a.14")
+    assert m.last_fort14_write_report is None
+    assert m.write_to_fort14(tmp_path / "b.14", report=True) is True
+    assert (tmp_path / "a.14").read_bytes() == (tmp_path / "b.14").read_bytes()
+    rep = m.last_fort14_write_report
+    assert [(e.block, e.field, e.status, e.index) for e in rep.entries] == [
+        ("open_boundaries", "IBTYPEE", "missing", [0])]
+
+
+def test_write_report_clean_mesh_is_empty(tmp_path):
+    m = _mesh([{"kind": "open", "ibtype": 0, "nodes": [0, 1]},
+               {"kind": "flow", "ibtype": 20, "nodes": [1, 2]}])
+    write_fort14(m, tmp_path / "m.14", report=True)
+    assert not m.last_fort14_write_report
+
+
+def test_write_report_lists_every_loss(tmp_path):
+    m = _mesh([{"kind": "flow", "ibtype": None, "nodes": [0, 1]},
+               {"kind": "flow", "ibtype": 24, "nodes": [1, 2]},
+               {"kind": "nodestring", "ibtype": None, "nodes": [0, 2]}], name="")
+    m.source_node_ids = np.array([10, 20, 30])
+    m.source_element_ids = np.array([7])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m.write_to_fort14(tmp_path / "m.14", report=True)
+    got = _by_field(m.last_fort14_write_report)
+    assert {k: (e.status, e.count, e.index) for k, e in got.items()} == {
+        "AGRID": ("defaulted", 1, []),
+        "node_id": ("dropped", 3, []),
+        "element_id": ("dropped", 1, []),
+        "IBTYPE": ("missing", 1, [0]),
+        "node_extra_columns": ("dropped", 1, [1]),
+        "nodestring": ("dropped", 1, [2]),
+    }
+
+
+def test_write_report_no_boundaries_defaulted(tmp_path):
+    m = _mesh()
+    m.write_to_fort14(tmp_path / "m.14", grid_name="other", report=True)
+    (e,) = m.last_fort14_write_report.entries
+    assert (e.block, e.field, e.status) == ("boundaries", "NOPE/NBOU", "defaulted")
+    assert m.grid_name == "m"
+
+
+def test_write_report_strict_failure_leaves_report_unset(tmp_path):
+    import pytest
+    m = _mesh([{"kind": "nodestring", "ibtype": None, "nodes": [0, 2]}])
+    with pytest.raises(ValueError):
+        m.write_to_fort14(tmp_path / "m.14", strict=True, report=True)
+    assert m.last_fort14_write_report is None

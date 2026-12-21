@@ -320,6 +320,7 @@ class CHILmesh(CHILmeshPlotMixin):
         # Public properties
         self.grid_name = grid_name
         self.last_fort14_report = None
+        self.last_fort14_write_report = None
         self.points = points
         self.connectivity_list = connectivity
         self.boundary_condition = None
@@ -1927,7 +1928,8 @@ class CHILmesh(CHILmeshPlotMixin):
         return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                _stacklevel=_stacklevel + 1)
 
-    def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False, _progress=None) -> bool:
+    def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False,
+                         report: bool = False, _progress=None) -> bool:
         """
         Export the current mesh to ADCIRC .fort.14 format.
 
@@ -1937,6 +1939,11 @@ class CHILmesh(CHILmeshPlotMixin):
             strict: If True, raise ``ValueError`` instead of warning when the
                 write would lose data (barrier or weir flow segments, ``NS``
                 nodestring segments). Default False warns with ``UserWarning``.
+            report: If True, also set ``self.last_fort14_write_report`` to a
+                :class:`~chilmesh.fort14_io.Fort14Report` listing what this
+                write left missing, defaulted or dropped (see
+                :func:`write_fort14`). Default False leaves the attribute
+                unchanged; the file is the same either way. (#311)
 
         Returns:
             ``True`` on success.
@@ -1960,11 +1967,13 @@ class CHILmesh(CHILmeshPlotMixin):
             saved = self.grid_name
             self.grid_name = grid_name
             try:
-                write_fort14(self, filename, strict=strict, _progress=_progress, _stacklevel=3)
+                write_fort14(self, filename, strict=strict, report=report, _progress=_progress,
+                             _stacklevel=3)
             finally:
                 self.grid_name = saved
         else:
-            write_fort14(self, filename, strict=strict, _progress=_progress, _stacklevel=3)
+            write_fort14(self, filename, strict=strict, report=report, _progress=_progress,
+                         _stacklevel=3)
         return True
 
     @staticmethod
@@ -4043,8 +4052,58 @@ def _write_fort14_boundaries(f, mesh) -> list:
 _PROGRESS_CHUNK = 20000
 
 
-def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
-                 _stacklevel: int = 2) -> bool:
+def _fort14_write_report(mesh):
+    """Field report for a fort.14 write of ``mesh`` (#311).
+
+    Lists what the file will not carry or carries by default. ``index`` holds
+    positions in ``mesh.boundary_segments``. ``IBTYPEE`` comes first, as in
+    the read report.
+    """
+    from .fort14_io import Fort14Report, Fort14ReportEntry as Entry
+
+    segs = getattr(mesh, 'boundary_segments', None) or []
+    ibt: list = []
+    rest: list = []
+
+    def where(kind, missing_ibtype=True):
+        return [k for k, s in enumerate(segs)
+                if s["kind"] == kind and (not missing_ibtype or s.get("ibtype") is None)]
+
+    miss = where("open")
+    if miss:
+        ibt.append(Entry("open_boundaries", "IBTYPEE", "missing", len(miss), miss,
+                         "segment has no IBTYPEE; the header is written without one"))
+    if not mesh.grid_name:
+        rest.append(Entry("header", "AGRID", "defaulted", 1, [],
+                          'mesh has no grid_name; "CHILmesh" written'))
+    for block, field, attr, n in (("nodes", "node_id", "source_node_ids", "NP"),
+                                  ("elements", "element_id", "source_element_ids", "NE")):
+        src = getattr(mesh, attr, None)
+        if src is not None:
+            rest.append(Entry(block, field, "dropped", len(src), [],
+                              f"file ids in {attr} are not written; ids are 1..{n}"))
+    if not where("open", False) and not where("flow", False):
+        rest.append(Entry("boundaries", "NOPE/NBOU", "defaulted", 1, [],
+                          "no open or flow segments; written as 0/0/0/0"))
+    miss = where("flow")
+    if miss:
+        rest.append(Entry("flow_boundaries", "IBTYPE", "missing", len(miss), miss,
+                          "segment has no IBTYPE; the header is written without one"))
+    found = _fort14_loss_findings(segs)
+    barrier = [k for c, k, _ in found if c == "barrier"]
+    if barrier:
+        rest.append(Entry("flow_boundaries", "node_extra_columns", "dropped", len(barrier),
+                          barrier, "barrier back nodes, heights and coefficients are not "
+                          "written; use fort14_io.write_fort14_raw to keep them"))
+    strings = [k for c, k, _ in found if c == "nodestring"]
+    if strings:
+        rest.append(Entry("boundaries", "nodestring", "dropped", len(strings), strings,
+                          "fort.14 has no nodestring block; the segment is not written"))
+    return Fort14Report(ibt + rest)
+
+
+def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = False,
+                 _progress=None, _stacklevel: int = 2) -> bool:
     """
     Write a CHILmesh to ADCIRC fort.14 format.
 
@@ -4054,6 +4113,14 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
         strict: If True, raise ``ValueError`` (before writing) instead of
             warning when a barrier flow segment or a nodestring segment would
             lose data.
+        report: If True, set ``mesh.last_fort14_write_report`` to a
+            :class:`~chilmesh.fort14_io.Fort14Report` after a successful
+            write. It lists a missing IBTYPEE or IBTYPE, a defaulted grid
+            name or boundary block, and dropped file ids, barrier columns and
+            nodestring segments; ``index`` holds positions in
+            ``mesh.boundary_segments``. The report does not replace the
+            ``UserWarning``. Default False: the attribute is not touched and
+            the file is byte-identical. (#311)
 
     Returns:
         ``True`` on success. (#216)
@@ -4079,6 +4146,8 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, _progress=None,
         _fort14_check_strict(mesh, "fort.14 write")
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
         findings = _write_fort14_stream(mesh, f, _progress=_progress)
+    if report:
+        mesh.last_fort14_write_report = _fort14_write_report(mesh)
     _fort14_warn_loss(findings, "fort.14 write", _stacklevel)
     return True
 
