@@ -1,5 +1,6 @@
 """Tests for .2dm NS (nodestring) write/read (spec 005 US1)."""
 import numpy as np
+import pytest
 
 import chilmesh
 from chilmesh import CHILmesh
@@ -83,3 +84,14 @@ def test_unknown_sms_cards_ignored(tmp_path):
                  "NS 1 2 -3\n")
     r = CHILmesh.read_from_2dm(f, compute_layers=False)
     assert r.n_elems == 1 and r.boundary_segments[0]["nodes"].tolist() == [0, 1, 2]
+
+
+@pytest.mark.parametrize("tail", ["2", "99", "1.9", "2 name"])
+def test_tokens_after_terminator_are_ignored(tmp_path, tail):
+    """#373: a token after the negative id is not a node of the next string."""
+    f = tmp_path / "t.2dm"
+    f.write_text("MESH2D\nE3T 1 1 2 3 1\nE3T 2 1 3 4 1\n"
+                 "ND 1 0 0 0\nND 2 1 0 0\nND 3 1 1 0\nND 4 0 1 0\n"
+                 f"NS 1 2 -3 {tail}\nNS 4 -1\n")
+    m = CHILmesh.read_from_2dm(f, compute_layers=False)
+    assert [s["nodes"].tolist() for s in m.boundary_segments] == [[0, 1, 2], [3, 0]]

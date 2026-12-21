@@ -3383,6 +3383,7 @@ class CHILmesh(CHILmeshPlotMixin):
                             cur_ns.append(-v)
                             strings.append(cur_ns)
                             cur_ns = []
+                            break  # the rest (e.g. a string id) is not node ids (#373)
                         else:
                             cur_ns.append(v)
                 # all other cards (BEG, GM, BCP, MAT, ...) are ignored

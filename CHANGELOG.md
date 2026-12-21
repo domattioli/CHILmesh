@@ -6,6 +6,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `CHILmesh.read_from_2dm` ignores tokens after the negative id that ends an `NS` nodestring (#373). They used to be prepended to the next nodestring, or to fail the read as an unknown node id.
+
 ## [1.10.0] - 2026-12-21
 
 Correctness release. Several malformed inputs that used to load silently now raise or warn, and quad quality scores change; read the Changed section before upgrading.
