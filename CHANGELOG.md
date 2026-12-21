@@ -6,10 +6,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-- `CHILmesh.read_from_2dm` ignores tokens after the negative id that ends an `NS` nodestring (#373). They used to be prepended to the next nodestring, or to fail the read as an unknown node id.
-- `CHILmesh.find_element` no longer reports a point as inside a non-convex quad when it lies outside, next to a reflex corner at the second or fourth vertex (#374). Results for convex quads are unchanged.
-
 ## [1.10.0] - 2026-12-21
 
 Correctness release. Several malformed inputs that used to load silently now raise or warn, and quad quality scores change; read the Changed section before upgrading.
@@ -31,6 +27,8 @@ Correctness release. Several malformed inputs that used to load silently now rai
 - `CHILmesh.plot(elem_ids=...)` on a mixed mesh no longer draws edge 0 when it is not an edge of the chosen elements (#343). Merging two triangles that share no edge is no longer mistaken for a merge across edge 0, and `MeshAdapterForMADMESHR.get_element_neighbors` returns the neighbours across every edge instead of the first edge only.
 - fort.14 and gr3 boundary rows with a comment that touches the number (`75!c`, `2 0!land`) are read (#346). `read_from_fort14`, `read_fort14_raw`, `read_from_gr3` and the `.chil` scan all drop the text from `!` on before splitting the row; `read_fort14_raw` keeps it in `node_extra`. Before, the segment and all later ones were dropped, or the reader raised. A gr3 land header without a flag (`285 ! land`) reads as flag 0.
 - The "Malformed boundary section" warning of `read_from_fort14` names the file, the line, the parse error and the segments it kept (#346). A blank or comment-only row inside the boundary section now warns too; it used to end the section silently. A gr3 boundary block that ends early emits `TruncatedBoundaryWarning`, and gr3 boundary errors name the line. A file with no boundary section stays silent.
+- `CHILmesh.read_from_2dm` ignores tokens after the negative id that ends an `NS` nodestring (#373). They used to be prepended to the next nodestring, or to fail the read as an unknown node id.
+- `CHILmesh.find_element` no longer reports a point as inside a non-convex quad when it lies outside, next to a reflex corner at the second or fourth vertex (#374). Results for convex quads are unchanged.
 - Silent corruption on malformed element rows (#364). `read_from_fort14` padded a short row (`2 4 1 3 4` became a triangle) and truncated a fractional node id (`1.9` read as 1); `read_fort14_raw` and `read_from_2dm` truncated fractional counts and ids the same way, and the `.chil` fort.14 scanner truncated element node ids, so `validate_chil` could pass an archive that `load` then refused. Errors name the line, the element and the counts or token.
 - `read_fort13` and `read_adcirc_output` truncated ids with `int(float(tok))`, so a node id `1.9` read as node 1 (#364). They now raise (`Fort13ParseError`, `ValueError`) naming the file and line, for a fort.13 data-row node id, an ASCII output record node id and a data-set iteration number that is not an integer. Integer-valued forms (`3.0`, `1e0`) are accepted and valid files read as before. Neither reader takes `strict`.
 - `CITATION.cff` links the additional no-AI-training terms through `license-url` (#367). CFF 1.2.0 cannot express `PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0`, so `license` keeps the SPDX id. Both terms apply as before; no licence text changed.
