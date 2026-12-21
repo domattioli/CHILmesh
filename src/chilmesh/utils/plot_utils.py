@@ -25,11 +25,18 @@ class CHILmeshPlotMixin:
         return _cp.axis_chilmesh(self, ax=ax)
 
     def plot(self, elem_ids=None, elem_color='none', edge_color='k',
-             linewidth=1.0, linestyle='-', ax=None) -> Tuple[plt.Figure, plt.Axes]:
-        """Plot the mesh (edge-only when ``elem_color='none'``, else filled)."""
+             linewidth=1.0, linestyle='-', ax=None, *,
+             fast: bool = False) -> Tuple[plt.Figure, plt.Axes]:
+        """Plot the mesh (edge-only when ``elem_color='none'``, else filled).
+
+        ``fast=True`` (keyword-only, wireframe only) draws the edges as a few
+        compound paths instead of one ``LineCollection``; see
+        :func:`chilmesh.chilplotting.plot` for the trade-offs. With a filled
+        plot it raises ``ValueError``.
+        """
         return _cp.plot(self, elem_ids=elem_ids, elem_color=elem_color,
                         edge_color=edge_color, linewidth=linewidth,
-                        linestyle=linestyle, ax=ax)
+                        linestyle=linestyle, ax=ax, fast=fast)
 
     def plot_edge(self, edge_ids=None, color='g', linewidth=2.5,
                   linestyle='-', ax=None) -> Tuple[plt.Figure, plt.Axes]:

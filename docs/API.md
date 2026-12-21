@@ -454,7 +454,7 @@ while len(boundary) > 4:
 | Spatial queries | Point-in-element, radius search and k-nearest vertices by KD-tree candidate search. The index is built once, at construction or on the first query, and is refreshed after mesh edits | `Mesh.find_element`, `Mesh.find_elements_in_radius`, `Mesh.nearest_vertices` |
 | Geometry | Haversine distance, convex hull, Hausdorff distance, antimeridian-aware bounding boxes | `chilmesh.geometry` |
 | Interop | ADMESH domain adapter and truss warm start; renumbering-tolerant node matching between two meshes with nodal-field deltas | `Mesh.from_admesh_domain`, `chilmesh.admesh_warmstart`, `match_nodes` |
-| Plotting | Mesh, per-element quality map, matched-colormap quality histogram, layer paths; experimental GPU rendering through the `[gpu]` extra | `Mesh.plot`, `Mesh.plot_quality`, `Mesh.plot_quality_histogram`, `chilplotting.render_image(backend="gpu")` |
+| Plotting | Mesh, per-element quality map, matched-colormap quality histogram, layer paths; opt-in wireframe drawn as a few compound paths (`fast=True`, wireframe only: one colour, no per-edge segments or picking, pixels can differ slightly); experimental GPU rendering through the `[gpu]` extra | `Mesh.plot`, `Mesh.plot(fast=True)`, `Mesh.plot_quality`, `Mesh.plot_quality_histogram`, `chilplotting.render_image(backend="gpu")` |
 
 ---
 

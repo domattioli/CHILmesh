@@ -8,6 +8,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Opt-in field report for fort.14 writes (#311): `write_fort14(..., report=True)` and `CHILmesh.write_to_fort14(..., report=True)` set `mesh.last_fort14_write_report` to a `fort14_io.Fort14Report`. It lists a missing IBTYPEE or IBTYPE, a defaulted grid name or boundary block, and dropped file ids, barrier columns and nodestring segments. Default output and return values are unchanged. This completes #311; the read side shipped in 1.8.0.
+- `fast: bool = False` (keyword-only, last) on `CHILmesh.plot` and `chilplotting.plot` (#342). With `elem_color='none'`, `fast=True` draws the wireframe as a few compound paths (`PathPatch` artists in `ax.patches`) instead of one `LineCollection`; the same unique edges are drawn. Trade-offs: no `LineCollection.get_segments()` with one item per edge, one colour for all edges, no per-edge picking, and rasterised pixels can differ slightly from the default. The paths are split into chunks so Agg does not raise "Exceeded cell block limit"; rcParams are not touched. `fast=True` with a filled plot (`elem_color` other than `'none'`) raises `ValueError`. The default output is unchanged.
 
 ### Fixed
 - `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.

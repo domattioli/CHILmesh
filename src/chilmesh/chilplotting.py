@@ -43,6 +43,8 @@ import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.colors import BoundaryNorm, Normalize
+from matplotlib.patches import PathPatch
+from matplotlib.path import Path as _MplPath
 import os
 import warnings
 from importlib.util import find_spec
@@ -397,9 +399,61 @@ def axis_chilmesh(mesh, ax: Optional[plt.Axes] = None) -> plt.Axes:
     return configure_axes(mesh.points, ax=ax)
 
 
+# Edges per compound path on the ``fast=True`` wireframe. Agg rasterises a
+# path with codes in one piece (``agg.path.chunksize`` does not apply to it)
+# and raises "Exceeded cell block limit" when one path covers too many pixels,
+# so the edges are split here instead of changing the caller's rcParams.
+_FAST_WIREFRAME_CHUNK = 10_000
+
+
+def _plot_edges_compound(points: np.ndarray, edge_verts: np.ndarray, *,
+                         color="k", linewidth: float = 1.0,
+                         linestyle: str = "-",
+                         ax: Optional[plt.Axes] = None
+                         ) -> Tuple[plt.Figure, plt.Axes]:
+    """Draw edges as compound paths, ``_FAST_WIREFRAME_CHUNK`` edges each."""
+    fig, ax = _new_ax(ax)
+    points = np.asarray(points)
+    edge_verts = np.asarray(edge_verts)
+    chunk = max(1, int(_FAST_WIREFRAME_CHUNK))
+    for start in range(0, len(edge_verts), chunk):
+        ev = edge_verts[start:start + chunk]
+        verts = points[ev.ravel(), :2]  # (2m, 2): p1, p2, p1, p2, ...
+        codes = np.full(len(verts), _MplPath.LINETO, dtype=_MplPath.code_type)
+        codes[0::2] = _MplPath.MOVETO
+        ax.add_patch(PathPatch(_MplPath(verts, codes), fill=False,
+                               edgecolor=color, linewidth=linewidth,
+                               linestyle=linestyle))
+    ax.autoscale_view()
+    return fig, ax
+
+
 def plot(mesh, elem_ids=None, elem_color="none", edge_color="k",
-         linewidth=1.0, linestyle="-", ax=None) -> Tuple[plt.Figure, plt.Axes]:
-    """Plot the mesh. ``elem_color='none'`` → fast edge-only wireframe."""
+         linewidth=1.0, linestyle="-", ax=None, *,
+         fast: bool = False) -> Tuple[plt.Figure, plt.Axes]:
+    """Plot the mesh. ``elem_color='none'`` → edge-only wireframe.
+
+    Parameters
+    ----------
+    fast : bool, keyword-only, default False
+        Draw the wireframe as a few compound paths (``PathPatch`` artists in
+        ``ax.patches``) instead of one ``LineCollection`` with a segment per
+        edge. The same unique edges are drawn. Trade-offs:
+
+        - there is no ``LineCollection``, so no ``get_segments()`` with one
+          item per edge, no per-edge colour and no per-edge picking;
+        - ``edge_color`` must be a single colour;
+        - rasterised pixels can differ slightly from the default output.
+
+        Only the wireframe has this path: ``fast=True`` with
+        ``elem_color != 'none'`` raises ``ValueError``.
+    """
+    is_wireframe = isinstance(elem_color, str) and elem_color == "none"
+    if fast and not is_wireframe:
+        raise ValueError(
+            "fast=True draws the wireframe only; it needs elem_color='none' "
+            f"(got elem_color={elem_color!r})")
+
     if elem_ids is None:
         elem_ids = np.arange(mesh.n_elems)
     elif np.isscalar(elem_ids):
@@ -408,7 +462,13 @@ def plot(mesh, elem_ids=None, elem_color="none", edge_color="k",
     fig, ax = _new_ax(ax)
     axis_chilmesh(mesh, ax=ax)
 
-    if elem_color == "none":
+    if fast:
+        edges = mesh.elem2edge(elem_ids).flatten()
+        edges = np.unique(edges[edges >= 0])  # -1 pads a triangle's 4th slot
+        _plot_edges_compound(mesh.points, mesh.edge2vert(edges),
+                             color=edge_color, linewidth=linewidth,
+                             linestyle=linestyle, ax=ax)
+    elif elem_color == "none":
         edges = mesh.elem2edge(elem_ids).flatten()
         edges = np.unique(edges[edges >= 0])  # draw each shared edge once
         plot_edge(mesh, edges, color=edge_color, linewidth=linewidth,
