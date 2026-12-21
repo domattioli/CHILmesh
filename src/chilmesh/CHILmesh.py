@@ -6,7 +6,10 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._progress import track as _track
-from .fort14_io import _lead_int as _fort14_lead_int
+from .fort14_io import (
+    Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
+    _boundary_int, _lead_int as _fort14_lead_int,
+)
 
 import numpy as np
 from scipy.spatial import Delaunay, cKDTree
@@ -16,14 +19,18 @@ from copy import deepcopy
 
 __all__ = ['CHILmesh', 'write_fort14']
 
-# One-time warn state for the source-install pure-Python perf gap (#202).
+# One-time warn state for the pure-Python layerization path (#202).
 # When no compiled C++/Rust backend is present, layerization runs the
-# pure-Python path. It is linear in element count (~1s per 60k elems;
-# Block_O ~5k elems is ~0.2s) — slower than the compiled backend but not
-# catastrophic. Warn once, only for large meshes where the gap is material.
+# pure-Python path, which is linear in element count. Warn once, only
+# for meshes with at least _SLOW_PATH_ELEM_THRESHOLD elements.
 _SLOW_PATH_WARNED = False
 _ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
 _SLOW_PATH_ELEM_THRESHOLD = 50000
+_FIND_ELEMENT_K = 20          # nearest-centroid fast path of find_element
+_BARY_TOL = 1e-10             # barycentric slack, dimensionless
+_DEGENERATE_TOL = 1e-12       # |2*area| <= tol * (longest edge)^2 means a triangle contains nothing
+_REACH_PAD = 1e-6             # relative inflation of the reach radii in find_element's second pass
+_REACH_BIN_FACTOR = 4.0       # geometric width of one element-size class
 
 def _unique_in_order(row: np.ndarray) -> list:
     """Vertex IDs of one connectivity row without padding repeats, order kept."""
@@ -48,12 +55,12 @@ class CHILmesh(CHILmeshPlotMixin):
 
     Supports multiple file formats (ADCIRC `.fort.14`, SMS `.2dm`) and integrates
     with Valence catalog. Provides mesh analysis (layer structure, element
-    quality, interior angles), geometric operations (smoothing), and fast metadata
+    quality, interior angles), geometric operations (smoothing), and metadata
     queries for bulk loading.
 
     Key Features:
     - Element Types: Triangles, quads, and mixed-element meshes (padded convention)
-    - Fast Init: Optional layerization for <2s bulk loading (compute_layers=False)
+    - Init without layers: pass compute_layers=False to skip the layer peel
     - Metadata: Node count, element count, element type, bounding box (Valence compatible)
     - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
     - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
@@ -107,7 +114,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Load from Valence catalog:
             mesh = CHILmesh.from_admesh_domain(record)
 
-        Fast metadata query:
+        Metadata query:
             metadata = mesh.admesh_metadata()
             print(f"Nodes: {metadata['node_count']}, Type: {metadata['element_type']}")
 
@@ -262,6 +269,7 @@ class CHILmesh(CHILmeshPlotMixin):
             self.points = new_points
         else:
             raise ValueError("new_points must have 2 or 3 columns")
+        self._invalidate_spatial_indices()
 
     def __init__( self, connectivity: Opt[np.ndarray] = None, points: Opt[np.ndarray] = None, grid_name: Opt[str] = None, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None, build_spatial_indices: bool = True, validate: bool = True ) -> None:
         """
@@ -290,10 +298,12 @@ class CHILmesh(CHILmeshPlotMixin):
                 Combined with ``seed_boundary_kinds`` via intersection. ``None``
                 (default) applies no ibtype filter. Ignored when
                 ``compute_layers=False``. (#129)
-            build_spatial_indices: If False, skip KD-tree centroid and vertex spatial
-                index build (default: True). Set to False when downstream consumers need
-                only topology adjacencies and can skip the O(n log n) spatial indexing
-                overhead. (#204)
+            build_spatial_indices: If False, do not build the vertex and centroid KD-trees
+                during construction (default: True). They are then built by the first
+                spatial query (``find_element``, ``find_elements_in_radius``,
+                ``nearest_vertices``, ``nearest_elements``), which pays the one-time build
+                cost. Set to False when downstream consumers need only topology
+                adjacencies. (#204, #366)
             validate: If False, skip adjacency validation checks (default: True). Set to
                 False when consumer trusts mesh coherence and can skip validation overhead
                 on large meshes. (#204)
@@ -376,7 +386,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 for that consistency (enforced in ``__init__``).
             seed_boundary_kinds: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
             seed_ibtypes: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
-            build_spatial_indices: If False, skip spatial index build (default: True). (#204)
+            build_spatial_indices: If False, defer the spatial index build to the first spatial query (default: True). (#204, #366)
             validate: If False, skip adjacency validation (default: True). (#204)
         """
         if self.points is not None and self.connectivity_list is not None:
@@ -431,11 +441,9 @@ class CHILmesh(CHILmeshPlotMixin):
                     warnings.warn(
                         f"chilmesh: layerizing a {self.n_elems}-element mesh "
                         "on the pure-Python backend (no compiled C++/Rust extension "
-                        "found). The pure-Python path is linear in element count "
-                        "(~1s per 60k elements) but slower than the compiled backend; "
-                        "the gap grows with mesh size and repeated re-inits. Build the "
+                        "found). The pure-Python path is linear in element count. Build the "
                         "extension (pip install ./src/chilmesh_cpp) or pass "
-                        "compute_layers=False for fast metadata-only loading. Introspect "
+                        "compute_layers=False to skip the layer peel. Introspect "
                         "with chilmesh.backend_info(). See CHILmesh #202.",
                         UserWarning,
                         stacklevel=3,
@@ -705,7 +713,7 @@ class CHILmesh(CHILmeshPlotMixin):
         self.n_edges = n_edges
         edge2vert = unique_edges
 
-        elem2edge = np.zeros((n_elems, n_cols), dtype=int)
+        elem2edge = np.full((n_elems, n_cols), -1, dtype=int)  # -1 = padded slot (#343)
         elem2edge[elem_flat, slot_flat] = inverse
 
         edge2elem = np.full((n_edges, 2), -1, dtype=int)
@@ -869,7 +877,8 @@ class CHILmesh(CHILmeshPlotMixin):
                 If None, all elements are queried.
         
         Returns:
-            Array of edge indices for each element
+            Array of edge indices for each element. A slot without an edge
+            (the padded fourth slot of a triangle in a mixed mesh) holds -1.
         """
         if elem_ids is None:
             elem_ids = np.arange( self.n_elems )
@@ -1040,15 +1049,38 @@ class CHILmesh(CHILmeshPlotMixin):
         Clears ``self.adjacencies`` so that subsequent adjacency-dependent
         accesses raise rather than return stale data. Call ``rebuild_adjacencies()``
         before any further adjacency queries. Spatial indices and layer caches
-        are left untouched — invalidate them separately if needed.
+        are left untouched; spatial indices refresh automatically on the next
+        spatial query after a mesh edit.
         """
         self.adjacencies = {}
         self.n_edges = 0
 
     def _build_spatial_indices(self) -> None:
-        """Build KD-trees for fast spatial queries on vertices and element centroids."""
+        """Build KD-trees for fast spatial queries on vertices and element centroids.
+
+        Also drops the cached centroids and the reach structure used by
+        ``find_element`` so they are recomputed from the current mesh (#366).
+        """
         self._vertex_tree = cKDTree(self.points[:, :2])
         self._centroid_tree = cKDTree(self._get_centroids())
+        self._centroids_cache = None      # `centroids` recomputes on next access
+        self._reach_index = None          # built on the first find_element fallback query
+        self._spatial_dirty = False
+
+    def _invalidate_spatial_indices(self) -> None:
+        """Mark the KD-trees and cached centroids stale; the next spatial query rebuilds them."""
+        self._spatial_dirty = True
+        self._centroids_cache = None
+        self._reach_index = None
+
+    def _ensure_spatial_indices(self) -> None:
+        """Build or rebuild the KD-trees when missing, invalidated, or sized for another mesh."""
+        ct = getattr(self, '_centroid_tree', None)
+        vt = getattr(self, '_vertex_tree', None)
+        if (getattr(self, '_spatial_dirty', False) or ct is None or vt is None
+                or ct.n != self.connectivity_list.shape[0]
+                or vt.n != self.points.shape[0]):
+            self._build_spatial_indices()
 
     def _get_centroids(self) -> np.ndarray:
         """Compute element centroids (mean of vertex coordinates).
@@ -1064,23 +1096,46 @@ class CHILmesh(CHILmeshPlotMixin):
 
     @property
     def centroids(self) -> np.ndarray:
-        """Get element centroids (lazy computation)."""
-        if not hasattr(self, '_centroids_cache'):
-            self._centroids_cache = self._get_centroids()
-        return self._centroids_cache
+        """Get element centroids (lazy computation, recomputed after mesh edits)."""
+        c = getattr(self, '_centroids_cache', None)
+        if c is None or c.shape[0] != self.connectivity_list.shape[0]:
+            c = self._centroids_cache = self._get_centroids()
+        return c
 
     def _point_in_triangle(self, point: np.ndarray, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> bool:
-        """Check if point is inside triangle using barycentric coordinates."""
-        denom = (v1[1] - v2[1]) * (v0[0] - v2[0]) + (v2[0] - v1[0]) * (v0[1] - v2[1])
-        if abs(denom) < 1e-10:
+        """Check if point is inside triangle using barycentric coordinates.
+
+        A triangle whose twice-signed-area is within ``1e-12`` of ``(longest
+        edge)^2`` (a sliver, a zero-size row, or NaN coordinates) contains
+        nothing. The test is relative, so it does not depend on the units of the
+        coordinates (#365).
+        """
+        e1x, e1y = v0[0] - v2[0], v0[1] - v2[1]
+        e2x, e2y = v1[0] - v2[0], v1[1] - v2[1]
+        denom = e1x * e2y - e2x * e1y                      # 2 * signed area
+        scale = max(e1x * e1x + e1y * e1y, e2x * e2x + e2y * e2y,
+                    (e1x - e2x) ** 2 + (e1y - e2y) ** 2)   # longest edge squared
+        if not abs(denom) > _DEGENERATE_TOL * scale:       # also catches 0 and NaN
             return False
-        a = ((v1[1] - v2[1]) * (point[0] - v2[0]) + (v2[0] - v1[0]) * (point[1] - v2[1])) / denom
-        b = ((v2[1] - v0[1]) * (point[0] - v2[0]) + (v0[0] - v2[0]) * (point[1] - v2[1])) / denom
+        px, py = point[0] - v2[0], point[1] - v2[1]
+        a = (e2y * px - e2x * py) / denom
+        b = (e1x * py - e1y * px) / denom
         c = 1 - a - b
-        return a >= -1e-10 and b >= -1e-10 and c >= -1e-10
+        return a >= -_BARY_TOL and b >= -_BARY_TOL and c >= -_BARY_TOL
 
     def _point_in_quad(self, point: np.ndarray, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray, v3: np.ndarray) -> bool:
-        """Check if point is inside quad by checking two triangles."""
+        """Check if point is inside quad by checking two triangles.
+
+        The quad is split along v0-v2. When v1 or v3 is a reflex corner that
+        diagonal lies outside the quad, so the split is along v1-v3 instead (#374).
+        """
+        def side(a, b, p):
+            return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+        if (side(v0, v2, v1) * side(v0, v2, v3) > 0
+                and side(v1, v3, v0) * side(v1, v3, v2) < 0):
+            return (self._point_in_triangle(point, v1, v2, v3) or
+                    self._point_in_triangle(point, v1, v3, v0))
         return (self._point_in_triangle(point, v0, v1, v2) or
                 self._point_in_triangle(point, v0, v2, v3))
 
@@ -1093,30 +1148,85 @@ class CHILmesh(CHILmeshPlotMixin):
         else:
             return self._point_in_quad(point, verts[0], verts[1], verts[2], verts[3])
 
+    def _contains(self, point: np.ndarray, elem_id: int) -> bool:
+        """``_point_in_element`` that skips deleted (all-zero) rows."""
+        if np.all(self.connectivity_list[elem_id] == 0):
+            return False
+        return self._point_in_element(point, elem_id)
+
+    def _build_reach_index(self):
+        """Group elements by size for the exact fallback search of ``find_element`` (#365).
+
+        The reach of an element is the largest distance from its stored centroid to
+        one of its vertices; the centroid is a mean of the vertices, so every point
+        of the element lies within that distance of the centroid. Elements with reach
+        0 (tombstoned rows) are left out. The rest are grouped by
+        ``floor(log4(reach / smallest reach))`` and each group gets its own
+        centroid tree.
+        """
+        data = self._centroid_tree.data
+        verts = self.points[self.connectivity_list, :2]
+        reach = np.sqrt(((verts - data[:, None, :]) ** 2).sum(axis=2).max(axis=1))
+        live = np.flatnonzero(reach > 0)
+        levels = []
+        if live.size:
+            lev = np.floor(np.log(reach[live] / reach[live].min())
+                           / np.log(_REACH_BIN_FACTOR)).astype(np.intp)
+            for j in np.unique(lev):
+                ids = live[lev == j]
+                levels.append((cKDTree(data[ids]), ids, float(reach[ids].max())))
+        cmax = float(np.abs(data).max()) if data.size else 0.0
+        self._reach_index = (reach, levels, cmax)
+        return self._reach_index
+
     def find_element(self, point: np.ndarray) -> int:
         """
-        Find element containing point using KD-tree + barycentric check.
+        Find the element containing a point, in two passes.
+
+        Pass 1 tests the 20 elements with the nearest centroids (KD-tree order) and
+        returns the first that contains the point. If none does and the mesh has
+        more than 20 elements, pass 2 searches exactly: every element whose reach
+        (largest centroid-to-vertex distance) covers the point is tested, nearest
+        centroid first. Pass 2 keeps large elements next to much smaller ones from
+        being missed.
 
         Parameters:
             point: 2D coordinate [x, y]
 
         Returns:
-            Element ID if found, -1 if point is outside mesh
+            Element ID (``int``) of the containing element with the nearest centroid;
+            boundary points count as inside. -1 when no element contains the point.
 
         Example:
             >>> elem_id = mesh.find_element(np.array([0.5, 0.5]))
         """
+        self._ensure_spatial_indices()
         point = np.asarray(point)
-        _, candidates = self._centroid_tree.query(point, k=min(20, self.n_elems))
+        n = self._centroid_tree.n
+        k = min(_FIND_ELEMENT_K, n)
+        _, cand = self._centroid_tree.query(point, k=k)
         # k=1 returns a bare scalar (Python int or numpy int); normalise to 1-D.
-        candidates = np.atleast_1d(candidates)
-        for elem_id in candidates:
-            # Skip deleted elements (marked as all zeros)
-            elem = self.connectivity_list[elem_id]
-            if np.all(elem == 0):
-                continue
-            if self._point_in_element(point, elem_id):
-                return int(elem_id)
+        cand = np.atleast_1d(cand)
+        for e in cand:
+            if self._contains(point, e):
+                return int(e)
+        if k == n:
+            return -1
+        reach, levels, cmax = self._reach_index or self._build_reach_index()
+        slack = 8 * np.spacing(max(cmax, float(np.abs(point[:2]).max())))
+        hits = [ids[h] for tree, ids, rmax in levels
+                if (h := tree.query_ball_point(point, rmax * (1 + _REACH_PAD) + slack))]
+        if not hits:
+            return -1
+        ids = np.concatenate(hits)
+        data = self._centroid_tree.data
+        d = np.hypot(data[ids, 0] - point[0], data[ids, 1] - point[1])
+        keep = d <= reach[ids] * (1 + _REACH_PAD) + slack
+        ids, d = ids[keep], d[keep]
+        tested = {int(e) for e in cand}
+        for e in ids[np.lexsort((ids, d))]:                # nearest centroid first, then id
+            if int(e) not in tested and self._contains(point, e):
+                return int(e)
         return -1
 
     def find_elements_in_radius(self, point: np.ndarray, radius: float) -> np.ndarray:
@@ -1135,6 +1245,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         if radius < 0:
             raise ValueError(f"radius must be >= 0, got {radius}")
+        self._ensure_spatial_indices()
         point = np.asarray(point)
         elem_ids = self._centroid_tree.query_ball_point(point, radius)
         return np.array(elem_ids, dtype=int)
@@ -1157,6 +1268,7 @@ class CHILmesh(CHILmeshPlotMixin):
         k = min(k, self.n_verts)
         if k <= 0:
             return np.array([], dtype=int)
+        self._ensure_spatial_indices()
         _, vert_ids = self._vertex_tree.query(point, k=k)
         if k == 1:
             return np.array([vert_ids], dtype=int)
@@ -1180,6 +1292,7 @@ class CHILmesh(CHILmeshPlotMixin):
         k = min(k, self.n_elems)
         if k <= 0:
             return np.array([], dtype=int)
+        self._ensure_spatial_indices()
         _, elem_ids = self._centroid_tree.query(point, k=k)
         if k == 1:
             return np.array([elem_ids], dtype=int)
@@ -1499,8 +1612,13 @@ class CHILmesh(CHILmeshPlotMixin):
             aspect_ratio (default): 2 * inradius / circumradius, range [0, 1].
                 1 = equilateral, 0 = degenerate.
             min_angle: The minimum interior angle across all angles in the element (radians).
-                Range [0, pi/3] for non-degenerate triangles.
+                Range [0, pi/3] for triangles, [0, pi/2] for quads.
             max_angle: The maximum interior angle across all angles in the element (radians).
+
+        A quad is scored on all four vertices, as ``chilmesh.element_quality``
+        does: ``aspect_ratio`` is the lower value of triangles (v0, v1, v2) and
+        (v0, v2, v3); the angle metrics use the four corner angles, each in
+        [0, pi]. Before 1.10.0 a quad was scored as the triangle (v0, v1, v2). (#344)
 
         Parameters:
             metric: Quality metric to compute. One of 'aspect_ratio', 'min_angle', 'max_angle'.
@@ -1526,7 +1644,33 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.array([elem_ids])
         elem_ids = np.asarray(elem_ids, dtype=int)
 
-        tri = self.connectivity_list[elem_ids][:, :3]  # triangles only for now
+        rows = self.connectivity_list[elem_ids]
+        out = self._tri_quality(rows[:, :3], metric)
+        if rows.shape[1] == 4:
+            quad = ~self._padded_tri_mask(rows)
+            if quad.any():
+                q = rows[quad]
+                if metric == "aspect_ratio":
+                    out[quad] = np.minimum(out[quad], self._tri_quality(q[:, [0, 2, 3]], metric))
+                else:
+                    ang = np.radians(self._corner_angles(self.points[q, :2]))
+                    out[quad] = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        return out
+
+    @staticmethod
+    def _padded_tri_mask(rows: np.ndarray) -> np.ndarray:
+        """True for 4-column rows that repeat a vertex (padded triangles, deleted rows)."""
+        return (
+            (rows[:, 0] == rows[:, 1])
+            | (rows[:, 1] == rows[:, 2])
+            | (rows[:, 2] == rows[:, 3])
+            | (rows[:, 3] == rows[:, 0])
+            | (rows[:, 0] == rows[:, 2])
+            | (rows[:, 1] == rows[:, 3])
+        )
+
+    def _tri_quality(self, tri: np.ndarray, metric: str) -> np.ndarray:
+        """``element_quality`` metric for vertex-id triples ``tri`` of shape (n, 3)."""
         v0 = self.points[tri[:, 0], :2]
         v1 = self.points[tri[:, 1], :2]
         v2 = self.points[tri[:, 2], :2]
@@ -1541,7 +1685,7 @@ class CHILmesh(CHILmeshPlotMixin):
         lb = np.sqrt(_dot(b, b))
         lc = np.sqrt(_dot(c, c))
         if metric == "aspect_ratio":
-            qualities = np.zeros(len(elem_ids))
+            qualities = np.zeros(len(tri))
             s = (la + lb + lc) / 2
             d2 = v2 - v0
             area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
@@ -1597,14 +1741,7 @@ class CHILmesh(CHILmeshPlotMixin):
             quad_mask = np.zeros(len(elem_ids), dtype=bool)
         else:
             rows = self.connectivity_list[elem_ids]
-            tri_mask = (
-                (rows[:, 0] == rows[:, 1])
-                | (rows[:, 1] == rows[:, 2])
-                | (rows[:, 2] == rows[:, 3])
-                | (rows[:, 3] == rows[:, 0])
-                | (rows[:, 0] == rows[:, 2])
-                | (rows[:, 1] == rows[:, 3])
-            )
+            tri_mask = self._padded_tri_mask(rows)
             quad_mask = ~tri_mask
 
         # Calculate interior angles
@@ -1775,7 +1912,8 @@ class CHILmesh(CHILmeshPlotMixin):
         return report
 
     @classmethod
-    def read_from_gr3(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
+    def read_from_gr3(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None,
+                      *, _stacklevel: int = 2) -> "CHILmesh":
         """Read a SCHISM ``hgrid.gr3`` file (see :meth:`write_to_gr3`).
 
         Non-sequential node and element ids are mapped to positions and kept
@@ -1786,7 +1924,8 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         from . import gr3_io
 
-        return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+        return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                               _stacklevel=_stacklevel + 1)
 
     def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False, _progress=None) -> bool:
         """
@@ -1985,6 +2124,9 @@ class CHILmesh(CHILmeshPlotMixin):
             saved_grid_name = self.grid_name
             optimized = optimize_with_admesh_truss(self, sdf, size_fn=size_fn)
             self.__dict__.update(optimized.__dict__)
+            # The optimized mesh may carry no trees, and the update keeps this
+            # mesh's old centroid cache: make the next query rebuild (#366).
+            self._invalidate_spatial_indices()
             # In-place smooth preserves mesh identity: the internal truss mesh is
             # unnamed, so __dict__.update would clobber grid_name to None. Restore
             # it so a named mesh keeps its name across smoothing (matches copy()).
@@ -2331,14 +2473,7 @@ class CHILmesh(CHILmeshPlotMixin):
             return all_indices, np.array([], dtype=int)
         elif n_cols == 4:
             rows = self.connectivity_list
-            tri_mask = (
-                (rows[:, 0] == rows[:, 1])
-                | (rows[:, 1] == rows[:, 2])
-                | (rows[:, 2] == rows[:, 3])
-                | (rows[:, 3] == rows[:, 0])
-                | (rows[:, 0] == rows[:, 2])
-                | (rows[:, 1] == rows[:, 3])
-            )
+            tri_mask = self._padded_tri_mask(rows)
             all_indices = np.arange(len(rows))
             return all_indices[tri_mask], all_indices[~tri_mask]
         else:
@@ -2774,6 +2909,7 @@ class CHILmesh(CHILmeshPlotMixin):
         # Rebuild adjacencies (invalidates layers)
         self._build_adjacencies()
         self.layers = {}  # Clear layers since mesh changed
+        self._invalidate_spatial_indices()
 
         return new_elem_id
 
@@ -2834,6 +2970,7 @@ class CHILmesh(CHILmeshPlotMixin):
         # Rebuild adjacencies (will create new valid indices)
         self._build_adjacencies()
         self.layers = {}  # Clear layers
+        self._invalidate_spatial_indices()
 
     def pinch_points(self, width_threshold: float = 0.5) -> List[int]:
         """
@@ -3053,7 +3190,7 @@ class CHILmesh(CHILmeshPlotMixin):
             raise ValueError(f"Unrecognized file format: {suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
     @classmethod
-    def load(cls, filename: str, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, *, limits=None) -> "CHILmesh":
+    def load(cls, filename: str, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, *, limits=None, strict: bool = True) -> "CHILmesh":
         """
         Load a mesh from a file.
 
@@ -3065,13 +3202,20 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_layers: If False, skip layerization for fast init.
             compute_adjacencies: Forwarded to the reader. (#192)
             limits: ``chil_io.ChilLimits`` for a `.chil` file; ignored otherwise.
+            strict: Forwarded to ``read_from_fort14`` (`.14`, `.fort14`) and
+                ``read_from_2dm`` (`.2dm`); ignored for `.chil` and `.gr3`,
+                which are always strict. Default True raises on a short
+                element row or a non-integer node id; False reads the old
+                lossy way and warns. (#364)
 
         Returns:
             A CHILmesh instance.
 
         Raises:
             FileNotFoundError: If the file does not exist.
-            ValueError: If the file format is not recognized.
+            ValueError: If the file format is not recognized, or a `.14` or
+                `.2dm` file has a malformed element row (``Fort14ParseError``
+                for fort.14, a subclass of ``ValueError``).
 
         Example:
             >>> mesh = CHILmesh.load("input.14")
@@ -3085,11 +3229,14 @@ class CHILmesh(CHILmeshPlotMixin):
             return chil_io.load_chil(path, compute_layers=compute_layers,
                                      compute_adjacencies=compute_adjacencies, limits=limits)
         if path.suffix in (".14", ".fort14"):
-            return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+            return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                        strict=strict, _stacklevel=3)
         elif path.suffix == ".2dm":
-            return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+            return cls.read_from_2dm(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                     strict=strict, _stacklevel=3)
         elif path.suffix == ".gr3":
-            return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
+            return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                     _stacklevel=3)
         else:
             raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
 
@@ -3144,7 +3291,8 @@ class CHILmesh(CHILmeshPlotMixin):
         self.write_to_2dm(filename)
 
     @classmethod
-    def read_from_2dm(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
+    def read_from_2dm(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None,
+                      *, strict: bool = True, _stacklevel: int = 2) -> "CHILmesh":
         """
         Read mesh from SMS 2dm format.
 
@@ -3152,14 +3300,23 @@ class CHILmesh(CHILmeshPlotMixin):
             filename: Path to the 2dm file.
             compute_layers: If False, skip layerization for fast init.
             compute_adjacencies: See :meth:`read_from_fort14`. (#192)
+            strict: If True (default), an ``E3T`` or ``E4Q`` card with fewer
+                than 3 or 4 node ids, a node id that is not an integer on an
+                element card, or a numeric but non-integer token on an ``NS``
+                card raises ``ValueError`` naming the line. Integer-valued
+                forms (``3.0``, ``1e0``) are accepted. If False, the old
+                lossy read is kept (short cards pad, ``1.9`` reads 1) and one
+                :class:`~chilmesh.fort14_io.LenientParseWarning` names the
+                first defect. (#364)
 
         Node ids need not run 1..N. Elements and ``NS`` strings are remapped
         through the ids in file order; when the ids are not 1..N the file ids
         are kept in ``source_node_ids`` / ``source_element_ids``.
 
         Raises:
-            ValueError: duplicate node id, or an element or nodestring that
-                references an unknown node id.
+            ValueError: duplicate node id, an element or nodestring that
+                references an unknown node id, or (``strict=True``) a short
+                element card or a non-integer node id.
 
         Returns:
             A CHILmesh instance. ``NS`` nodestring cards fill
@@ -3176,22 +3333,41 @@ class CHILmesh(CHILmeshPlotMixin):
         has_tri = False
         has_quad = False
 
+        notes = None if strict else []
+
+        def _card_ids(parts, n, ln):
+            # Node ids of an E3T/E4Q card (#364). Strict: arity and integer checks.
+            ids = parts[2:2 + n]
+            lead = f"2dm line {ln}: "
+            if len(ids) != n:
+                msg = f"{lead}{parts[0]} element {parts[1]} needs {n} node ids, found {len(ids)}"
+                if notes is None:
+                    raise ValueError(msg)
+                notes.append(msg)
+            try:
+                return [_int_token(x, "node id", notes, ctx=f"element {parts[1]} has ", lead=lead)
+                        for x in ids]
+            except ValueError as e:
+                if notes is None:
+                    raise ValueError(f"{lead}{e}") from None
+                raise
+
         with open(filename, encoding='utf-8') as f:
-            for line in f:
+            for ln, line in enumerate(f, 1):
                 parts = line.split()
                 if not parts:
                     continue
                 if parts[0] == 'E3T':
                     # E3T: elem_id n1 n2 n3 material_id
                     # Take only vertex indices (parts[2:5]), skip material_id
-                    vertices = [int(float(x)) for x in parts[2:5]]
+                    vertices = _card_ids(parts, 3, ln)
                     elems.append(vertices)
                     elem_ids.append(int(parts[1]))
                     has_tri = True
                 elif parts[0] == 'E4Q':
                     # E4Q: elem_id n1 n2 n3 n4 material_id
                     # Take only vertex indices (parts[2:6]), skip material_id
-                    vertices = [int(float(x)) for x in parts[2:6]]
+                    vertices = _card_ids(parts, 4, ln)
                     elems.append(vertices)
                     elem_ids.append(int(parts[1]))
                     has_quad = True
@@ -3204,13 +3380,21 @@ class CHILmesh(CHILmeshPlotMixin):
                     # NS: up to 10 node ids per card; a negative id ends the string.
                     for tok in parts[1:]:
                         try:
-                            v = int(float(tok))
+                            float(tok)
                         except ValueError:
-                            break
+                            break  # a name or comment after the node ids
+                        try:
+                            v = _int_token(tok, "node id", notes, ctx="nodestring has ",
+                                           lead=f"2dm line {ln}: ")
+                        except ValueError as e:
+                            if notes is not None:
+                                break  # old behaviour: nan ends the card
+                            raise ValueError(f"2dm line {ln}: {e}") from None
                         if v < 0:
                             cur_ns.append(-v)
                             strings.append(cur_ns)
                             cur_ns = []
+                            break  # the rest (e.g. a string id) is not node ids (#373)
                         else:
                             cur_ns.append(v)
                 # all other cards (BEG, GM, BCP, MAT, ...) are ignored
@@ -3261,6 +3445,7 @@ class CHILmesh(CHILmeshPlotMixin):
             for ns in strings if len(ns) >= 2
         ]
         _set_source_ids(mesh, node_src, elem_src)
+        _warn_lenient("2dm", notes, _stacklevel)
         return mesh
 
     @classmethod
@@ -3272,6 +3457,8 @@ class CHILmesh(CHILmeshPlotMixin):
         *,
         _progress=None,
         report: bool = False,
+        strict: bool = True,
+        _stacklevel: int = 2,
     ) -> "CHILmesh":
         """
         Read mesh from ADCIRC fort.14 format.
@@ -3291,6 +3478,18 @@ class CHILmesh(CHILmeshPlotMixin):
                 The report covers reads only: it says what this reader
                 missed, defaulted or dropped, and nothing about what a
                 write would emit. (#311)
+            strict: If True (default), an element row that lists fewer node
+                ids than it declares, or a node id that is not an integer,
+                raises :class:`~chilmesh.fort14_io.Fort14ParseError` naming
+                the line and element. Integer-valued float forms (``3.0``,
+                ``1e0``) are accepted, tokens after the declared node count
+                are ignored, and the arity is not limited to 3 or 4. If
+                False, the old lossy read is kept (a short row is padded,
+                ``1.9`` reads 1) and one
+                :class:`~chilmesh.fort14_io.LenientParseWarning` names the
+                first defect; a clean file warns nothing. A fractional IBTYPE
+                or IBTYPEE token reads as ``None`` with a ``UserWarning`` when
+                strict, and truncates when not. (#364)
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
@@ -3303,16 +3502,21 @@ class CHILmesh(CHILmeshPlotMixin):
         Raises:
             ValueError: duplicate node id, or an element or boundary that
                 references an unknown node id.
+            Fort14ParseError: (``strict=True``) a short element row or a
+                non-integer node id. A subclass of ``ValueError``.
         """
         filename = Path(filename)
         with open(filename, encoding='utf-8') as f:
             lines = f.readlines()
+        notes = None if strict else []
         mesh = cls._from_fort14_lines(
-            lines, compute_layers, compute_adjacencies, _progress=_progress)
+            lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
+            _warn_path=filename, _stacklevel=_stacklevel + 1)
+        _warn_lenient("fort.14", notes, _stacklevel)
         if report:
             from .fort14_io import _build_report, read_fort14_raw
             try:
-                raw = read_fort14_raw(filename)
+                raw = read_fort14_raw(filename, strict=strict, _stacklevel=None)
                 mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
             except Exception as e:  # the report must never fail a load that succeeded
                 from .fort14_io import Fort14Report, Fort14ReportEntry
@@ -3329,8 +3533,16 @@ class CHILmesh(CHILmeshPlotMixin):
         compute_adjacencies: Opt[bool] = None,
         *,
         _progress=None,
+        notes: Opt[list] = None,
+        _warn_path=None,
+        _stacklevel: int = 3,
     ) -> "CHILmesh":
-        """Build a mesh from the lines of a fort.14 file (private)."""
+        """Build a mesh from the lines of a fort.14 file (private).
+
+        ``notes=None`` is the strict read (#364). A list selects the lenient
+        read and collects the defects it tolerates. With ``_warn_path`` set, a
+        boundary block that ends early warns once, naming that path (#364).
+        """
         i = 0
         grid_name = lines[i].strip(); i += 1
         parts = lines[i].split(); i += 1
@@ -3346,7 +3558,7 @@ class CHILmesh(CHILmeshPlotMixin):
             if order is not None:
                 pts = pts[order]
             _t.tick(n_verts)
-            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids)
+            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
             _t.tick(n_elems)
             elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
             if elem_src is not None:
@@ -3361,9 +3573,12 @@ class CHILmesh(CHILmeshPlotMixin):
             build_spatial_indices=False,  # built once below (#340)
         )
 
+        if _warn_path is not None:
+            _warn_truncated_boundary(lines, i, _warn_path, _stacklevel)
+
         # --- parse boundary segments (#129) ---
         boundary_segments, boundaries_present = _read_fort14_boundary_segments(
-            lines, i, (pos, n_verts))
+            lines, i, (pos, n_verts), notes, _warn_path, _stacklevel)
 
         mesh.boundary_segments = boundary_segments
         mesh.boundaries_present = boundaries_present
@@ -3529,7 +3744,8 @@ def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = 
 
 
 def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
-                              pos: Opt[dict] = None, ids_out: Opt[list] = None) -> tuple:
+                              pos: Opt[dict] = None, ids_out: Opt[list] = None,
+                              notes: Opt[list] = None) -> tuple:
     """Parse ``n_elems`` element rows starting at line ``i``.
 
     Triangles are padded to 4 columns (``[v0, v1, v2, v0]``) only when the
@@ -3550,6 +3766,10 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         given, element node ids are looked up in it (ids need not run 1..N).
     ids_out : list, optional
         Receives the element ids in file order.
+    notes : list, optional
+        ``None`` (default) is the strict read (#364). A list selects the
+        lenient read: a short row is padded and a fractional id truncated as
+        before, and each defect is appended to ``notes``.
 
     Returns
     -------
@@ -3558,6 +3778,9 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
 
     Raises
     ------
+    Fort14ParseError
+        Strict read only: a row lists fewer node ids than it declares, or a
+        node id is not an integer. Integer-valued floats (``3.0``) pass.
     ValueError
         If any element references an unknown node id (with ``pos``: an id not
         in the file; without it: an id < 1 or > n_verts).
@@ -3575,10 +3798,24 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
         elem_id = int(p[0])
         n_verts_elem = int(p[1])
         slc = p[2:2 + n_verts_elem]
+        if len(slc) != n_verts_elem:  # i is now the 1-based line number of this row
+            msg = (f"fort.14 line {i}: element {elem_id} declares {n_verts_elem} nodes, "
+                   f"found {len(slc)}")
+            if notes is None:
+                raise Fort14ParseError(msg)
+            notes.append(msg)
         try:
             node_ids_1based = [int(x) for x in slc]
         except ValueError:  # e.g. "3.0"
-            node_ids_1based = [int(float(x)) for x in slc]
+            try:
+                node_ids_1based = [
+                    _int_token(x, "node id", notes, ctx=f"element {elem_id} has ",
+                               lead=f"fort.14 line {i}: ")
+                    for x in slc]
+            except ValueError as e:
+                if notes is None:
+                    raise Fort14ParseError(f"fort.14 line {i}: {e}") from None
+                raise
         elem_ids.append(elem_id)
         if pos is not None:
             node_ids_1based = [_lookup_id(pos, n_verts, nid, f"element {elem_id}", "fort.14")
@@ -3622,7 +3859,7 @@ def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NM
     pos, n_verts = nmap
     nodes = []
     for _ in range(n_seg):
-        nid = int(lines[i].split()[0])
+        nid, _toks = _boundary_int(lines, i, "boundary node id")
         nodes.append(_lookup_id(pos, n_verts, nid, "boundary", "fort.14"))
         i += 1
     return nodes, i
@@ -3647,43 +3884,46 @@ def _quad_corners_ok(px, py) -> bool:
 
 
 def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
-                               nmap: tuple = _NO_NMAP) -> int:
+                               nmap: tuple = _NO_NMAP, notes: Opt[list] = None) -> int:
     """Parse the NOPE block, appending to ``segments``; returns the next index.
 
     Sets ``state["present"]`` once the NOPE/NBOU header has been seen so the
     caller can report it even if a later row is malformed.
     """
-    nope = int(lines[i].split()[0]); i += 1
-    int(lines[i].split()[0]); i += 1  # total_nope (not used)
+    nope, _ = _boundary_int(lines, i, "NOPE count"); i += 1
+    _boundary_int(lines, i, "NOPE total-node count"); i += 1  # not used
     state["present"] = True  # NOPE/NBOU block physically present (#259)
     for _ in range(nope):
-        hdr = lines[i].split(); i += 1
-        n_seg = int(hdr[0])
-        ibtype = _fort14_lead_int(hdr, 1)  # IBTYPEE (#309, #334)
+        n_seg, hdr = _boundary_int(lines, i, "segment node count"); i += 1
+        ibtype = _fort14_lead_int(hdr, 1, notes)  # IBTYPEE (#309, #334)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "open", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP) -> int:
+def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP,
+                               notes: Opt[list] = None) -> int:
     """Parse the NBOU block, appending to ``segments``; returns the next index."""
-    nbou = int(lines[i].split()[0]); i += 1
-    int(lines[i].split()[0]); i += 1  # total_nbou (not used)
+    nbou, _ = _boundary_int(lines, i, "NBOU count"); i += 1
+    _boundary_int(lines, i, "NBOU total-node count"); i += 1  # not used
     for _ in range(nbou):
-        hdr = lines[i].split(); i += 1
-        n_seg = int(hdr[0])
-        ibtype = _fort14_lead_int(hdr, 1)
+        n_seg, hdr = _boundary_int(lines, i, "segment node count"); i += 1
+        ibtype = _fort14_lead_int(hdr, 1, notes)
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
-def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP) -> tuple:
+def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
+                                   notes: Opt[list] = None, path=None,
+                                   stacklevel: int = 1) -> tuple:
     """Parse the NOPE/NBOU block into boundary-segment dicts.
 
-    A missing block (``IndexError``) leaves the segments read so far; a
-    non-numeric row (``ValueError``) warns and likewise keeps what was read.
-    Both paths are deliberate: legacy meshes have no boundary block.
+    A missing block leaves the list empty without a warning, because legacy
+    meshes have none. A block that ends early keeps the segments read so far;
+    ``_warn_truncated_boundary`` reports it. A malformed row keeps the segments
+    before it and warns with the line number, the parse error and what was
+    kept (#346). ``stacklevel`` counts from the caller of this helper.
 
     Returns
     -------
@@ -3693,16 +3933,20 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP) 
     segments: list = []
     state = {"present": False}
     try:
-        i = _read_fort14_open_segments(lines, i, segments, state, nmap)
-        _read_fort14_flow_segments(lines, i, segments, nmap)
+        i = _read_fort14_open_segments(lines, i, segments, state, nmap, notes)
+        _read_fort14_flow_segments(lines, i, segments, nmap, notes)
     except IndexError:
-        pass  # Boundary section absent (legacy mesh) — leave segments empty
+        pass  # file ended: no block (legacy mesh), or a truncated one
     except _MeshIdError:
         raise  # duplicate/unknown node id is a hard error, not a skipped block
-    except ValueError:
+    except ValueError as e:
+        n_open = sum(s["kind"] == "open" for s in segments)
+        where = f"{path}: " if path is not None else ""
         warnings.warn(
-            "Malformed boundary section in fort.14 file; skipping boundary section",
-            UserWarning
+            f"{where}Malformed boundary section in fort.14 file: {e}. Kept the "
+            f"{len(segments)} segments before it ({n_open} open, "
+            f"{len(segments) - n_open} flow); the rest of the section is skipped.",
+            UserWarning, stacklevel=stacklevel + 1
         )
     return segments, state["present"]
 

@@ -102,9 +102,16 @@ def test_land_header_comment_only(tmp_path):
     assert raw.flow_boundaries[0].ibtype is None
 
 
-def test_glued_numeric_token_warns(tmp_path):
+def test_glued_comment_after_ibtype(tmp_path):
     p = tmp_path / "v.14"
     p.write_text(_variant("2 0!c"))
+    assert _read(p).boundary_segments[0]["ibtype"] == 0  # #346: comment stripped first
+    assert read_fort14_raw(p).open_boundaries[0].ibtype == 0
+
+
+def test_glued_numeric_token_warns(tmp_path):
+    p = tmp_path / "v.14"
+    p.write_text(_variant("2 0x"))
     with pytest.warns(UserWarning, match="not an integer IBTYPE"):
         m = CHILmesh.read_from_fort14(p)
     assert m.boundary_segments[0]["ibtype"] is None

@@ -5,7 +5,7 @@
 <h1 align="center">CHILmesh</h1>
 
 <p align="center">
-  <strong>2D mesh I/O, layer peel, smoothing, and quality analysis for triangular, quadrilateral, and mixed-element hydrodynamic meshes; C++ backend 8.6× to 14.8× faster than Python on full init, depending on mesh and machine.</strong>
+  <strong>2D mesh I/O, layer peel, smoothing, and quality analysis for triangular, quadrilateral, and mixed-element hydrodynamic meshes.</strong>
 </p>
 
 <p align="center">
@@ -42,11 +42,7 @@
 
 ## 1. Status & Roadmap
 
-**Current release: 1.9.0 (2026-12-12); see [CHANGELOG](CHANGELOG.md).** The v1.x API is stable; downstream projects can pin `chilmesh>=1.0,<2`. CHILmesh reads and writes ADCIRC, SMS and Gmsh meshes, peels concentric element layers, smooths and measures quality on triangular, quadrilateral and mixed meshes, and offers an optional C++ backend. On the 531,680-element ENPAC2003 mesh, full initialization takes 1.44 s in C++ against 12.30 s in Python (8.6×; method in [`docs/BENCHMARK.md`](docs/BENCHMARK.md)).
-
-- The C++ extension alone (half-edge build, adjacency and peel) runs 14.1× faster than the Python full init on the 531,680-element ENPAC2003 mesh (0.61 s against 8.59 s).
-- End-to-end `CHILmesh(...)` construction on ENPAC2003 gains 1.31× (6.58 s against 8.59 s). The Python-side vertex dictionaries, adjacency validation and spatial index still run in Python.
-
+**Current release: 1.10.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** The v1.x API is stable; downstream projects can pin `chilmesh>=1.0,<2`. CHILmesh reads and writes ADCIRC, SMS and Gmsh meshes, peels concentric element layers, smooths and measures quality on triangular, quadrilateral and mixed meshes, and offers an optional C++ backend.
 
 - **Now:** a native `.chil` container format ([#201](https://github.com/domattioli/CHILmesh/issues/201)); benchmarks against competing mesh libraries ([#301](https://github.com/domattioli/CHILmesh/issues/301)).
 - **Next:** MCP server tools ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a streaming GPU mesh view ([#167](https://github.com/domattioli/CHILmesh/issues/167)); a full-lifecycle benchmark on the STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
@@ -95,7 +91,7 @@ from chilmesh import Mesh
 mesh = Mesh.read_from_fort14("ocean.14")          # ADCIRC grid, boundaries preserved
 mesh.smooth_mesh(method="fem", acknowledge_change=True)
 quality, angles, stats = mesh.elem_quality()      # per-element skew quality
-elem = mesh.find_element(np.array([-75.2, 35.1]))  # O(log n) point location
+elem = mesh.find_element(np.array([-75.2, 35.1]))  # KD-tree candidate search, then exact containment test
 mesh.write_to_fort14("ocean_smoothed.14")
 ```
 
@@ -148,10 +144,10 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 ## 6. Limitations
 
 - **Two-dimensional only.** Vertices carry a z value, but topology, quality and smoothing operate in the plane.
-- **A plain install runs at Python speed.** Add the `[cpp]` extra for the C++ backend.
+- **The default install is pure Python.** The `[cpp]` extra adds the C++ backend for the half-edge build, adjacency and layer peel; vertex dictionaries, adjacency validation and the spatial index stay in Python.
 - **The GPU renderer is experimental**, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
 - **Smoothing does not change topology**, and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
-- **Benchmarks are single-machine medians of three runs.** Ratios between backends are the reproducible quantity.
+- **Timings in [`docs/BENCHMARK.md`](docs/BENCHMARK.md) are single-machine records for the versions named there**, not claims about the current release.
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
@@ -159,7 +155,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 
 - [`docs/API.md`](docs/API.md): API reference, capabilities table, registry errors
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): adjacency tables, backends
-- [`docs/BENCHMARK.md`](docs/BENCHMARK.md): benchmark method, tables, figures
+- [`docs/BENCHMARK.md`](docs/BENCHMARK.md): historical timing records and method
 - [`docs/CONCEPTS.md`](docs/CONCEPTS.md): layers, medial axis, skeleton; extra limitations
 - [`tests/TESTING.md`](tests/TESTING.md): pytest markers and parity tests
 
@@ -172,7 +168,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 ```bibtex
 @software{mattioli_chilmesh,
   author = {Mattioli, Dominik O. and Kubatko, Ethan J.},
-  title = {{CHILmesh}: a fast 2D mesh library for triangular, quadrilateral, and mixed-element grids},
+  title = {{CHILmesh}: a 2D mesh library for triangular, quadrilateral, and mixed-element grids},
   year = {2026}, publisher = {Zenodo}, version = {1.5.0},
   doi = {10.5281/zenodo.20263853}, url = {https://github.com/domattioli/CHILmesh}
 }

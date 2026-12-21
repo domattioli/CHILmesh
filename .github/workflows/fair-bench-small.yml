@@ -41,7 +41,7 @@ jobs:
           # Mount is owned by the runner uid; container runs as root. Without
           # this git reports "dubious ownership" and chilmesh_git_sha is unknown.
           docker exec "$NAME" git config --global --add safe.directory /workspace
-          docker exec "$NAME" bash -c 'cat /proc/self/cgroup; nproc; free -b | head -2; uname -r'
+          docker exec "$NAME" bash -c 'cat /proc/self/cgroup; nproc --all; free -b | head -2; uname -r'
 
       - name: Prepare, preflight and run
         env:

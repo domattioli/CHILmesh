@@ -11,7 +11,7 @@
 Most existing code keeps working with CHILmesh v1.0.0+; `CHILmesh` is still importable. The one exception is v1.4.0, which renamed several symbols without aliases. Read [v1.4.0 Breaking Renames](#-v140-breaking-renames-187) before you widen a `chilmesh` pin.
 
 - The `Mesh` alias is the preferred idiom since v1.0.0. Adopt it when convenient.
-- The optional C++ backend gives a 46× speedup with bit-identical output.
+- The optional C++ backend produces output bit-identical to the Python backend.
 - This guide is for developers of downstream research projects.
 
 > **⚠️ v1.4.0 breaks existing code.** The #187 lexicon
@@ -90,7 +90,7 @@ layers = peel()
 
 **No**, apart from the v1.4.0 renames above. Existing code works without modification.
 
-You should update eventually. The benefits are better performance (1.5x improvement), clearer code (bridge adapters), better error messages, and new quality metrics.
+You should update eventually. The benefits are clearer code (bridge adapters), better error messages, and new quality metrics.
 
 Migration timeline:
 
@@ -111,8 +111,8 @@ mesh = Mesh.read_from_fort14("ocean.14")
 
 `Mesh` is an alias for `CHILmesh` with no behaviour change. Existing imports work through the v1.x series. A `DeprecationWarning` lands in v1.1.0. Removal comes no earlier than v2.0.0.
 
-### Optional C++ Acceleration
-Heavy initialization workloads can opt into the bundled C++ half-edge extension. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`, 36 parametrized cases).
+### Optional C++ Backend
+Initialization can opt into the bundled C++ half-edge extension. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`, 36 parametrized cases).
 
 ```python
 import chilmesh
@@ -120,14 +120,9 @@ chilmesh.backend_info()
 # {'available': ['cpp', 'rust', 'python'], 'selected': 'cpp', ...}
 ```
 
-On WNAT_Hagen (52,774 verts · 98,365 elements):
-- Python full init: 3.21 s
-- C++ full init: **0.069 s** (46×)
-- C++ skeletonization in isolation: **0.033 s vs Python 2.20 s (66×)**
+Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `cpp`, or `rust`). When it is unset, CHILmesh selects the first available backend (order: C++ → Rust → Python).
 
-Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `cpp`, or `rust`). When it is unset, CHILmesh selects the fastest available backend (order: C++ → Rust → Python).
-
-> **Downstream note:** the **Rust** backend is **frozen**. It stays output-equivalent but gets no further development. Build **C++** for acceleration.
+> **Downstream note:** the **Rust** backend is **frozen**. It stays output-equivalent but gets no further development. Use **C++** as the compiled backend.
 > See [`RUST_EVALUATION.md`](RUST_EVALUATION.md).
 
 ### New Public Surface (cumulative since v0.4.1)
@@ -137,6 +132,13 @@ Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `c
 - `CHILmesh.ccw_edges_around_vert(vert_id)`: counter-clockwise edge walk (#133).
 - `compute_adjacencies` kwarg on the constructor and `read_from_fort14` / `read_from_2dm` / `from_admesh_domain` (#134).
 - `chilmesh.backend_info()`: runtime backend introspection.
+
+### v1.10.0: strict fort.14 and 2dm element rows (#364)
+Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.
+- `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` now reject a short element row (fewer node ids than declared) and a node id that is not an integer (`1.9`). Before, the row was padded or the id truncated and the mesh loaded with wrong geometry.
+- The new errors are `fort14_io.Fort14ParseError` (fort.14) and `ValueError` (2dm). `Fort14ParseError` subclasses `ValueError`, so `except ValueError` keeps working. The message names the line and the element.
+- `3.0`, `1e0` and tokens after the declared node count are still accepted. Calls with a path plus keywords need no change.
+- To read an old bad file as before, pass `strict=False`. It warns once with `fort14_io.LenientParseWarning`. A clean file read with `strict=False` warns nothing.
 
 ### Guarantees
 - The public API is frozen under semver. Breaking changes require a v2.x bump.
@@ -166,8 +168,8 @@ mesh = CHILmesh.read_from_fort14("domain.fort.14")
 def get_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0:
             neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0:
@@ -187,8 +189,8 @@ mesh = CHILmesh.read_from_fort14("domain.fort.14")
 def get_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0:
             neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0:
@@ -333,7 +335,7 @@ Replace verbose patterns with adapter methods, one at a time:
 ```bash
 python -m cProfile -s cumtime your_script.py > profile.txt
 ```
-Compare the profile before and after the upgrade. Bridge adapters often run faster than manual patterns.
+Compare the profile before and after the upgrade.
 
 ---
 
@@ -346,8 +348,8 @@ Compare the profile before and after the upgrade. Bridge adapters often run fast
 def get_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0:
             neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0:
@@ -487,7 +489,7 @@ edges = mesh.get_vertex_edges(v)
 
 ### Performance Issues
 
-**Problem:** Code runs slower after the upgrade. This is rare; it should run faster.
+**Problem:** Code runs slower after the upgrade.
 
 1. Verify that you run 0.2.0 or later:
    ```python
@@ -522,10 +524,10 @@ edges = mesh.get_vertex_edges(v)
 Not from 0.2.0 alone; CHILmesh 0.2.0 is backward compatible and all existing APIs work unchanged. Version 1.4.0 is the exception: see [v1.4.0 Breaking Renames](#-v140-breaking-renames-187).
 
 **Q: Should I use the bridge adapters?**
-Optional but recommended. Code becomes clearer and often runs faster. Adopt them at your own pace.
+Optional but recommended. Code becomes clearer. Adopt them at your own pace.
 
 **Q: What if I need old behavior?**
-Stay on v0.1.1. Upgrading is recommended for the performance benefits.
+Stay on v0.1.1. Upgrading is recommended.
 
 **Q: Can I mix old and new code?**
 Yes. Old patterns and bridge adapters work in the same codebase during migration.

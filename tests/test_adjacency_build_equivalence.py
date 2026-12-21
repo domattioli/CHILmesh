@@ -6,6 +6,7 @@ import pytest
 
 from chilmesh import CHILmesh
 import _legacy_reference as ref
+import _reference_1_10 as ref110
 
 
 def _bare(conn, pts):
@@ -60,7 +61,7 @@ def _compare(conn, pts, validate=True):
     new = _bare(conn, pts)
     old = _bare(conn, pts)
     new._build_adjacencies(validate=validate)
-    ref.build_adjacencies(old, validate=validate)
+    ref110.build_adjacencies(old, validate=validate)
     _assert_same(new, old)
     return new
 

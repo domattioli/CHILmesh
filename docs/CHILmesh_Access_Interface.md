@@ -55,7 +55,7 @@ def edge2vert(self, edge_ids: Optional[Union[int, List[int], np.ndarray]]) -> np
 def elem2edge(self, elem_ids: Optional[Union[int, List[int], np.ndarray]]) -> np.ndarray:
     """
     Get edge IDs for elements. Returns ndarray[3|4] (scalar) or ndarray[m, 3|4] (array).
-    Triangles padded to 4 columns (repeated vertex in col 3). O(1) per element.
+    In mixed meshes the fourth column of a triangle is -1 (no edge); skip negative ids. O(1) per element.
     
     >>> edges = mesh.elem2edge(0)  # 3 or 4 edge IDs
     """
@@ -122,12 +122,16 @@ Meshes come through Valence.
 
 ```python
 @staticmethod
-def read_from_fort14(full_file_name: Path, compute_layers: bool = True) -> "CHILmesh":
-    """Load from ADCIRC .fort.14. Raises FileNotFoundError, ValueError."""
+def read_from_fort14(full_file_name: Path, compute_layers: bool = True, compute_adjacencies=None, *,
+                     report: bool = False, strict: bool = True) -> "CHILmesh":
+    """Load from ADCIRC .fort.14. Raises FileNotFoundError, ValueError (Fort14ParseError
+    for a short element row or a non-integer node id unless strict=False)."""
 
 @staticmethod
-def read_from_2dm(full_file_name: Path, compute_layers: bool = True) -> "CHILmesh":
-    """Load from SMS .2dm. Raises FileNotFoundError, ValueError."""
+def read_from_2dm(full_file_name: Path, compute_layers: bool = True, compute_adjacencies=None, *,
+                  strict: bool = True) -> "CHILmesh":
+    """Load from SMS .2dm. Raises FileNotFoundError, ValueError (a short E3T/E4Q card or a
+    non-integer node id unless strict=False)."""
 
 @staticmethod
 def from_admesh_domain(record, compute_layers: bool = True) -> "CHILmesh":
@@ -201,8 +205,8 @@ coords = mesh.points[0:10]
 def get_element_neighbors(mesh, elem_id):
     neighbors = set()
     edges = mesh.elem2edge(elem_id)
-    for edge_id in edges:
-        e1, e2 = mesh.edge2elem(edge_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot
+        e1, e2 = mesh.edge2elem(edge_id)[0]
         if e1 == elem_id and e2 >= 0: neighbors.add(e2)
         elif e2 == elem_id and e1 >= 0: neighbors.add(e1)
     return neighbors

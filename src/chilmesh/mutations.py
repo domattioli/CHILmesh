@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import numpy as np
 from typing import Optional as Opt, Tuple
-from .CHILmesh import CHILmesh
+from .CHILmesh import CHILmesh, _DEGENERATE_TOL
 from .mesh_topology import quad_from_tri_pair
+
+# Relative length below which a swap's new diagonal counts as zero length: the
+# diagonal over the longest pairwise distance of the four vertices. (#365)
+_SWAP_DIAGONAL_TOL = 1e-10
 
 
 class MutableMesh:
@@ -334,7 +338,7 @@ class MutableMesh:
         # Incremental O(1) adjacency patch; KD-trees deferred (marked dirty).
         self._patch_swap_adjacency(edge_id, int(v0), int(v1), int(v2), int(v3),
                                    int(elem_a_id), int(elem_b_id))
-        self.mesh._spatial_dirty = True
+        self.mesh._invalidate_spatial_indices()
         self._validate_invariants()
         return new_elem_ids
 
@@ -573,7 +577,12 @@ class MutableMesh:
                 [survivor if int(v) == removed else int(v) for v in conn[eid]]
             )
             after = self._element_signed_area(after_row)
-            if (before > 0 and after <= 1e-12) or (before < 0 and after >= -1e-12):
+            # The cutoff scales with the element's size (longest pairwise
+            # distance squared), not with a fixed area, so small coordinates
+            # are not refused. (#365)
+            floor = _DEGENERATE_TOL * self._max_sq_dist(
+                self.mesh.points[self._distinct_verts(conn[eid]), :2]) / 2.0
+            if (before > 0 and not after > floor) or (before < 0 and not after < -floor):
                 raise RuntimeError(
                     f"collapse_edge({edge_id}) would invert element {eid}; aborted"
                 )
@@ -615,18 +624,14 @@ class MutableMesh:
             row = self.mesh.connectivity_list[eid]
             if int(row[0]) < 0:
                 continue
-            seen: list = []
-            pts: list = []
-            for v in row:
-                vi = int(v)
-                if vi < 0 or vi in seen:
-                    continue
-                seen.append(vi)
-                pts.append(new_xy if vi == vert_id else self.mesh.points[vi, :2])
+            seen = self._distinct_verts(row)
+            pts = [new_xy if vi == vert_id else self.mesh.points[vi, :2] for vi in seen]
             if len(pts) < 3:
                 continue
             area = self._polygon_signed_area(np.array(pts))
-            if area <= 1e-12:
+            # Relative to the element's size before the move. (#365)
+            floor = _DEGENERATE_TOL * self._max_sq_dist(self.mesh.points[seen, :2]) / 2.0
+            if not area > floor:
                 raise RuntimeError(
                     f"move_boundary_node({vert_id}) would invert element {eid}; aborted"
                 )
@@ -731,7 +736,6 @@ class MutableMesh:
                 break
         if n_swapped > 0:
             self.mesh._build_spatial_indices()
-            self.mesh._spatial_dirty = False
         return n_swapped
 
     def repeel_local(
@@ -998,7 +1002,7 @@ class MutableMesh:
         Reuses ``old_eid`` slot for the new edge (no array resizing). Updates:
         Edge2Vert, EdgeMap, Vert2Edge, Edge2Elem (for 3 affected edges),
         Vert2Elem (4 vertices), Elem2Edge (2 elements).  KD-trees are NOT
-        rebuilt here — caller must set ``mesh._spatial_dirty = True``.
+        rebuilt here — caller must call ``mesh._invalidate_spatial_indices()``.
         """
         adj = self.mesh.adjacencies
         edge_map = adj['EdgeMap']
@@ -1047,6 +1051,7 @@ class MutableMesh:
         n_cols = conn.shape[1]
         for elem_id in (ea, eb):
             row = conn[elem_id]
+            adj['Elem2Edge'][elem_id] = -1  # padded slots stay -1 (#343)
             n_v = 3 if n_cols == 3 or int(row[2]) == int(row[3 if n_cols == 4 else 2]) else 4
             for i in range(n_v):
                 va, vb = int(row[i]), int(row[(i + 1) % n_v])
@@ -1084,8 +1089,11 @@ class MutableMesh:
 
         denom = dot00 * dot11 - dot01 * dot01
 
-        # Check for degenerate triangle (zero or near-zero area)
-        if abs(denom) < 1e-12:
+        # Check for degenerate triangle (zero or near-zero area). The test is
+        # relative to the longest edge, so it does not depend on coordinate units.
+        cross = v1[0] * v0[1] - v1[1] * v0[0]
+        scale = max(dot00, dot11, float(np.dot(v0 - v1, v0 - v1)))
+        if not abs(cross) > _DEGENERATE_TOL * scale:
             raise RuntimeError(
                 f"Point {point} cannot be validated against degenerate triangle (zero area)"
             )
@@ -1167,16 +1175,21 @@ class MutableMesh:
         p2 = self.mesh.points[v2, :2]
         p3 = self.mesh.points[v3, :2]
 
+        # Both tests are relative to the size of the configuration, so a mesh
+        # with small coordinates is not refused. (#365)
+        quad = np.array([p0, p1, p2, p3])
+
         # Check new diagonal has non-zero length
-        diag_len = np.linalg.norm(p3 - p2)
-        if diag_len < 1e-10:
+        diag_sq = float(np.dot(p3 - p2, p3 - p2))
+        if not diag_sq > _SWAP_DIAGONAL_TOL ** 2 * self._max_sq_dist(quad):
             return False
 
         # Check neither new triangle has zero area
-        area1 = abs(self._signed_area(p0, p2, p3))
-        area2 = abs(self._signed_area(p1, p2, p3))
-
-        return area1 > 1e-10 and area2 > 1e-10
+        for tri in (np.array([p0, p2, p3]), np.array([p1, p2, p3])):
+            area = abs(self._signed_area(tri[0], tri[1], tri[2]))
+            if not area > 0.5 * _DEGENERATE_TOL * self._max_sq_dist(tri):
+                return False
+        return True
 
     def _swap_edge_internal(
         self, elem_a_id: int, elem_b_id: int, v0: int, v1: int, v2: int, v3: int
@@ -1199,7 +1212,7 @@ class MutableMesh:
         edge_a = elem2edge_all[elem_a]
         edge_b = elem2edge_all[elem_b]
 
-        shared = set(edge_a) & set(edge_b)
+        shared = (set(edge_a) & set(edge_b)) - {-1}  # -1 = padded slot (#343)
         return list(shared)[0] if shared else None
 
     def _merge_elements_internal(
@@ -1227,6 +1240,23 @@ class MutableMesh:
         self.mesh.connectivity_list[elem_b, :] = [-1, -1, -1, -1]
 
         return elem_a
+
+    @staticmethod
+    def _max_sq_dist(pts: np.ndarray) -> float:
+        """Largest squared distance between two of the (n, 2) points; the size
+        scale of the degeneracy guards (#365). NaN input gives NaN."""
+        d = pts[:, None, :] - pts[None, :, :]
+        return float((d * d).sum(axis=2).max())
+
+    @staticmethod
+    def _distinct_verts(row) -> list:
+        """Distinct non-negative vertex ids of an element row, in order."""
+        out: list = []
+        for v in row:
+            vi = int(v)
+            if vi >= 0 and vi not in out:
+                out.append(vi)
+        return out
 
     @staticmethod
     def _polygon_signed_area(pts: np.ndarray) -> float:
@@ -1280,7 +1310,8 @@ class MutableMesh:
                     self.mesh.points[b, :2],
                     self.mesh.points[c, :2],
                 )
-                if area <= 1e-12:
+                if not area > 0.5 * _DEGENERATE_TOL * self._max_sq_dist(
+                        self.mesh.points[[a, b, c], :2]):
                     ok = False
                     break
                 tris.append((a, b, c))

@@ -1,4 +1,4 @@
-"""element_quality (#335): vectorised result equals the frozen legacy loop."""
+"""element_quality (#335, #344): vectorised result equals the reference loop."""
 from __future__ import annotations
 
 import warnings
@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import _legacy_reference as legacy
+import chilmesh
+import _reference_1_10 as ref110
 from _fixture_names import FIXTURE_NAMES, _load
 from chilmesh import CHILmesh
 
@@ -19,7 +20,7 @@ def _check(mesh, metric, elem_ids=None):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         new = mesh.element_quality(metric, elem_ids)
-    old = legacy.element_quality(mesh, metric, elem_ids)
+    old = ref110.element_quality(mesh, metric, elem_ids)
     assert new.dtype == np.float64
     assert new.shape == old.shape
     np.testing.assert_allclose(new, old, rtol=1e-12, atol=0)
@@ -49,16 +50,24 @@ def test_quad_and_mixed_golden(gname, metric):
     _check(m, metric)
 
 
-def test_quad_scored_as_triangle_pinned():
-    pts = np.array([[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]], float)
-    m = CHILmesh(np.array([[0, 1, 2, 3]]), pts, compute_layers=False)
-    # triangle (v0, v1, v2) = right triangle 2 x 1
-    la, lb, lc = 2.0, 1.0, np.sqrt(5.0)
-    s = (la + lb + lc) / 2
-    area = 1.0
-    expect = 2 * (area / s) / ((la * lb * lc) / (4 * area))
-    np.testing.assert_allclose(m.element_quality(), [expect], rtol=1e-12)
-    np.testing.assert_allclose(m.element_quality("max_angle"), [np.pi / 2], rtol=1e-12)
+def test_quad_uses_fourth_vertex():
+    """#344: quads that differ only in v3 score differently."""
+    pts = np.array([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0.5, 1.8, 0]], float)
+    m = CHILmesh(np.array([[0, 1, 2, 3], [0, 1, 2, 4]]), pts, compute_layers=False)
+    lo, hi = m.element_quality("min_angle"), m.element_quality("max_angle")
+    np.testing.assert_allclose([lo[0], hi[0]], [np.pi / 2] * 2, rtol=1e-12)
+    assert lo[1] < lo[0] and hi[1] > hi[0]
+    ar = m.element_quality()
+    assert ar[1] < ar[0]
+
+
+@pytest.mark.parametrize("metric", METRICS)
+@pytest.mark.parametrize("gname", ["quad", "mixed"])
+def test_quads_match_standalone(gname, metric):
+    """#344: the method and ``chilmesh.element_quality`` agree on quads."""
+    m = CHILmesh.read_from_fort14(GOLDEN / f"{gname}.fort14", compute_layers=False)
+    want = chilmesh.element_quality(m.points, m.connectivity_list, metric)
+    np.testing.assert_allclose(m.element_quality(metric), want, rtol=1e-12)
 
 
 def _degenerate_mesh():

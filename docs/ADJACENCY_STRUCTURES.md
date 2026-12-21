@@ -20,7 +20,7 @@ All structures stored in `mesh.adjacencies`:
 
 **Edge2Vert**: `ndarray[n_edges, 2]`; maps edge ID → `[v_min, v_max]` (canonical, always sorted); access: `v1, v2 = mesh.edge2vert(edge_id)`
 
-**Elem2Edge**: `ndarray[n_elems, 3|4]`; maps element ID → edge IDs; triangles: 3 edges (col 3 unused); quads: 4 edges; all edge IDs valid [0, n_edges)
+**Elem2Edge**: `ndarray[n_elems, 3|4]`; maps element ID → edge IDs; triangles: 3 edges (col 3, if present, is -1); quads: 4 edges; every other entry is a valid edge ID in [0, n_edges)
 
 **Edge2Elem**: `ndarray[n_edges, 2]`; maps edge ID → `[elem1, elem2]`; elem2 = -1 for boundary; access: `elem1, elem2 = mesh.edge2elem(edge_id)`
 
@@ -52,8 +52,8 @@ for elem_id in elems:
 ```python
 edges = mesh.elem2edge(elem_id)
 neighbors = set()
-for edge_id in edges:
-    elem1, elem2 = mesh.edge2elem(edge_id)
+for edge_id in edges[edges >= 0]:  # -1 = padded slot
+    elem1, elem2 = mesh.edge2elem(edge_id)[0]
     if elem1 == elem_id:
         if elem2 >= 0: neighbors.add(elem2)
     else:

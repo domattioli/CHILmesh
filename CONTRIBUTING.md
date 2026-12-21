@@ -109,3 +109,13 @@ This policy prevents branch sprawl and keeps the history clean. A PR reviews eve
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the architecture and the layerization boundary.
 - [tests/TESTING.md](tests/TESTING.md) has test markers, backend setup, and parity tests.
 - Open issues track backlog items and known limitations.
+
+## Repository layout
+
+- `src/chilmesh/`: package. `src/chilmesh_cpp/`: C++ backend sources.
+- `tests/`: pytest suite. `tests/benchmarks/`: benchmark tests. `benchmarks/competitors/`: competitor benchmark harness.
+- `docs/ARCHITECTURE.md`: architecture and the layerization boundary. `tests/TESTING.md`: markers and parity tests.
+
+## Related repositories
+
+ADMESH (generator; owns `fort.14` reference and `admesh.Mesh`, see ADMESH ADR-001), QuADMESH (quad preparation and tri-to-quad), Valence (mesh registry; `chilmesh.registry` client), SegmentAnyMesh (selection on top of CHILmesh).

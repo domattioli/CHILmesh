@@ -37,6 +37,8 @@ import zipfile
 import zlib
 from typing import Any
 
+from .fort14_io import _boundary_tokens, _int_token
+
 _UNSET_UMASK: int | None = None
 _MAX_JSON_DEPTH = 64
 
@@ -643,7 +645,7 @@ class _Fort14Scanner:
             p = ln.decode("utf-8").split()
             elem_id = int(p[0])
             k = int(p[1])
-            ids = [int(float(x)) for x in p[2:2 + k]]
+            ids = [_int_token(x, "node id") for x in p[2:2 + k]]  # #364
         except (ValueError, IndexError, OverflowError):
             raise ChilFormatError("fort14-parse", "bad fort.14 element row") from None
         if k not in (3, 4):
@@ -682,7 +684,7 @@ class _Fort14Scanner:
         keeping the segments it parsed before it stops.
         """
         try:
-            tok = ln.decode("utf-8").split()
+            tok = _boundary_tokens(ln.decode("utf-8"))  # #346
             st = self._b
             if st == 0:
                 self._blocks_left = int(tok[0])

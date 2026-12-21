@@ -43,7 +43,7 @@ from chilmesh.bridge import (
 
 ### File I/O methods
 
-#### `read_from_fort14(path: Path, compute_layers: bool = True) -> CHILmesh`
+#### `read_from_fort14(path: Path, compute_layers: bool = True, compute_adjacencies=None, *, report: bool = False, strict: bool = True) -> CHILmesh`
 **Stability:** Stable | **Complexity:** O(n log n)
 
 Loads a mesh from an ADCIRC `.fort.14` file.
@@ -52,6 +52,9 @@ Loads a mesh from an ADCIRC `.fort.14` file.
 
 - `path`: the fort.14 file path.
 - `compute_layers`: if False, the method skips skeletonization (fast bulk loading).
+- `strict`: if True (default), an element row that lists fewer node ids than it declares, or a node id that is not an integer (`1.9`, `nan`, `x`), raises `Fort14ParseError` naming the line, the element and the counts or token. Integer-valued forms (`3.0`, `1e0`) are accepted, tokens after the declared node count are ignored, and the plain reader does not limit the row to 3 or 4 nodes. If False, the old lossy read is kept (a short row is padded, `1.9` reads 1) and one `chilmesh.fort14_io.LenientParseWarning` names the first defect; a clean file warns nothing. (#364)
+
+**Raises:** `Fort14ParseError` (a `ValueError`) for the cases above; `ValueError` for a duplicate or unknown node id.
 
 ```python
 mesh = CHILmesh.read_from_fort14(Path("mesh.fort.14"))
@@ -60,10 +63,10 @@ mesh_fast = CHILmesh.read_from_fort14(Path("mesh.fort.14"), compute_layers=False
 
 ---
 
-#### `read_from_2dm(path: Path, compute_layers: bool = True) -> CHILmesh`
+#### `read_from_2dm(path: Path, compute_layers: bool = True, compute_adjacencies=None, *, strict: bool = True) -> CHILmesh`
 **Stability:** Stable | **Complexity:** O(n log n)
 
-Loads a mesh from an SMS `.2dm` file.
+Loads a mesh from an SMS `.2dm` file. With `strict=True` (default) an `E3T` or `E4Q` card with too few node ids, a non-integer node id, or a numeric non-integer token on an `NS` card raises `ValueError` naming the line. `strict=False` keeps the old lossy read and emits one `LenientParseWarning`. (#364)
 
 ---
 
@@ -136,7 +139,7 @@ all_verts = mesh.edge2vert()
 #### `elem2edge(elem_ids: Optional[int|List[int]]) -> np.ndarray`
 **Stability:** Stable | **Complexity:** O(m)
 
-Returns an array of shape (m, 3|4) with the edge IDs of the specified elements (None = all).
+Returns an array of shape (m, 3|4) with the edge IDs of the specified elements (None = all). In a mixed mesh the padded fourth slot of a triangle holds -1; skip negative ids.
 
 ---
 
@@ -325,10 +328,10 @@ The `.chil` container and `chilmesh.chil_io` are experimental. The stability gua
 
 ```python
 CHILmesh.save(self, filename, *, crs: str | None = None, limits: ChilLimits | None = None) -> None
-CHILmesh.load(filename, compute_layers: bool = True, compute_adjacencies: bool | None = None, *, limits: ChilLimits | None = None) -> CHILmesh
+CHILmesh.load(filename, compute_layers: bool = True, compute_adjacencies: bool | None = None, *, limits: ChilLimits | None = None, strict: bool = True) -> CHILmesh
 ```
 
-The `.chil` suffix is matched case-insensitively. For a `.chil` target, `crs=None` records `"unknown"`; `crs` is a label and is never used to transform coordinates. A non-`None` `crs` with another suffix raises `ValueError`. `limits` is ignored for `.14`, `.fort14` and `.2dm`.
+The `.chil` suffix is matched case-insensitively. For a `.chil` target, `crs=None` records `"unknown"`; `crs` is a label and is never used to transform coordinates. A non-`None` `crs` with another suffix raises `ValueError`. `limits` is ignored for `.14`, `.fort14` and `.2dm`. `strict` is forwarded to `read_from_fort14` for `.14` and `.fort14` and to `read_from_2dm` for `.2dm`; it is ignored for `.chil` and `.gr3`, which are always strict.
 
 ### `chilmesh.chil_io`
 
@@ -381,6 +384,10 @@ Every method in this document is stable through v1.0:
 |-----------|-------|-----------|
 | `ValueError` | Index out of range | Verify index in valid range |
 | `ValueError` | Invalid parameter | Check enum/type constraints |
+| `fort14_io.Fort14ParseError` (a `ValueError`) | A fort.14 element row lists fewer node ids than it declares, or a count or node id is not an integer (#364) | Fix the file, or read with `strict=False` |
+| `fort14_io.LenientParseWarning` (a `UserWarning`) | A `strict=False` read of fort.14 or 2dm accepted malformed values (#364) | Fix the file; the mesh may not match it |
+| `fort14_io.TruncatedBoundaryWarning` (a `UserWarning`) | A fort.14 or gr3 boundary block ends before the rows its header declares; the mesh loads with the rows present (#364) | Fix the file |
+| `UserWarning` "Malformed boundary section" | A fort.14 boundary row holds no integer; the message names the line and the segments kept (#346). `read_fort14_raw` and the gr3 reader raise instead | Fix the row |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
 | `IOError` | File not found | Verify file path exists |
 
@@ -444,7 +451,7 @@ while len(boundary) > 4:
 | Smoothing | Balendran direct FEM; Zhou-Shimada angle-based; ADMESH spring-based truss against a signed distance function; plain Laplacian. FEM, angle-based and truss accept an optional target size function. Boundary nodes fixed, topology unchanged, mixed meshes accepted | `Mesh.smooth_mesh(method=...)`, `Mesh.smooth` |
 | Mutation | 13 topology operations: split triangle, split edge, split boundary edge, swap edge, merge elements, remove vertex, collapse edge, insert vertex, move boundary node, split triangles, topological smoothing, local re-peel, layer diff | `chilmesh.mutations` |
 | Boundary editing | Advancing-front element addition, boundary-loop removal, pinch-point detection in narrow channels | `Mesh.add_advancing_front_element`, `Mesh.remove_boundary_loop`, `Mesh.pinch_points` |
-| Spatial queries | Point-in-element, radius search, k-nearest vertices, all O(log n) after a one-time index | `Mesh.find_element`, `Mesh.find_elements_in_radius`, `Mesh.nearest_vertices` |
+| Spatial queries | Point-in-element, radius search and k-nearest vertices by KD-tree candidate search. The index is built once, at construction or on the first query, and is refreshed after mesh edits | `Mesh.find_element`, `Mesh.find_elements_in_radius`, `Mesh.nearest_vertices` |
 | Geometry | Haversine distance, convex hull, Hausdorff distance, antimeridian-aware bounding boxes | `chilmesh.geometry` |
 | Interop | ADMESH domain adapter and truss warm start; renumbering-tolerant node matching between two meshes with nodal-field deltas | `Mesh.from_admesh_domain`, `chilmesh.admesh_warmstart`, `match_nodes` |
 | Plotting | Mesh, per-element quality map, matched-colormap quality histogram, layer paths; experimental GPU rendering through the `[gpu]` extra | `Mesh.plot`, `Mesh.plot_quality`, `Mesh.plot_quality_histogram`, `chilplotting.render_image(backend="gpu")` |

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import numpy as np
 
+from .fort14_io import _int_token
+
 
 class Fort13ParseError(ValueError):
     """Raised when parsing a fort.13 file encounters an error."""
@@ -109,8 +111,12 @@ def _parse_f13_attribute_meta(lines: list, line_idx: int) -> tuple:
     return attr, line_idx + 1
 
 
-def _parse_f13_data_row(line: str, attr: NodalAttribute, num_nodes: int) -> tuple:
-    """Parse one nondefault row into ``(0-based node id, values)``."""
+def _parse_f13_data_row(line: str, attr: NodalAttribute, num_nodes: int, where: str = "") -> tuple:
+    """Parse one nondefault row into ``(0-based node id, values)``.
+
+    The node id must be an integer; integer-valued float forms (``3.0``) are
+    accepted, ``1.9`` is not. ``where`` prefixes that error, e.g. ``"f.13 line 9: "`` (#364).
+    """
     tokens = line.split()
     if len(tokens) != 1 + attr.values_per_node:
         raise Fort13ParseError(
@@ -120,7 +126,7 @@ def _parse_f13_data_row(line: str, attr: NodalAttribute, num_nodes: int) -> tupl
 
     try:
         # Convert 1-based node id to 0-based
-        node_id_1based = int(float(tokens[0]))
+        node_id_1based = _int_token(tokens[0], "node id", ctx=where)
         node_id = node_id_1based - 1
 
         if not (0 <= node_id < num_nodes):
@@ -135,9 +141,13 @@ def _parse_f13_data_row(line: str, attr: NodalAttribute, num_nodes: int) -> tupl
 
 
 def _parse_f13_data_block(
-    lines: list, line_idx: int, attributes: list, num_nodes: int
+    lines: list, line_idx: int, attributes: list, num_nodes: int,
+    path=None, linenos=None,
 ) -> int:
     """Parse one attribute data block into the matching attribute.
+
+    ``path`` and ``linenos`` (file line number of each entry of ``lines``) let
+    a bad node id name the file and line (#364).
 
     Returns the index of the first line after the block.
     """
@@ -164,7 +174,8 @@ def _parse_f13_data_block(
     for _ in range(num_nondefault):
         if line_idx >= len(lines):
             raise Fort13ParseError(f"fort.13 data row missing for '{attr_name}'")
-        node_id, values = _parse_f13_data_row(lines[line_idx], attr_obj, num_nodes)
+        where = f"{path} line {linenos[line_idx]}: " if path is not None and linenos else ""
+        node_id, values = _parse_f13_data_row(lines[line_idx], attr_obj, num_nodes, where)
         attr_obj.nondefault[node_id] = values
         line_idx += 1
     return line_idx
@@ -182,14 +193,17 @@ def read_fort13(filename: str | Path) -> Fort13:
         Fort13 object with parsed attributes
 
     Raises:
-        Fort13ParseError: If file is malformed
+        Fort13ParseError: If file is malformed, or a node id is not an integer
+            (``1.9``; integer-valued forms such as ``3.0`` are accepted). The
+            message names the file and line. (#364)
     """
     filename = Path(filename)
     with open(filename, 'r', encoding='utf-8') as f:
-        lines = [line.strip() for line in f]
+        numbered = [(n, line.strip()) for n, line in enumerate(f, 1)]
 
-    # Skip blank lines
-    lines = [line for line in lines if line]
+    # Skip blank lines, remembering each kept line's number in the file
+    linenos = [n for n, line in numbered if line]
+    lines = [line for _, line in numbered if line]
 
     grid_name, num_nodes, num_attrs = _parse_f13_header(lines)
 
@@ -200,7 +214,7 @@ def read_fort13(filename: str | Path) -> Fort13:
         attributes.append(attr)
 
     for _ in range(num_attrs):
-        line_idx = _parse_f13_data_block(lines, line_idx, attributes, num_nodes)
+        line_idx = _parse_f13_data_block(lines, line_idx, attributes, num_nodes, filename, linenos)
 
     return Fort13(
         grid_name=grid_name,
