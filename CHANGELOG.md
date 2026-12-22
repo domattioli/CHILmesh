@@ -6,6 +6,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- `mesh.adjacencies["Vert2Edge"]`, `["Vert2Elem"]` and `["EdgeMap"]` keep their data in compact arrays, so building adjacency and layers needs less memory on large meshes (#380). The two vertex tables are still `dict` instances with `set` values, and in-place edits still last; the set of a vertex is built when it is first read. `values()`, `items()` or a loop over `table[v]` builds every set. `get_vertex_edges` and `get_vertex_elements` do not store sets.
+
 ### Added
 - Opt-in field report for fort.14 writes (#311): `write_fort14(..., report=True)` and `CHILmesh.write_to_fort14(..., report=True)` set `mesh.last_fort14_write_report` to a `fort14_io.Fort14Report`. It lists a missing IBTYPEE or IBTYPE, a defaulted grid name or boundary block, and dropped file ids, barrier columns and nodestring segments. Default output and return values are unchanged. This completes #311; the read side shipped in 1.8.0.
 - `fast: bool = False` (keyword-only, last) on `CHILmesh.plot` and `chilplotting.plot` (#342). With `elem_color='none'`, `fast=True` draws the wireframe as a few compound paths (`PathPatch` artists in `ax.patches`) instead of one `LineCollection`; the same unique edges are drawn. Trade-offs: no `LineCollection.get_segments()` with one item per edge, one colour for all edges, no per-edge picking, and rasterised pixels can differ slightly from the default. The paths are split into chunks so Agg does not raise "Exceeded cell block limit"; rcParams are not touched. `fast=True` with a filled plot (`elem_color` other than `'none'`) raises `ValueError`. The default output is unchanged.

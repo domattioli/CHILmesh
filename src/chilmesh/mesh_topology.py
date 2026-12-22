@@ -5,18 +5,103 @@ from __future__ import annotations
 from typing import Dict, Tuple, Optional
 import numpy as np
 
+from ._compact_tables import as_index, offsets, smallest_int
+
 
 class EdgeMap:
-    """Hash-based edge lookup for O(1) edge ID queries.
+    """Edge ID lookup by vertex pair.
 
-    Stores edges in canonical form (v1, v2) where v1 < v2 to ensure
-    consistent lookups regardless of vertex order.
+    Edges are stored in canonical form (v1, v2) where v1 < v2, so lookups do not
+    depend on vertex order. A map built from a mesh keeps its edges in arrays
+    grouped by the smaller vertex, and later edits in a small dict (#380). A
+    lookup costs O(k), where k is the number of edges stored under that vertex.
     """
 
     def __init__(self) -> None:
         """Initialize empty edge map."""
-        self._map: Dict[Tuple[int, int], int] = {}
+        self._edits: Dict[Tuple[int, int], Optional[int]] = {}  # None = removed
+        self._ptr: Optional[np.ndarray] = None  # row offsets by smaller vertex
+        self._hi: Optional[np.ndarray] = None
+        self._ids: Optional[np.ndarray] = None
+        self._size: int = 0
         self._next_id: int = 0
+
+    @classmethod
+    def _from_edge2vert(cls, edge2vert: np.ndarray, n_verts: int) -> "EdgeMap":
+        """Map each row (v1 < v2, no repeats) of ``edge2vert`` to its row number."""
+        self = cls()
+        n_edges = len(edge2vert)
+        order = np.argsort(edge2vert[:, 0], kind="stable")
+        self._ptr = offsets(edge2vert[:, 0], n_verts)
+        self._hi = smallest_int(edge2vert[order, 1])
+        self._ids = smallest_int(order)
+        self._size = self._next_id = n_edges
+        return self
+
+    def __setstate__(self, state: dict) -> None:
+        # Maps pickled before 1.10.0 hold one plain dict named _map.
+        old = state.pop("_map", None)
+        self.__init__()
+        self.__dict__.update(state)
+        if old is not None:
+            self._map = old
+
+    @property
+    def _map(self) -> Dict[Tuple[int, int], int]:
+        """All edges as one live ``{(v1, v2): ID}`` dict. Reading it gives up the arrays."""
+        if self._ptr is not None:
+            ids, pairs = self._sorted_edges()
+            self._map = dict(zip(map(tuple, pairs.tolist()), ids.tolist()))
+        return self._edits  # type: ignore[return-value]
+
+    @_map.setter
+    def _map(self, edges: Dict[Tuple[int, int], int]) -> None:
+        self._edits = edges  # type: ignore[assignment]
+        self._ptr = self._hi = self._ids = None
+
+    def _get(self, edge: Tuple[int, int]) -> Optional[int]:
+        """ID of a canonical edge, or None."""
+        if edge in self._edits:
+            return self._edits[edge]
+        if self._ptr is None:
+            return None
+        lo, hi = as_index(edge[0]), as_index(edge[1])
+        if lo is None or hi is None or not 0 <= lo < len(self._ptr) - 1:
+            return None
+        start, stop = int(self._ptr[lo]), int(self._ptr[lo + 1])
+        try:
+            return int(self._ids[start + self._hi[start:stop].tolist().index(hi)])
+        except ValueError:
+            return None
+
+    def _set(self, edge: Tuple[int, int], edge_id: int) -> None:
+        """Store a canonical edge under ``edge_id``."""
+        if self._get(edge) is None:
+            self._size += 1
+        self._edits[edge] = edge_id
+
+    def _sorted_edges(self) -> Tuple[np.ndarray, np.ndarray]:
+        """All edges as (IDs, vertex pairs), ascending by ID."""
+        ids = np.empty(0, dtype=int)
+        pairs = np.empty((0, 2), dtype=int)
+        if self._ptr is not None:
+            ids = self._ids.astype(int)
+            lo = np.repeat(np.arange(len(self._ptr) - 1), np.diff(self._ptr))
+            pairs = np.column_stack([lo, self._hi]).astype(int)
+            in_arrays = [e for e in self._edits if e[0] < len(self._ptr) - 1]
+            if in_arrays:
+                edited = set(in_arrays)
+                keep = np.ones(len(ids), dtype=bool)
+                for lo_v in {e[0] for e in edited}:
+                    for i in range(int(self._ptr[lo_v]), int(self._ptr[lo_v + 1])):
+                        keep[i] = (lo_v, int(self._hi[i])) not in edited
+                ids, pairs = ids[keep], pairs[keep]
+        added = [(e, i) for e, i in self._edits.items() if i is not None]
+        if added:
+            ids = np.concatenate([ids, np.array([i for _, i in added], dtype=int)])
+            pairs = np.concatenate([pairs, np.array([e for e, _ in added], dtype=int)])
+        order = np.argsort(ids, kind="stable")
+        return ids[order], pairs[order]
 
     def add_edge(self, v1: int, v2: int) -> int:
         """Add edge and return its ID.
@@ -29,14 +114,14 @@ class EdgeMap:
 
         Returns:
             Unique edge ID (0-indexed)
-
-        Time Complexity: O(1) amortized
         """
         edge = (min(v1, v2), max(v1, v2))
-        if edge not in self._map:
-            self._map[edge] = self._next_id
+        found = self._get(edge)
+        if found is None:
+            found = self._next_id
+            self._set(edge, found)
             self._next_id += 1
-        return self._map[edge]
+        return found
 
     def find_edge(self, v1: int, v2: int) -> Optional[int]:
         """Find edge ID, or None if not found.
@@ -46,11 +131,8 @@ class EdgeMap:
 
         Returns:
             Edge ID if exists, None otherwise
-
-        Time Complexity: O(1) amortized
         """
-        edge = (min(v1, v2), max(v1, v2))
-        return self._map.get(edge)
+        return self._get((min(v1, v2), max(v1, v2)))
 
     def remove_edge(self, v1: int, v2: int) -> bool:
         """Remove edge, return True if existed.
@@ -60,18 +142,20 @@ class EdgeMap:
 
         Returns:
             True if edge was present and removed, False otherwise
-
-        Time Complexity: O(1) amortized
         """
         edge = (min(v1, v2), max(v1, v2))
-        if edge in self._map:
-            del self._map[edge]
-            return True
-        return False
+        if self._get(edge) is None:
+            return False
+        if self._ptr is None:
+            del self._edits[edge]
+        else:
+            self._edits[edge] = None
+        self._size -= 1
+        return True
 
     def __len__(self) -> int:
         """Return total number of edges."""
-        return len(self._map)
+        return len(self._edits) if self._ptr is None else self._size
 
     def __contains__(self, edge: Tuple[int, int]) -> bool:
         """Check if edge exists (in canonical form).
@@ -82,8 +166,7 @@ class EdgeMap:
         Returns:
             True if edge exists
         """
-        canonical = (min(edge[0], edge[1]), max(edge[0], edge[1]))
-        return canonical in self._map
+        return self._get((min(edge[0], edge[1]), max(edge[0], edge[1]))) is not None
 
     def to_array(self) -> np.ndarray:
         """Convert to Edge2Vert ndarray format.
@@ -91,29 +174,16 @@ class EdgeMap:
         Returns:
             ndarray of shape (n_edges, 2) where each row is (v1, v2)
             with v1 < v2. Rows are sorted by edge ID.
-
-        Time Complexity: O(n log n) due to sorting
         """
-        if len(self._map) == 0:
-            return np.array([], dtype=int).reshape(0, 2)
-
-        # Sort by edge ID to get consistent ordering
-        sorted_edges = sorted(self._map.items(), key=lambda x: x[1])
-        return np.array([edge for edge, _ in sorted_edges], dtype=int)
+        return self._sorted_edges()[1]
 
     def to_list(self) -> list:
         """Convert to list of edges.
 
         Returns:
             List of (v1, v2) tuples sorted by edge ID
-
-        Time Complexity: O(n log n) due to sorting
         """
-        if len(self._map) == 0:
-            return []
-
-        sorted_edges = sorted(self._map.items(), key=lambda x: x[1])
-        return [edge for edge, _ in sorted_edges]
+        return [(v1, v2) for v1, v2 in self.to_array().tolist()]
 
 
 def _polygon_signed_area(pts: np.ndarray) -> float:

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ._compact_tables import row_reader
+
 __all__ = ["ElementColoring", "color_elements", "check_coloring"]
 
 
@@ -24,12 +26,12 @@ def _element_vertices(mesh, e: int) -> set:
 
 
 def _neighbors(mesh) -> list:
-    v2e = mesh.adjacencies["Vert2Elem"]
+    elems_of = row_reader(mesh.adjacencies["Vert2Elem"])
     nbrs = []
     for e in range(mesh.n_elems):
         s: set = set()
         for v in _element_vertices(mesh, e):
-            s |= v2e[v]
+            s |= elems_of(v)
         s.discard(e)
         nbrs.append(s)
     return nbrs
