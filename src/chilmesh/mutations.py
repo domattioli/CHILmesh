@@ -1010,8 +1010,9 @@ class MutableMesh:
         # Reuse old_eid slot for the new diagonal {v2, v3}.
         nv2, nv3 = min(v2, v3), max(v2, v3)
         adj['Edge2Vert'][old_eid] = [nv2, nv3]
-        del edge_map._map[(min(v0, v1), max(v0, v1))]
-        edge_map._map[(nv2, nv3)] = old_eid
+        if not edge_map.remove_edge(v0, v1):
+            raise KeyError((min(v0, v1), max(v0, v1)))
+        edge_map._set((nv2, nv3), old_eid)
 
         # Vert2Edge: v0/v1 lose old_eid; v2/v3 gain it.
         adj['Vert2Edge'][v0].discard(old_eid)

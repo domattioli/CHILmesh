@@ -5,6 +5,7 @@ from pathlib import Path
 import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
+from ._compact_tables import CompactSetDict, row_reader
 from ._progress import track as _track
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
@@ -726,40 +727,17 @@ class CHILmesh(CHILmeshPlotMixin):
         new_grp = np.concatenate([[True], si[1:] != si[:-1]])
         edge2elem[si, np.where(new_grp, 0, 1)] = se
 
-        edge_map = EdgeMap()
-        edge_map._map = dict(zip(map(tuple, unique_edges.tolist()), range(n_edges)))
-        edge_map._next_id = n_edges
-
-        e_ids = np.arange(n_edges, dtype=np.int64)
-        verts_e = np.concatenate([unique_edges[:, 0], unique_edges[:, 1]])
-        edges_e = np.tile(e_ids, 2)
-        oe = np.argsort(verts_e, kind='stable')
-        sve = verts_e[oe]; see = edges_e[oe]
-        bnde = np.concatenate([[0], np.where(sve[1:] != sve[:-1])[0] + 1, [len(sve)]])
-        vert2edge: Dict[int, Set[int]] = {}
-        see_l = see.tolist()
-        bnde_l = bnde.tolist()
-        for v, a0, a1 in zip(sve[bnde[:-1]].tolist(), bnde_l[:-1], bnde_l[1:]):
-            vert2edge[v] = set(see_l[a0:a1])
-        for v in range(n_verts):
-            if v not in vert2edge:
-                vert2edge[v] = set()
+        edge_map = EdgeMap._from_edge2vert(unique_edges, n_verts)
+        vert2edge = CompactSetDict.from_pairs(
+            np.concatenate([unique_edges[:, 0], unique_edges[:, 1]]),
+            np.tile(np.arange(n_edges, dtype=np.int64), 2),
+            n_verts,
+        )
 
         flat_v = conn.ravel().astype(np.int64)
         flat_e2 = np.repeat(np.arange(n_elems, dtype=np.int64), n_cols)
         ok = flat_v >= 0
-        flat_v = flat_v[ok]; flat_e2 = flat_e2[ok]
-        ov = np.argsort(flat_v, kind='stable')
-        svv = flat_v[ov]; sev = flat_e2[ov]
-        bndv = np.concatenate([[0], np.where(svv[1:] != svv[:-1])[0] + 1, [len(svv)]])
-        vert2elem: Dict[int, Set[int]] = {}
-        sev_l = sev.tolist()
-        bndv_l = bndv.tolist()
-        for v, a0, a1 in zip(svv[bndv[:-1]].tolist(), bndv_l[:-1], bndv_l[1:]):
-            vert2elem[v] = set(sev_l[a0:a1])
-        for v in range(n_verts):
-            if v not in vert2elem:
-                vert2elem[v] = set()
+        vert2elem = CompactSetDict.from_pairs(flat_v[ok], flat_e2[ok], n_verts)
 
         self.adjacencies = {
             "Elem2Vert": conn,
@@ -789,6 +767,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         v2e = self.adjacencies['Vert2Edge']
         v2m = self.adjacencies['Vert2Elem']
+        edges_of, elems_of = row_reader(v2e), row_reader(v2m)
         e2v = self.adjacencies['Edge2Vert']
         e2v_list = e2v.tolist()
 
@@ -799,8 +778,9 @@ class CHILmesh(CHILmeshPlotMixin):
         # Check: Vert2Edge structure
         for vert_id in range(self.n_verts):
             assert vert_id in v2e, f"Vertex {vert_id} missing from Vert2Edge"
-            assert isinstance(v2e[vert_id], set), f"Vert2Edge[{vert_id}] is not a set"
-            for edge_id in v2e[vert_id]:
+            row = edges_of(vert_id)
+            assert isinstance(row, set), f"Vert2Edge[{vert_id}] is not a set"
+            for edge_id in row:
                 assert 0 <= edge_id < self.n_edges, f"Invalid edge ID {edge_id} in Vert2Edge[{vert_id}]"
                 # Verify vertex is endpoint of edge
                 v1, v2 = e2v_list[edge_id]
@@ -809,8 +789,9 @@ class CHILmesh(CHILmeshPlotMixin):
         # Check: Vert2Elem structure
         for vert_id in range(self.n_verts):
             assert vert_id in v2m, f"Vertex {vert_id} missing from Vert2Elem"
-            assert isinstance(v2m[vert_id], set), f"Vert2Elem[{vert_id}] is not a set"
-            for elem_id in v2m[vert_id]:
+            row = elems_of(vert_id)
+            assert isinstance(row, set), f"Vert2Elem[{vert_id}] is not a set"
+            for elem_id in row:
                 assert 0 <= elem_id < self.n_elems, f"Invalid element ID {elem_id} in Vert2Elem[{vert_id}]"
 
     def boundary_edges( self ) -> np.ndarray:
@@ -925,7 +906,7 @@ class CHILmesh(CHILmeshPlotMixin):
             ValueError: If vert_id is out of range
 
         Complexity:
-            Time: O(1) dict lookup + O(k) to copy set where k=degree
+            Time: O(k) where k=degree
             Space: O(k) for returned set
 
         Example:
@@ -935,7 +916,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         if not 0 <= vert_id < self.n_verts:
             raise ValueError(f"Vertex {vert_id} out of range [0, {self.n_verts})")
-        return self.adjacencies['Vert2Edge'][vert_id].copy()
+        return set(row_reader(self.adjacencies['Vert2Edge'])(vert_id))
 
     def get_vertex_elements(self, vert_id: int) -> Set[int]:
         """
@@ -954,7 +935,7 @@ class CHILmesh(CHILmeshPlotMixin):
             ValueError: If vert_id is out of range
 
         Complexity:
-            Time: O(1) dict lookup + O(k) to copy set where k=degree
+            Time: O(k) where k=degree
             Space: O(k) for returned set
 
         Example:
@@ -964,7 +945,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         if not 0 <= vert_id < self.n_verts:
             raise ValueError(f"Vertex {vert_id} out of range [0, {self.n_verts})")
-        return self.adjacencies['Vert2Elem'][vert_id].copy()
+        return set(row_reader(self.adjacencies['Vert2Elem'])(vert_id))
 
     def ccw_edges_around_vert(self, vert_id: int) -> List[int]:
         """
@@ -1004,7 +985,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 "(or compute_layers=True)."
             )
 
-        edge_ids = list(self.adjacencies["Vert2Edge"][vert_id])
+        edge_ids = list(row_reader(self.adjacencies["Vert2Edge"])(vert_id))
         if not edge_ids:
             return []
 
@@ -2091,13 +2072,14 @@ class CHILmesh(CHILmeshPlotMixin):
 
         boundary_nodes = set(self.boundary_node_indices().tolist()) if fixed_boundary else set()
 
+        edges_of = row_reader(self.adjacencies['Vert2Edge'])
         for _ in range(n_iter):
             new_pts = self.points.copy()
             for v in range(self.n_verts):
                 if v in boundary_nodes:
                     continue
                 neighbors = set()
-                for e_id in self.adjacencies['Vert2Edge'][v]:
+                for e_id in edges_of(v):
                     v1, v2 = self.adjacencies['Edge2Vert'][e_id]
                     neighbors.add(v1 if v2 == v else v2)
                 if not neighbors:
@@ -2268,7 +2250,7 @@ class CHILmesh(CHILmeshPlotMixin):
         edge_verts = self.edge2vert(self.boundary_edges())
         boundary_set = set(np.unique(edge_verts.flatten()).tolist())
 
-        vert2elem = self.adjacencies['Vert2Elem']
+        elems_of = row_reader(self.adjacencies['Vert2Elem'])
         two_pi = 2.0 * np.pi
         deficit_cap = np.pi / 3.0
         h_vert = self._eval_size_fn(size_fn, p) if size_fn is not None else None
@@ -2356,7 +2338,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 if v in boundary_set:
                     continue
 
-                elem_ids = list(vert2elem[v])
+                elem_ids = list(elems_of(v))
                 if not elem_ids:
                     continue
 

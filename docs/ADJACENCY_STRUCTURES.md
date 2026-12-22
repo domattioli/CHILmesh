@@ -26,11 +26,13 @@ All structures stored in `mesh.adjacencies`:
 
 #### Sparse Adjacencies (dicts + sets)
 
+`Vert2Edge` and `Vert2Elem` are dicts that keep their data in compact arrays and build the `set` of a vertex the first time you read `table[v]`. The set is then kept, so edits to it last. Reading every vertex this way, or calling `values()` or `items()`, builds every set and uses much more memory. To read without that cost, use `mesh.get_vertex_edges(v)` and `mesh.get_vertex_elements(v)`, which return a new set and store nothing.
+
 **Vert2Edge**: `Dict[int, Set[int]]`; vertex ID → incident edge IDs; invariant: if edge (v1,v2) exists, both vert2edge[v1] and vert2edge[v2] contain it; typical degree: 4-6 per vertex; access: `mesh.get_vertex_edges(vert_id)`
 
 **Vert2Elem**: `Dict[int, Set[int]]`; vertex ID → incident element IDs; invariant: if elem contains v, then v ∈ vert2elem[v]; typical degree: 4-8 per vertex; access: `mesh.get_vertex_elements(vert_id)`
 
-**EdgeMap**: Internal hash table for O(1) edge lookup by vertex pair; not public API; maps (v1,v2) → edge_id with automatic canonical form.
+**EdgeMap**: Internal edge lookup by vertex pair, stored as arrays grouped by the smaller vertex, O(k) in the edges under that vertex; not public API; maps (v1,v2) → edge_id with automatic canonical form.
 
 ## Access Patterns
 
