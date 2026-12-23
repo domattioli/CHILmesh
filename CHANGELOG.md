@@ -17,7 +17,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   - A binary file must have exactly the size its header implies, or `ValueError`. An unknown FileFmtVersion or IMHS raises `ValueError`; a 3D IMHS raises `NotImplementedError`. With `mesh`, a node or element count that differs raises `ValueError` naming both counts.
   - Checked against real files from `adcirc/adcirc-testsuite` by `scripts/check_adcirc_testsuite.py --stage B4` (new stage; five binary and three NetCDF files pinned by SHA-256, with NP, NE, time and iteration compared with each case): the binary form without the radiation stress block, the binary harmonic analysis block, and the NetCDF form including radiation stress and harmonic analysis variables.
   - Experimental, read from the ADCIRC source with no real file to check against: the binary wave radiation stress block (none of the test suite's binary files has it), the binary means and variances block, the `ch1` array for IMHS 10, the NetCDF means and variances variables, and big-endian binary files.
-  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros.
+  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros. `read_adcirc_output_nc` has the same check now.
   - `HotStart` and `read_hotstart` are new top-level names.
 
 ### Fixed
@@ -27,6 +27,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - New vertices from `insert_vertex`, `split_triangle`, `split_triangles`, `split_edge` and `split_boundary_edge` get an interpolated depth. They used to get the depth of vertex 0.
 - `MutableMesh.smooth_topology` scans all edges in each pass. It used to stop each pass after one swap, so `max_passes` limited the number of swaps.
 - Files written after `merge_elements`, `remove_vertex`, `collapse_edge` or `insert_vertex` load again. The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers wrote each deleted element with node id 0. They leave deleted elements out now and give one `UserWarning`; later elements get new ids in the file. `insert_vertex` marks a deleted element with `-1`, like the other edits; it used `0`.
+- `nearest_elements` and `find_elements_in_radius` no longer return deleted elements. `direct_smoother` works on a mesh with deleted elements and keeps vertices without an element in place; it used to raise.
 - `color_elements` and `check_coloring` work on a mesh with deleted rows, for example after `merge_elements`. They used to raise `KeyError(-1)`.
 - `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.
 - `read_from_gr3` builds the spatial indices once instead of twice (#345). The `.2dm` and `.msh` readers were checked and already build them once.
