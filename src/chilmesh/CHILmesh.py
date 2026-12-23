@@ -6,6 +6,7 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._compact_tables import CompactSetDict, row_reader
+from ._deleted_rows import live_connectivity
 from ._progress import track as _track
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
@@ -3258,9 +3259,10 @@ class CHILmesh(CHILmeshPlotMixin):
         Tested by: tests/test_2dm_nodestrings.py::test_tri_nodestrings_roundtrip.
         """
         segs = (getattr(self, 'boundary_segments', None) or []) if nodestrings else []
+        conn = live_connectivity(self.connectivity_list, "2dm write")
         with open(filename, 'w', encoding='utf-8', newline='\n') as f:
             f.write("MESH2D\n")
-            for i, elem in enumerate(self.connectivity_list):
+            for i, elem in enumerate(conn):
                 if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
                     verts = elem[:3]
                     f.write(f"E3T {i+1} {' '.join(str(v+1) for v in verts)}\n")
@@ -4126,6 +4128,7 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = Fa
     """
     if strict:
         _fort14_check_strict(mesh, "fort.14 write")
+    live_connectivity(mesh.connectivity_list, "fort.14 write", _stacklevel)
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
         findings = _write_fort14_stream(mesh, f, _progress=_progress)
     if report:
@@ -4183,11 +4186,12 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
     Returns the loss findings of the boundary block; the caller warns.
     """
     chunk = _PROGRESS_CHUNK
-    with _track("Writing fort.14", "record", mesh.n_verts + mesh.n_elems,
+    conn = live_connectivity(mesh.connectivity_list)
+    with _track("Writing fort.14", "record", mesh.n_verts + len(conn),
                 past="Wrote", _progress=_progress) as _t:
         name = mesh.grid_name or "CHILmesh"
         f.write(f"{name}\n")
-        f.write(f"{mesh.n_elems} {mesh.n_verts}\n")
+        f.write(f"{len(conn)} {mesh.n_verts}\n")
         for s in range(0, mesh.n_verts, chunk):
             block = mesh.points[s:s + chunk]
             if _fort14_fast_points(block):
@@ -4201,8 +4205,8 @@ def _write_fort14_stream(mesh, f, *, _progress=None) -> list:
                 for i, pt in enumerate(block, start=s):
                     f.write(f"{i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
             _t.tick(len(block))
-        for s in range(0, mesh.n_elems, chunk):
-            block = mesh.connectivity_list[s:s + chunk]
+        for s in range(0, len(conn), chunk):
+            block = conn[s:s + chunk]
             if _fort14_fast_conn(block):
                 f.write(_fort14_elem_text(block, s))
             else:

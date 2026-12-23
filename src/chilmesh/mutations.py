@@ -476,7 +476,7 @@ class MutableMesh:
             self.mesh.connectivity_list[eid] = [-1] * n_cols
 
         rows = [
-            [a, b, c, c] if n_cols == 4 else [a, b, c]
+            [a, b, c, a] if n_cols == 4 else [a, b, c]
             for (a, b, c) in new_tris
         ]
         if rows:
@@ -496,7 +496,8 @@ class MutableMesh:
         deleted; every element referencing the removed endpoint is rewritten to
         reference the survivor. Standard coarsening / short-edge elimination.
 
-        Survivor: ``v0`` (the first endpoint of the edge). Tombstone ``-1`` for
+        Survivor: ``v0`` (the first endpoint of the edge), or the endpoint on
+        the boundary if only one is, so the domain keeps its shape. Tombstone ``-1`` for
         the two collapsed elements; the removed endpoint is left orphaned in
         ``points`` (``n_verts`` unchanged), consistent with ``remove_vertex``.
 
@@ -508,14 +509,16 @@ class MutableMesh:
         Returns
         -------
         int
-            Surviving vertex ID (``v0``).
+            Surviving vertex ID.
 
         Raises
         ------
         IndexError
             If ``edge_id`` is out of range.
         ValueError
-            If the edge is on the boundary (not supported in v1).
+            If the edge is on the boundary (not supported in v1), if both
+            endpoints are boundary vertices, or if one of its two elements is
+            not a triangle.
         RuntimeError
             If the collapse would invert any incident element (signed-area sign
             flip); no mutation is applied in that case.
@@ -529,6 +532,17 @@ class MutableMesh:
 
         edge_verts = self.mesh.edge2vert(np.array([edge_id]))[0]
         survivor, removed = int(edge_verts[0]), int(edge_verts[1])
+        for elem_id in elems:
+            if not self._is_triangle(elem_id):
+                raise ValueError(f"Element {elem_id} is not a triangle; cannot collapse edge {edge_id}")
+        rim = self.mesh.edge2vert(self.mesh.boundary_edges())
+        on_rim = [bool((rim == v).any()) for v in (survivor, removed)]
+        if all(on_rim):
+            raise ValueError(
+                f"Both endpoints of edge {edge_id} are boundary vertices; "
+                "a collapse would change the domain")
+        if on_rim[1]:
+            survivor, removed = removed, survivor
         collapsing = {int(e) for e in elems}
 
         conn = self.mesh.connectivity_list
@@ -1416,9 +1430,9 @@ class MutableMesh:
         # Delete cavity elements (mark as zeros)
         for elem_id_del in cavity_elems:
             if n_cols == 3:
-                self.mesh.connectivity_list[elem_id_del] = [0, 0, 0]
+                self.mesh.connectivity_list[elem_id_del] = [-1, -1, -1]
             else:
-                self.mesh.connectivity_list[elem_id_del] = [0, 0, 0, 0]
+                self.mesh.connectivity_list[elem_id_del] = [-1, -1, -1, -1]
 
         # Re-triangulate: create triangles from new vertex to boundary edges
         # Boundary edges must be consistently oriented (walked in order around cavity)

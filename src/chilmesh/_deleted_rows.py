@@ -1,0 +1,37 @@
+"""Leave deleted elements out of written files."""
+from __future__ import annotations
+
+import warnings
+
+import numpy as np
+
+__all__ = ["live_mask", "live_connectivity"]
+
+
+def live_mask(connectivity) -> np.ndarray:
+    """True for each row that is an element.
+
+    ``MutableMesh`` marks a deleted element with a row of ``-1``, so that the
+    other element ids stay the same.
+    """
+    conn = np.asarray(connectivity)
+    if conn.ndim != 2 or conn.shape[1] == 0:
+        return np.ones(len(conn), dtype=bool)
+    return conn[:, 0] >= 0
+
+
+def live_connectivity(connectivity, action: str = "", stacklevel: int = 2):
+    """``connectivity`` without its deleted rows; the same object if it has none.
+
+    With ``action`` (for example ``"fort.14 write"``), one ``UserWarning`` says
+    how many rows were left out.
+    """
+    keep = live_mask(connectivity)
+    if keep.all():
+        return connectivity
+    if action:
+        warnings.warn(
+            f"{action}: left out {int((~keep).sum())} deleted element(s); "
+            "later elements get new ids in the file",
+            UserWarning, stacklevel=stacklevel + 1)
+    return np.asarray(connectivity)[keep]

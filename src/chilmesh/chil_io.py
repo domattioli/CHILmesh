@@ -1092,7 +1092,9 @@ def _summary_fields(mesh, f14: bytes) -> dict:
     """Cached summary fields (FR-030) for ``mesh`` and its generated fort.14."""
     import numpy as np
 
-    conn = np.asarray(mesh.connectivity_list)
+    from ._deleted_rows import live_connectivity
+
+    conn = np.asarray(live_connectivity(mesh.connectivity_list))
     if conn.ndim == 2 and conn.shape[0] and conn.shape[1] not in (3, 4):
         raise ChilFormatError(
             "fort14-parse",
@@ -1167,6 +1169,7 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     """
     from .CHILmesh import (_fort14_check_strict, _fort14_warn_loss,
                            _write_fort14_stream)
+    from ._deleted_rows import live_connectivity
 
     limits = limits or ChilLimits()
     if crs is not None:
@@ -1174,6 +1177,7 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     dst = _fspath(dst, "dst")
     if strict:
         _fort14_check_strict(mesh, ".chil save")
+    live_connectivity(mesh.connectivity_list, ".chil save", _stacklevel)
     buf = io.StringIO(newline="\n")
     findings = _write_fort14_stream(mesh, buf)
     f14 = buf.getvalue().encode("utf-8")

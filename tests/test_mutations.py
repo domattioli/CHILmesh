@@ -543,12 +543,12 @@ class TestCollapseEdge:
             try:
                 survivor = mutable.collapse_edge(edge_id)
                 break
-            except RuntimeError:
+            except (RuntimeError, ValueError):  # inversion, or both ends on the boundary
                 continue
         if survivor is None:
             pytest.skip("no non-inverting interior edge collapse in this fixture")
 
-        assert survivor == v0
+        assert survivor in (v0, v1)
         # Two elements removed (the pair that shared the collapsed edge).
         live_after = sum(
             1 for e in range(triangle_mesh.n_elems)
