@@ -36,7 +36,19 @@ FIXTURE_NAMES = ["annulus", "donut", "block_o", "structured"]
 
 
 def _load_python_mesh(fixture_name: str) -> CHILmesh:
-    """Load a built-in fixture as a CHILmesh."""
+    """Load a built-in fixture as a CHILmesh built by the pure-Python backend.
+
+    The backend is forced: with chilmesh_cpp installed the default is C++, and
+    these tests would compare the C++ peel with itself.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CHILMESH_BACKEND", "python")
+        mesh = _load_fixture(fixture_name)
+    assert mesh._peel_backend == "python"
+    return mesh
+
+
+def _load_fixture(fixture_name: str) -> CHILmesh:
     if fixture_name == "wnat_hagen":
         path = Path("/tmp/WNAT_Hagen.14")
         if not path.exists():

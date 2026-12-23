@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
+from ._deleted_rows import live_connectivity, live_mask
 from .fort14_io import _boundary_int, _lead_int, _warn_truncated_boundary
 
 if TYPE_CHECKING:
@@ -87,7 +88,9 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
     See :meth:`chilmesh.CHILmesh.write_to_gr3` for the full description.
     """
     n_np = int(mesh.n_verts)
-    n_ne = int(mesh.n_elems)
+    keep = live_mask(mesh.connectivity_list)
+    conn = live_connectivity(mesh.connectivity_list, "gr3 write", 3)
+    n_ne = len(conn)
     report: dict = {
         "renumbered_nodes": False, "node_id_map": {},
         "renumbered_elements": False, "element_id_map": {},
@@ -97,8 +100,9 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
     if node_src is not None:
         report["renumbered_nodes"] = True
         report["node_id_map"] = {int(o): i + 1 for i, o in enumerate(node_src)}
-    elem_src = _seg_ids(mesh, "source_element_ids", n_ne)
+    elem_src = _seg_ids(mesh, "source_element_ids", len(keep))
     if elem_src is not None:
+        elem_src = np.asarray(elem_src)[keep]
         report["renumbered_elements"] = True
         report["element_id_map"] = {int(o): i + 1 for i, o in enumerate(elem_src)}
 
@@ -115,7 +119,7 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
         f.write(f"{n_ne} {n_np}\n")
         for i, pt in enumerate(mesh.points):
             f.write(f"{i + 1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
-        for i, elem in enumerate(mesh.connectivity_list):
+        for i, elem in enumerate(conn):
             if elem.size == 3 or (elem.size == 4 and elem[3] == elem[0]):
                 f.write(f"{i + 1} 3 {' '.join(str(int(v) + 1) for v in elem[:3])}\n")
             else:

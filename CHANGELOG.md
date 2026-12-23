@@ -7,7 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
-- `mesh.adjacencies["Vert2Edge"]`, `["Vert2Elem"]` and `["EdgeMap"]` keep their data in compact arrays, so building adjacency and layers needs less memory on large meshes (#380). The two vertex tables are still `dict` instances with `set` values, and in-place edits still last; the set of a vertex is built when it is first read. `values()`, `items()` or a loop over `table[v]` builds every set. `get_vertex_edges` and `get_vertex_elements` do not store sets.
+- `mesh.adjacencies["Vert2Edge"]`, `["Vert2Elem"]` and `["EdgeMap"]` keep their data in compact arrays, so building adjacency and layers needs less memory on large meshes (#380). The two vertex tables are still `dict` instances with `set` values, and in-place edits still last; the set of a vertex is built when it is first read. `values()`, `items()` or a loop over `table[v]` builds every set. `get_vertex_edges` and `get_vertex_elements` do not store sets. Pass `dict(table)` to C code that reads a dict directly. A table pickled by this version does not load in 1.9.0.
 
 ### Added
 - Opt-in field report for fort.14 writes (#311): `write_fort14(..., report=True)` and `CHILmesh.write_to_fort14(..., report=True)` set `mesh.last_fort14_write_report` to a `fort14_io.Fort14Report`. It lists a missing IBTYPEE or IBTYPE, a defaulted grid name or boundary block, and dropped file ids, barrier columns and nodestring segments. Default output and return values are unchanged. This completes #311; the read side shipped in 1.8.0.
@@ -17,9 +17,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   - A binary file must have exactly the size its header implies, or `ValueError`. An unknown FileFmtVersion or IMHS raises `ValueError`; a 3D IMHS raises `NotImplementedError`. With `mesh`, a node or element count that differs raises `ValueError` naming both counts.
   - Checked against real files from `adcirc/adcirc-testsuite` by `scripts/check_adcirc_testsuite.py --stage B4` (new stage; five binary and three NetCDF files pinned by SHA-256, with NP, NE, time and iteration compared with each case): the binary form without the radiation stress block, the binary harmonic analysis block, and the NetCDF form including radiation stress and harmonic analysis variables.
   - Experimental, read from the ADCIRC source with no real file to check against: the binary wave radiation stress block (none of the test suite's binary files has it), the binary means and variances block, the `ch1` array for IMHS 10, the NetCDF means and variances variables, and big-endian binary files.
+  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros.
   - `HotStart` and `read_hotstart` are new top-level names.
 
 ### Fixed
+- `MutableMesh.swap_edge` raises `RuntimeError` when the two triangles form a concave quad, as documented. It used to swap them into two overlapping triangles without an error. `smooth_topology` skips such edges now; it could fold a valid mesh over itself. `swap_edge` also raises `ValueError` when one of the two elements is a quad; it used to cut the quad down to a triangle.
+- `MutableMesh.collapse_edge` no longer changes the shape of the domain. When one endpoint is on the boundary, that endpoint survives; before, the lower id always survived and part of the domain could disappear. It raises `ValueError` when both endpoints are on the boundary, or when one of the two elements is a quad.
+- Files written after `merge_elements`, `remove_vertex`, `collapse_edge` or `insert_vertex` load again. The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers wrote each deleted element with node id 0. They leave deleted elements out now and give one `UserWarning`; later elements get new ids in the file. `insert_vertex` marks a deleted element with `-1`, like the other edits; it used `0`.
+- `color_elements` and `check_coloring` work on a mesh with deleted rows, for example after `merge_elements`. They used to raise `KeyError(-1)`.
 - `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.
 - `read_from_gr3` builds the spatial indices once instead of twice (#345). The `.2dm` and `.msh` readers were checked and already build them once.
 

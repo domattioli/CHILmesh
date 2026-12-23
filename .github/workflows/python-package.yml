@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, "release/**"]
   pull_request:
-    branches: [main]
+    branches: [main, development]
 
 # Least-privilege default: CI only reads the checkout; no write scopes needed.
 permissions:
@@ -147,7 +147,7 @@ jobs:
           # Per-run matplotlib cache off `$HOME` (#122). Step-level env: the
           # `runner` context is not available in job-level env.
           MPLCONFIGDIR: ${{ runner.temp }}/mpl-cache-${{ github.run_id }}-${{ github.run_attempt }}
-        run: python -m pytest tests/test_backend_equivalence.py -v
+        run: python -m pytest tests/test_backend_equivalence.py tests/test_cpp_peel_wiring.py tests/test_legacy_reference.py -v
 
   rust-equivalence:
     name: rust backend parity (ubuntu)

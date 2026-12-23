@@ -301,9 +301,11 @@ class MutableMesh:
         IndexError
             If edge_id is out of range
         ValueError
-            If edge is on boundary (not shared by exactly 2 elements)
+            If edge is on boundary (not shared by exactly 2 elements), or if
+            one of the two elements is not a triangle
         RuntimeError
-            If swap would violate invariants
+            If the two triangles form a concave quad, or the swap would
+            violate another invariant
         """
         if edge_id < 0 or edge_id >= self.mesh.n_edges:
             raise IndexError(f"Edge {edge_id} out of range [0, {self.mesh.n_edges})")
@@ -316,6 +318,9 @@ class MutableMesh:
             raise ValueError(f"Edge {edge_id} is on boundary; cannot swap")
 
         elem_a_id, elem_b_id = elems
+        for elem_id in (elem_a_id, elem_b_id):
+            if not self._is_triangle(elem_id):
+                raise ValueError(f"Element {elem_id} is not a triangle; cannot swap edge {edge_id}")
 
         # Extract shared edge and opposite vertices
         edge_verts = self.mesh.edge2vert(np.array([edge_id]))[0]
@@ -471,7 +476,7 @@ class MutableMesh:
             self.mesh.connectivity_list[eid] = [-1] * n_cols
 
         rows = [
-            [a, b, c, c] if n_cols == 4 else [a, b, c]
+            [a, b, c, a] if n_cols == 4 else [a, b, c]
             for (a, b, c) in new_tris
         ]
         if rows:
@@ -491,7 +496,8 @@ class MutableMesh:
         deleted; every element referencing the removed endpoint is rewritten to
         reference the survivor. Standard coarsening / short-edge elimination.
 
-        Survivor: ``v0`` (the first endpoint of the edge). Tombstone ``-1`` for
+        Survivor: ``v0`` (the first endpoint of the edge), or the endpoint on
+        the boundary if only one is, so the domain keeps its shape. Tombstone ``-1`` for
         the two collapsed elements; the removed endpoint is left orphaned in
         ``points`` (``n_verts`` unchanged), consistent with ``remove_vertex``.
 
@@ -503,14 +509,16 @@ class MutableMesh:
         Returns
         -------
         int
-            Surviving vertex ID (``v0``).
+            Surviving vertex ID.
 
         Raises
         ------
         IndexError
             If ``edge_id`` is out of range.
         ValueError
-            If the edge is on the boundary (not supported in v1).
+            If the edge is on the boundary (not supported in v1), if both
+            endpoints are boundary vertices, or if one of its two elements is
+            not a triangle.
         RuntimeError
             If the collapse would invert any incident element (signed-area sign
             flip); no mutation is applied in that case.
@@ -524,6 +532,17 @@ class MutableMesh:
 
         edge_verts = self.mesh.edge2vert(np.array([edge_id]))[0]
         survivor, removed = int(edge_verts[0]), int(edge_verts[1])
+        for elem_id in elems:
+            if not self._is_triangle(elem_id):
+                raise ValueError(f"Element {elem_id} is not a triangle; cannot collapse edge {edge_id}")
+        rim = self.mesh.edge2vert(self.mesh.boundary_edges())
+        on_rim = [bool((rim == v).any()) for v in (survivor, removed)]
+        if all(on_rim):
+            raise ValueError(
+                f"Both endpoints of edge {edge_id} are boundary vertices; "
+                "a collapse would change the domain")
+        if on_rim[1]:
+            survivor, removed = removed, survivor
         collapsing = {int(e) for e in elems}
 
         conn = self.mesh.connectivity_list
@@ -1168,8 +1187,9 @@ class MutableMesh:
     def _is_swap_valid(self, v0: int, v1: int, v2: int, v3: int) -> bool:
         """Check if swapping edge (v0,v1) to (v2,v3) creates valid geometry.
 
-        Simple check: new diagonal should have non-zero length and not create
-        zero-area triangles. More sophisticated checks (convexity, angles) deferred.
+        The new diagonal must have non-zero length, v0 and v1 must lie strictly
+        on opposite sides of it (the quad is convex), and neither new triangle
+        may have zero area. Angles are not checked.
         """
         p0 = self.mesh.points[v0, :2]
         p1 = self.mesh.points[v1, :2]
@@ -1186,11 +1206,14 @@ class MutableMesh:
             return False
 
         # Check neither new triangle has zero area
+        areas = []
         for tri in (np.array([p0, p2, p3]), np.array([p1, p2, p3])):
-            area = abs(self._signed_area(tri[0], tri[1], tri[2]))
-            if not area > 0.5 * _DEGENERATE_TOL * self._max_sq_dist(tri):
+            area = self._signed_area(tri[0], tri[1], tri[2])
+            if not abs(area) > 0.5 * _DEGENERATE_TOL * self._max_sq_dist(tri):
                 return False
-        return True
+            areas.append(area)
+        # Same side: the quad is concave and the new triangles would overlap.
+        return (areas[0] > 0) != (areas[1] > 0)
 
     def _swap_edge_internal(
         self, elem_a_id: int, elem_b_id: int, v0: int, v1: int, v2: int, v3: int
@@ -1407,9 +1430,9 @@ class MutableMesh:
         # Delete cavity elements (mark as zeros)
         for elem_id_del in cavity_elems:
             if n_cols == 3:
-                self.mesh.connectivity_list[elem_id_del] = [0, 0, 0]
+                self.mesh.connectivity_list[elem_id_del] = [-1, -1, -1]
             else:
-                self.mesh.connectivity_list[elem_id_del] = [0, 0, 0, 0]
+                self.mesh.connectivity_list[elem_id_del] = [-1, -1, -1, -1]
 
         # Re-triangulate: create triangles from new vertex to boundary edges
         # Boundary edges must be consistently oriented (walked in order around cavity)

@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import operator
+import threading
 from collections.abc import ItemsView, KeysView
 from typing import Any, Callable, Iterator, Optional, Set
 
 import numpy as np
 
 __all__ = ["CompactSetDict", "row_reader"]
+
+_MISSING = object()
+# Held while a table stores a row or expands, so threads that only read stay safe.
+_LOCK = threading.RLock()
 
 
 def as_index(value: Any) -> Optional[int]:
@@ -53,7 +58,10 @@ class CompactSetDict(dict):
     def from_pairs(cls, keys: np.ndarray, values: np.ndarray, n: int) -> "CompactSetDict":
         """Group ``values`` by ``keys`` (ints in ``[0, n)``), keeping their order per key."""
         order = np.argsort(keys, kind="stable")
-        return cls(offsets(keys, n), smallest_int(values[order]))
+        table = cls(offsets(keys, n), smallest_int(values[order]))
+        if n:
+            table[0]  # json writes "{}" for a dict whose own storage is empty
+        return table
 
     # -- storage -----------------------------------------------------------------
     @property
@@ -71,10 +79,11 @@ class CompactSetDict(dict):
 
     def _unbuilt(self, key: Any) -> Optional[int]:
         """The row number ``key`` names in the arrays, or None."""
-        if self._indptr is None:
+        indptr = self._indptr
+        if indptr is None:
             return None
         k = as_index(key)
-        return k if k is not None and 0 <= k < len(self._indptr) - 1 else None
+        return k if k is not None and 0 <= k < len(indptr) - 1 else None
 
     def _key_order(self) -> np.ndarray:
         # Same order as the plain dict had: vertices with entries first, then the rest.
@@ -82,31 +91,41 @@ class CompactSetDict(dict):
         return np.concatenate([np.flatnonzero(used), np.flatnonzero(~used)])
 
     def _expand(self) -> None:
-        if self._indptr is None:
-            return
-        ptr, vals = self._indptr.tolist(), self._values.tolist()
-        built = {k: dict.__getitem__(self, k) for k in dict.__iter__(self)}
-        full = {k: built[k] if k in built else set(vals[ptr[k]:ptr[k + 1]])
-                for k in self._key_order().tolist()}
-        dict.clear(self)
-        dict.update(self, full)
-        self._indptr = self._values = None
+        with _LOCK:
+            if self._indptr is None:
+                return
+            ptr, vals = self._indptr.tolist(), self._values.tolist()
+            built = {k: dict.__getitem__(self, k) for k in dict.__iter__(self)}
+            full = {k: built[k] if k in built else set(vals[ptr[k]:ptr[k + 1]])
+                    for k in self._key_order().tolist()}
+            dict.clear(self)
+            dict.update(self, full)
+            self._indptr = self._values = None
 
     # -- reads -------------------------------------------------------------------
     def __missing__(self, key: Any) -> Set[int]:
-        k = self._unbuilt(key)
-        if k is None:
-            raise KeyError(key)
-        return dict.setdefault(self, k, self._row(k))
+        with _LOCK:
+            row = dict.get(self, key, _MISSING)  # another thread may have stored it
+            if row is not _MISSING:
+                return row
+            k = self._unbuilt(key)
+            if k is None:
+                raise KeyError(key)
+            return dict.setdefault(self, k, self._row(k))
 
     def peek(self, key: Any) -> Set[int]:
         """Row ``key`` for reading only: a set that was not built yet is not stored."""
-        if dict.__contains__(self, key):
-            return dict.__getitem__(self, key)
-        k = self._unbuilt(key)
-        if k is None:
-            raise KeyError(key)
-        return self._row(k)
+        row = dict.get(self, key, _MISSING)
+        if row is not _MISSING:
+            return row
+        with _LOCK:
+            row = dict.get(self, key, _MISSING)
+            if row is not _MISSING:
+                return row
+            k = self._unbuilt(key)
+            if k is None:
+                raise KeyError(key)
+            return self._row(k)
 
     def get(self, key: Any, default: Any = None) -> Any:
         try:
@@ -115,13 +134,18 @@ class CompactSetDict(dict):
             return default
 
     def __contains__(self, key: Any) -> bool:
-        return dict.__contains__(self, key) or self._unbuilt(key) is not None
+        if dict.__contains__(self, key) or self._unbuilt(key) is not None:
+            return True
+        with _LOCK:  # the table may have been expanding
+            return dict.__contains__(self, key)
 
     def __len__(self) -> int:
-        return dict.__len__(self) if self._indptr is None else len(self._indptr) - 1
+        indptr = self._indptr
+        return dict.__len__(self) if indptr is None else len(indptr) - 1
 
     def __iter__(self) -> Iterator[int]:
-        return dict.__iter__(self) if self._indptr is None else iter(self._key_order().tolist())
+        with _LOCK:
+            return dict.__iter__(self) if self._indptr is None else iter(self._key_order().tolist())
 
     def __reversed__(self) -> Iterator[int]:
         return dict.__reversed__(self) if self._indptr is None else iter(self._key_order()[::-1].tolist())

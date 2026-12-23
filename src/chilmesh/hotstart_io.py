@@ -419,6 +419,15 @@ def _read_netcdf(path, mesh) -> HotStart:
     nc4 = _import_netcdf4()
     with nc4.Dataset(str(path)) as d:
         v = d.variables
+        if str(d.data_model).startswith("NETCDF3"):
+            # The netCDF library reads the missing part of a cut classic file as
+            # zeros without an error. The header is not counted, so a cut of a
+            # few bytes at the very end is not seen.
+            need = sum(int(x.size) * x.dtype.itemsize for x in v.values())
+            have = os.path.getsize(path)
+            if have < need:
+                raise ValueError(f"{path}: file is truncated ({have} bytes, "
+                                 f"its variables need at least {need})")
         required = ("time", "zeta1", "zeta2", "zetad", "u-vel", "v-vel",
                     "nodecode", "noff", "imhs", "iths")
         missing = [k for k in required if k not in v]

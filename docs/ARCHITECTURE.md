@@ -15,7 +15,7 @@ and the layerizer then reads them in constant or linear time.
 | `Edge2Elem` | (n_edges, 2) | edge → elements (−1 = boundary) |
 | `Vert2Edge` | dict[int → set] | vertex → incident edges |
 | `Vert2Elem` | dict[int → set] | vertex → incident elements |
-| `EdgeMap` | hash | (v₀, v₁) → edge id |
+| `EdgeMap` | arrays grouped by the smaller vertex | (v₀, v₁) → edge id |
 
 Edge IDs use first-encounter (element-major, slot-minor) ordering to stay
 consistent with the C++ half-edge backend, which reproduces these tables
@@ -26,7 +26,7 @@ bit-for-bit (`n_layers` parity holds across both; see
 
 | Operation | Cost | How |
 |---|---|---|
-| Edge lookup / dedup | **O(1)** | `EdgeMap` hash (was O(n²) before v0.2) |
+| Edge lookup | **O(k)**, k = edges at the smaller vertex | `EdgeMap` row scan |
 | Adjacency build | **O(n log n)** | vectorized `np.unique` / argsort |
 | Layer peel (`_peel`) | **O(n)** | concentric layer peel |
 | Nearest-neighbour query (nearest_vertices, nearest_elements, find_elements_in_radius) | KD-tree search | cKDTree |
@@ -73,4 +73,4 @@ Parity is gated in CI. The `cpp-equivalence` and `rust-equivalence` jobs build e
 
 CHILmesh began in 2015-2017 at The Ohio State University as the data structure behind QuADMESH+, a layer-peel-driven indirect triangle-to-quadrilateral conversion heuristic for hydrodynamic models (Mattioli, MSc thesis, 2017; see [Citation](../README.md#8-citation)). The mesh generator needed three things no single tool provided: one adjacency model that treats triangles, quadrilaterals and mixed meshes identically; a concentric layer decomposition of the domain, from the boundary inward; and the ADCIRC and SMS file formats that coastal-ocean models read.
 
-The Python library keeps that scope and adds the engineering the MATLAB code lacked. Seven adjacency tables are built once ([`ARCHITECTURE.md`](ARCHITECTURE.md)), giving O(1) edge lookup, O(n) layer peel and KD-tree candidate search for spatial queries. Every algorithm has one reference implementation in Python. The C++ backend reproduces it bit-for-bit, verified by 76 parametrized equivalence cases in [`tests/test_backend_equivalence.py`](../tests/test_backend_equivalence.py). Terminology is fixed in [`CONCEPTS.md`](CONCEPTS.md): a layer is a concentric band of elements, distinct from a distance field, a medial axis or a skeleton ("vertex", "node" and "point" are interchangeable throughout this documentation).
+The Python library keeps that scope and adds the engineering the MATLAB code lacked. Seven adjacency tables are built once ([`ARCHITECTURE.md`](ARCHITECTURE.md)), giving edge lookup that does not depend on mesh size, O(n) layer peel and KD-tree candidate search for spatial queries. Every algorithm has one reference implementation in Python. The C++ backend reproduces it bit-for-bit, verified by 76 parametrized equivalence cases in [`tests/test_backend_equivalence.py`](../tests/test_backend_equivalence.py). Terminology is fixed in [`CONCEPTS.md`](CONCEPTS.md): a layer is a concentric band of elements, distinct from a distance field, a medial axis or a skeleton ("vertex", "node" and "point" are interchangeable throughout this documentation).

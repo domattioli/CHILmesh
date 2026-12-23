@@ -466,7 +466,7 @@ def finalize_unstarted_campaign(manifest, out_dir, reason):
 def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capability_probe=None):
     """Read-only host/cgroup/reset/load checks; never resets caches or launches tools."""
     from pathlib import Path
-    from .machine import host_identity, cgroup_snapshot, load_scope_path
+    from .machine import host_identity, cgroup_snapshot, load_scope_path, SnapshotReader
     reasons=[];cgroup_layout=None
     try:
         validate_manifest(manifest,require_ready=True)
@@ -485,6 +485,11 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
             from . import cgroups
             cgroup_layout=cgroups.layout_status(load_scope_path(manifest['host_manifest']))
             capabilities['load']=capabilities['load'] and cgroup_layout['ready'] is True
+            # Without its disk the load gate is 'unknown' and every run is invalid.
+            reader=SnapshotReader();reader.resolve()
+            _require(reader.io_device is not None,
+                'load check cannot see the disk of the repo folder (bind-mount the checkout): '
+                +str((reader.io_evidence or {}).get('reason')))
         _require(all(capabilities.get(k) is True for k in ('cgroup','cache','load')), 'missing cgroup/cache/load capabilities')
         # Verify declared binaries bind the frozen base; no alternative interpreter.
         for path in [manifest['runtime_manifest']['executable']] + [e['executable'] for e in manifest['environment_manifests']]:

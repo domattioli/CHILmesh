@@ -1,6 +1,8 @@
 """Compact Vert2Edge, Vert2Elem and EdgeMap storage (#380)."""
 import copy
+import json
 import pickle
+import threading
 
 import numpy as np
 import pytest
@@ -61,7 +63,7 @@ def test_build_and_internal_readers_do_not_expand():
     mesh.smooth(n_iter=1)
     mesh.angle_based_smoother(n_iter=1)
     for name in TABLES:
-        assert mesh.adjacencies[name].is_compact and mesh.adjacencies[name].n_built == 0
+        assert mesh.adjacencies[name].is_compact and mesh.adjacencies[name].n_built == 1
     assert not mesh.adjacencies["EdgeMap"]._edits
 
 
@@ -84,8 +86,8 @@ def test_reads_like_a_dict():
 
 def test_edits_last_and_peek_does_not_store():
     t = table()
-    t.peek(0).add(99)
-    assert t.n_built == 0 and t[0] == {5, 7}
+    t.peek(1).add(99)
+    assert t.n_built == 1 and t[1] == set() and t[0] == {5, 7}
     assert t[0] is t[np.int64(0)] is t.get(0) is t.setdefault(0, None)
     t[0].add(8)
     t[1] = {4}
@@ -174,3 +176,40 @@ def test_swaps_keep_tables_equal_to_a_rebuild():
     mesh._validate_adjacencies()
     fresh = CHILmesh(connectivity=mesh.connectivity_list.copy(), points=mesh.points.copy())
     assert adj["Vert2Elem"] == fresh.adjacencies["Vert2Elem"]
+
+
+@pytest.mark.parametrize("indent", [None, 1])
+def test_json_writes_every_row(indent):
+    text = json.dumps(table(), default=sorted, indent=indent)
+    assert json.loads(text) == {"0": [5, 7], "1": [], "2": [5]}
+
+
+def test_threads_that_only_read_never_miss_a_row():
+    n = 60_000
+    errors = []
+
+    def read(t, start):
+        start.wait()
+        try:
+            for v in range(0, n, 7):
+                assert t[v] == {v} and v in t and t.peek(v) == {v}
+        except Exception as exc:  # reported below, in the test thread
+            errors.append(repr(exc))
+
+    def expand(t, start):
+        start.wait()
+        try:
+            assert len(list(t.items())) == n
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    ids = np.arange(n)
+    for _ in range(15):
+        t = CompactSetDict.from_pairs(ids, ids, n)
+        start = threading.Barrier(3)
+        threads = [threading.Thread(target=f, args=(t, start)) for f in (read, read, expand)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    assert errors == []

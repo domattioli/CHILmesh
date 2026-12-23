@@ -7,6 +7,8 @@ from __future__ import annotations
 import numpy as np
 from typing import TYPE_CHECKING
 
+from ._deleted_rows import live_connectivity
+
 if TYPE_CHECKING:
     from .CHILmesh import CHILmesh
 
@@ -434,6 +436,7 @@ def write_msh(
     """
     if version not in ("2.2", "4.1"):
         raise ValueError(f"Unsupported Gmsh version: {version}. Use '2.2' or '4.1'.")
+    connectivity = live_connectivity(connectivity, "msh write", 3)
 
     if version == "2.2":
         return _write_msh_v2_2(filename, points, connectivity, grid_name)

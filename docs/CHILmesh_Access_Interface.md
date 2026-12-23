@@ -99,7 +99,7 @@ def signed_area(self, elem_ids=None) -> np.ndarray:
 
 def interior_angles(self, elem_ids=None) -> np.ndarray:
     """
-    Interior angles at each vertex. Returns radians. O(k).
+    Interior angles at each vertex. Returns degrees. O(k).
     
     >>> angles = mesh.interior_angles(0)  # ndarray[3|4]
     """
