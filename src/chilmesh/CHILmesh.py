@@ -1618,7 +1618,7 @@ class CHILmesh(CHILmeshPlotMixin):
         A quad is scored on all four vertices, as ``chilmesh.element_quality``
         does: ``aspect_ratio`` is the lower value of triangles (v0, v1, v2) and
         (v0, v2, v3); the angle metrics use the four corner angles, each in
-        [0, pi]. Before 1.10.0 a quad was scored as the triangle (v0, v1, v2). (#344)
+        [0, pi]. Before 2.0.0 a quad was scored as the triangle (v0, v1, v2). (#344)
 
         Parameters:
             metric: Quality metric to compute. One of 'aspect_ratio', 'min_angle', 'max_angle'.

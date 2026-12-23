@@ -32,9 +32,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.
 - `read_from_gr3` builds the spatial indices once instead of twice (#345). The `.2dm` and `.msh` readers were checked and already build them once.
 
-## [1.10.0] - 2026-12-21
+## [2.0.0] - 2026-12-21
 
-Correctness release. Several malformed inputs that used to load silently now raise or warn, and quad quality scores change; read the Changed section before upgrading.
+Correctness release. It was prepared as 1.10.0, which was never published. The number is 2.0.0 because code that ran on 1.9.0 can behave differently.
+
+**What can break**
+- Some malformed fort.14 and `.2dm` files that used to load now raise. `strict=False` restores the old read.
+- Quad scores from `element_quality` change.
+- `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh.
+- `MutableMesh.swap_edge` and `collapse_edge` refuse edits that would overlap elements or change the domain, and `collapse_edge` can keep the other endpoint.
+- Files written after a delete leave deleted elements out, so later elements get new ids in the file.
 
 ### Added
 - `strict: bool = True` (keyword-only, last) on `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` (forwarded for `.14`, `.fort14` and `.2dm`; `.chil` and `.gr3` are always strict). `strict=False` restores the old lossy read and emits one `fort14_io.LenientParseWarning` (new, a `UserWarning`; not exported from `chilmesh`) naming the first malformed value. A clean file read with `strict=False` warns nothing (#364).

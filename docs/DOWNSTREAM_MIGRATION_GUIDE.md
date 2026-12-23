@@ -133,16 +133,22 @@ Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `c
 - `compute_adjacencies` kwarg on the constructor and `read_from_fort14` / `read_from_2dm` / `from_admesh_domain` (#134).
 - `chilmesh.backend_info()`: runtime backend introspection.
 
-### v1.10.0: strict fort.14 and 2dm element rows (#364)
+### v2.0.0: strict fort.14 and 2dm element rows (#364)
 Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.
 - `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` now reject a short element row (fewer node ids than declared) and a node id that is not an integer (`1.9`). Before, the row was padded or the id truncated and the mesh loaded with wrong geometry.
 - The new errors are `fort14_io.Fort14ParseError` (fort.14) and `ValueError` (2dm). `Fort14ParseError` subclasses `ValueError`, so `except ValueError` keeps working. The message names the line and the element.
 - `3.0`, `1e0` and tokens after the declared node count are still accepted. Calls with a path plus keywords need no change.
 - To read an old bad file as before, pass `strict=False`. It warns once with `fort14_io.LenientParseWarning`. A clean file read with `strict=False` warns nothing.
 
+### v2.0.0: other behavior changes
+- `element_quality` scores a quad on all four corners. Scores of quads differ from 1.x.
+- `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh. Skip -1 before you use the value as an index.
+- `MutableMesh.swap_edge` and `collapse_edge` raise `ValueError` for an edit that would overlap elements or change the domain. `collapse_edge` can keep the other endpoint, so use the id it returns.
+- A file written after a delete leaves deleted elements out. Later elements get new ids in the file.
+
 ### Guarantees
-- The public API is frozen under semver. Breaking changes require a v2.x bump.
-- The `CHILmesh` import stays through v1.x. A DeprecationWarning arrives in v1.1. Earliest removal is v2.0.
+- The public API follows semver. Breaking changes require a major version bump.
+- `from chilmesh import CHILmesh` still works in v2.0.0.
 - The C++ and Rust backends produce bit-identical output to Python on the official fixture set.
 - Python `>=3.11` is required (3.8, 3.9 and 3.10 are dropped).
 
