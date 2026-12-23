@@ -132,6 +132,36 @@ def test_child_cgroup_unconfirmed_placement_is_none(tmp_path):
     assert (cg / 'cgroup.procs').read_text() == '0' and r['termination']['cgroup'] is None
 
 
+def test_child_starts_without_fork(tmp_path, monkeypatch):
+    """A preexec_fn forces fork(), whose cost grows with the controller's memory (load cadence gaps)."""
+    from benchmarks.competitors.measure import run_measured
+    cg = tmp_path / 'chilmesh-child-x'
+    cg.mkdir()
+    (cg / 'cgroup.procs').write_text('')
+    seen, real = [], M.subprocess.Popen
+
+    def popen(cmd, **kw):
+        seen.append((cmd, kw))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(M.subprocess, 'Popen', popen)
+    out = tmp_path / 'a b.txt'
+    code = 'import sys; open(sys.argv[1], "w").write(sys.argv[2])'
+    r = run_measured([sys.executable, '-c', code, str(out), "x '$0' y"], timeout_s=10, artifact_dir=tmp_path / 'a', child_cgroup=str(cg))
+    assert r['status'] == 'ok' and out.read_text() == "x '$0' y"
+    assert r['argv'][0] == sys.executable
+    assert len(seen) == 1 and seen[0][1].get('preexec_fn') is None
+
+
+def test_child_cgroup_missing_program_fails_to_start(tmp_path):
+    from benchmarks.competitors.measure import run_measured
+    cg = tmp_path / 'chilmesh-child-x'
+    cg.mkdir()
+    (cg / 'cgroup.procs').write_text('')
+    r = run_measured([str(tmp_path / 'nope')], timeout_s=10, artifact_dir=tmp_path / 'a', child_cgroup=str(cg))
+    assert r['status'] == 'failed' and r['reason'].startswith('could not start command')
+
+
 def test_live_child_cgroup_attribution(tmp_path):
     """Runs only on a Codespace after `python -m benchmarks.competitors.cgroups setup`."""
     from benchmarks.competitors import cgroups

@@ -505,7 +505,7 @@ def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_
 
 def run_fair_campaign(manifest, identities, references, commands, out_dir, *, conversions=None,
                       host_probe=None, runtime_probe=None, cache_reset=None, load_evidence=None,
-                      launcher=None, lock_check=None, cgroup_check=None, lock_path=None):
+                      launcher=None, lock_check=None, cgroup_check=None, lock_path=None, keep_rows=True):
     """Join a prepared frozen schedule to the shared measurement path.
 
     All maps are keyed by repeat ID except references (mesh alias) and conversions
@@ -565,7 +565,7 @@ def run_fair_campaign(manifest, identities, references, commands, out_dir, *, co
                 row['termination']['missing'].pop('trigger',None)
         return records.validate_fair_record(row)
     rows=execute_schedule(manifest,out_dir,execute=execute,host_manifest=host,runtime_manifest=runtime,
-        lock_check=lock_check or validate_lock_files,cgroup_check=cgroup_check,lock_path=lock_path,finalize=finalize)
+        lock_check=lock_check or validate_lock_files,cgroup_check=cgroup_check,lock_path=lock_path,finalize=finalize,keep_rows=keep_rows)
     from ..records import _write_new
     refs={r['reference_id']:r for r in references.values() if r is not None}
     for entry,row in zip(manifest['schedule'],rows):
