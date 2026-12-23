@@ -299,3 +299,23 @@ def test_netcdf_output_file_is_not_a_hot_start(tmp_path):
     p = syn.write_output_nc(tmp_path / "fort.63.nc", [1.0], np.zeros((1, N)))
     with pytest.raises(ValueError, match="not an ADCIRC NetCDF hot start file"):
         read_hotstart(p)
+
+
+@needs_nc
+@pytest.mark.parametrize("keep", [0.5, 0.95])
+def test_netcdf_truncated_classic_file_raises(tmp_path, keep):
+    """The netCDF library itself reads the missing part as zeros."""
+    import netCDF4
+    st = syn.hotstart_state(400, 700, imhs=0)
+    src = syn.write_hotstart_nc(tmp_path / "hdf5.nc", st)
+    path = tmp_path / "fort.67.nc"
+    with netCDF4.Dataset(str(src)) as a, netCDF4.Dataset(str(path), "w", format="NETCDF3_CLASSIC") as b:
+        for name, dim in a.dimensions.items():
+            b.createDimension(name, None if dim.isunlimited() else len(dim))
+        for name, var in a.variables.items():
+            b.createVariable(name, var.dtype, var.dimensions)[...] = var[...]
+    _check_state(read_hotstart(path), st, counters=_nc_counters(st))
+    data = path.read_bytes()
+    path.write_bytes(data[:int(len(data) * keep)])
+    with pytest.raises(ValueError, match="truncated"):
+        read_hotstart(path)

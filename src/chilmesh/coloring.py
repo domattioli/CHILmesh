@@ -22,7 +22,7 @@ def _element_vertices(mesh, e: int) -> set:
     row = mesh.connectivity_list[e]
     if len(row) == 4 and row[3] == row[0]:
         row = row[:3]
-    return {int(v) for v in row}
+    return {int(v) for v in row if v >= 0}  # -1 marks a deleted row or padding
 
 
 def _neighbors(mesh) -> list:

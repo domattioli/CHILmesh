@@ -103,7 +103,7 @@ class CHILmesh(CHILmeshPlotMixin):
         - Edge2Elem: ndarray[n_edges, 2] - Adjacent elements per edge (boundary: -1)
         - Vert2Edge: Dict[int, Set[int]] - Vertex incident edges (access via get_vertex_edges())
         - Vert2Elem: Dict[int, Set[int]] - Vertex incident elements (access via get_vertex_elements())
-        - EdgeMap: Internal hash table for O(1) edge lookup (not part of public API)
+        - EdgeMap: Internal edge lookup, a scan of one vertex's edges (not part of public API)
 
         Access Patterns:
         >>> edges = mesh.get_vertex_edges(v)  # Set[int]

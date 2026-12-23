@@ -126,29 +126,67 @@ class TestSplitTriangle:
         np.testing.assert_array_equal(triangle_mesh.points[:original_z.shape[0], 2], original_z)
 
 
+def _opposite_sides(p):
+    """True when p[0] and p[1] lie on opposite sides of the line p[2]-p[3]."""
+    d = p[3] - p[2]
+    side = [d[0] * (q[1] - p[2][1]) - d[1] * (q[0] - p[2][0]) for q in p[:2]]
+    return side[0] * side[1] < 0
+
+
 class TestSwapEdge:
     """Tests for edge swapping (quality improvement)."""
+
+    def test_swap_edge_concave_pair_raises(self):
+        """A swap in a concave quad would put one triangle on top of the other."""
+        pts = np.array([[0, 0, 0], [6, 0, 0], [2, 1, 0], [2, 4, 0]], float)
+        mesh = CHILmesh(connectivity=np.array([[0, 1, 2], [0, 2, 3]]), points=pts)
+        before = mesh.connectivity_list.copy()
+        edge = mesh.adjacencies["EdgeMap"].find_edge(0, 2)
+        with pytest.raises(RuntimeError, match="concave"):
+            MutableMesh(mesh).swap_edge(edge)
+        assert np.array_equal(mesh.connectivity_list, before)
+
+    def test_swap_edge_of_quad_raises(self):
+        """A quad must not be cut down to a triangle."""
+        pts = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, .5, 0]], float)
+        mesh = CHILmesh(connectivity=np.array([[0, 1, 2, 3], [1, 4, 2, 1]]), points=pts)
+        before = mesh.connectivity_list.copy()
+        edge = mesh.adjacencies["EdgeMap"].find_edge(1, 2)
+        with pytest.raises(ValueError, match="not a triangle"):
+            MutableMesh(mesh).swap_edge(edge)
+        assert np.array_equal(mesh.connectivity_list, before)
+
+    def test_smooth_topology_keeps_a_valid_mesh_valid(self, triangle_mesh):
+        """Same area, one edge id per vertex pair."""
+        area = np.abs(triangle_mesh.signed_area()).sum()
+        MutableMesh(triangle_mesh).smooth_topology()
+        assert np.abs(triangle_mesh.signed_area()).sum() == pytest.approx(area)
+        assert len(triangle_mesh.adjacencies["EdgeMap"]) == triangle_mesh.n_edges
 
     def test_swap_edge_interior(self, triangle_mesh):
         """Verify swap_edge flips interior edge."""
         mutable = MutableMesh(triangle_mesh)
 
-        # Find an interior edge (shared by 2 elements)
+        # Find an interior edge whose two triangles form a convex quad
         interior_edge_id = None
         edge2elem_all = triangle_mesh.edge2elem()  # Call method
-        for edge_id in range(len(edge2elem_all)):
-            elems = edge2elem_all[edge_id]
-            if elems[0] != -1 and elems[1] != -1:
+        for edge_id, (a, b) in enumerate(edge2elem_all):
+            if a == -1 or b == -1:
+                continue
+            v0, v1 = (int(v) for v in triangle_mesh.edge2vert(edge_id)[0])
+            v2, v3 = (next(int(v) for v in triangle_mesh.connectivity_list[e, :3] if v not in (v0, v1))
+                      for e in (a, b))
+            if _opposite_sides(triangle_mesh.points[[v0, v1, v2, v3], :2]):
                 interior_edge_id = edge_id
                 break
-
-        if interior_edge_id is None:
-            pytest.skip("No interior edges in this mesh")
+        assert interior_edge_id is not None
 
         original_n_elems = triangle_mesh.n_elems
+        area = np.abs(triangle_mesh.signed_area()).sum()
         new_ids = mutable.swap_edge(edge_id=interior_edge_id)
 
         assert len(new_ids) == 2
+        assert np.abs(triangle_mesh.signed_area()).sum() == pytest.approx(area)
         assert triangle_mesh.n_elems == original_n_elems  # Element count unchanged
 
     def test_swap_edge_boundary_raises(self, triangle_mesh):
