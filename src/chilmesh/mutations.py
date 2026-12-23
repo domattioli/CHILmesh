@@ -97,7 +97,7 @@ class MutableMesh:
         self._validate_point_in_triangle(point, tri_verts)
 
         # Insert new vertex
-        new_vert_id = self._insert_vertex_internal(point)
+        new_vert_id = self._insert_vertex_internal(point, self._interpolated_depth(tri_verts, point))
 
         # Create 4 new triangles
         new_elem_ids = self._create_triangle_subdivisions(
@@ -164,7 +164,7 @@ class MutableMesh:
         pu = self.mesh.points[u, :2]
         pv = self.mesh.points[v, :2]
         midpoint = pu + at * (pv - pu)
-        m = self._insert_vertex_internal(midpoint)
+        m = self._insert_vertex_internal(midpoint, self._edge_depth(u, v, at))
 
         # Rewrite the two originals; append the two new triangles. Winding is
         # fixed per-triangle via signed area (mirrors _swap_edge_internal).
@@ -232,7 +232,7 @@ class MutableMesh:
         pu = self.mesh.points[u, :2]
         pv = self.mesh.points[v, :2]
         midpoint = pu + at * (pv - pu)
-        m = self._insert_vertex_internal(midpoint)
+        m = self._insert_vertex_internal(midpoint, self._edge_depth(u, v, at))
 
         self._set_triangle(elem_id, u, m, w)
         id_b = self._append_triangle(m, v, w)
@@ -700,7 +700,7 @@ class MutableMesh:
                 p0, p1, p2 = self.mesh.points[tri_verts, :2]
                 point = (p0 + p1 + p2) / 3.0
                 self._validate_point_in_triangle(point, tri_verts)
-                new_vert_id = self._insert_vertex_internal(point)
+                new_vert_id = self._insert_vertex_internal(point, self._interpolated_depth(tri_verts, point))
                 new_ids = self._create_triangle_subdivisions(eid, tri_verts, new_vert_id)
                 new_ids_all.extend(new_ids.tolist())
         except Exception:
@@ -748,7 +748,7 @@ class MutableMesh:
                     self.swap_edge(edge_id)
                     n_swapped += 1
                     swapped_this_pass += 1
-                    break  # adjacency rebuilt; edge IDs changed — restart this pass
+                    edge2elem = self.mesh.edge2elem()  # the swap patched it; edge ids are kept
                 except (ValueError, RuntimeError):
                     pass
             if swapped_this_pass == 0:
@@ -1129,21 +1129,23 @@ class MutableMesh:
                 f"Point {point} is outside triangle; barycentric u={u:.6f}, v={v:.6f}"
             )
 
-    def _insert_vertex_internal(self, point: np.ndarray) -> int:
-        """Add new vertex to points array; return new vertex ID."""
-        if self.mesh.points.shape[1] == 2:
-            z = 0.0
-        elif self.mesh.points.shape[1] >= 3:
-            z = self.mesh.points[0, 2]
-        else:
-            z = 0.0
-
-        new_row = np.array([[point[0], point[1], z]])
-        self.mesh.points = np.vstack([self.mesh.points, new_row])
-        new_vert_id = self.mesh.points.shape[0] - 1
+    def _insert_vertex_internal(self, point: np.ndarray, depth: float) -> int:
+        """Add a vertex with the given depth to the points array; return its ID."""
+        points = self.mesh.points
+        new_row = np.zeros((1, points.shape[1]))
+        new_row[0, :2] = point[:2]
+        if points.shape[1] > 2:
+            new_row[0, 2] = depth
+        self.mesh.points = np.vstack([points, new_row])
         self.mesh.n_verts = self.mesh.points.shape[0]
+        return self.mesh.n_verts - 1
 
-        return new_vert_id
+    def _edge_depth(self, u: int, v: int, at: float) -> float:
+        """Depth at the fraction ``at`` of the way from ``u`` to ``v``."""
+        if self.mesh.points.shape[1] < 3:
+            return 0.0
+        zu, zv = self.mesh.points[[u, v], 2]
+        return float(zu + at * (zv - zu))
 
     def _create_triangle_subdivisions(
         self, elem_id: int, tri_verts: np.ndarray, center_vert: int
@@ -1361,13 +1363,16 @@ class MutableMesh:
         return self._polygon_signed_area(self.mesh.points[verts, :2])
 
     def insert_vertex(self, point: np.ndarray) -> int:
-        """Insert vertex into mesh; auto-triangulates containing element.
+        """Insert a vertex and re-triangulate the elements around it.
 
-        MVP implementation: Uses Bowyer-Watson cavity approach for interior points.
-        - Finds containing element using spatial indexing
-        - Collects cavity (affected elements)
-        - Inserts new vertex
-        - Re-triangulates cavity with fan triangulation
+        Bowyer-Watson: the element that holds ``point`` is removed, and so is
+        each triangle reached from it across an edge whose circumcircle holds
+        ``point``. An element is only removed when every vertex stays in use
+        and every new triangle has positive area, so the domain, its area and
+        all existing vertices are kept. A point on a boundary edge splits that
+        edge. The depth is interpolated.
+
+        Removed elements become rows of ``-1``; new triangles are appended.
 
         Parameters
         ----------
@@ -1382,136 +1387,127 @@ class MutableMesh:
         Raises
         ------
         ValueError
-            If point is outside mesh
+            If point is outside the mesh or on an existing vertex
+        RuntimeError
+            If no valid triangulation is found, for example when the point is
+            in a concave quad. The mesh is unchanged in that case.
         """
-        point = np.asarray(point)
-
-        # Find containing element
-        elem_id = self.mesh.find_element(point)
+        point = np.asarray(point, dtype=float)[:2]
+        elem_id = int(self.mesh.find_element(point))
         if elem_id == -1:
             raise ValueError(f"Point {point} is outside mesh")
+        first = self._ccw_ring(elem_id)
+        pts = self.mesh.points[first, :2]
+        gap = float(np.min(((pts - point) ** 2).sum(axis=1)))
+        if gap <= _DEGENERATE_TOL ** 2 * self._max_sq_dist(pts):
+            raise ValueError(f"Point {point} is on an existing vertex")
 
-        # Insert new vertex
-        new_vert_id = self._insert_vertex_internal(point)
+        cavity, ring_edges = self._insertion_cavity(elem_id, first, point)
+        depth = self._interpolated_depth(first, point)
 
-        # Find cavity: all elements sharing vertices with containing element
-        containing_elem = self.mesh.connectivity_list[elem_id]
-        n_cols = self.mesh.connectivity_list.shape[1]
-        elem_verts = containing_elem[:3] if self._is_triangle(elem_id) else containing_elem[:4]
-
-        cavity_elems = set([elem_id])
-        for v in elem_verts:
-            incident = self.mesh.get_vertex_elements(v)
-            cavity_elems.update(incident)
-
-        cavity_elems = sorted(list(cavity_elems))
-
-        # Find boundary edges of cavity (edges with exactly 1 incident cavity elem)
-        boundary_edges = []
-        for elem_id_cav in cavity_elems:
-            elem = self.mesh.connectivity_list[elem_id_cav]
-            elem_verts_cav = elem[:3] if self._is_triangle(elem_id_cav) else elem[:4]
-            edges = self._ring_to_edges(elem_verts_cav)
-
-            for e in edges:
-                edge_key = tuple(sorted(e))
-                count = sum(1 for e2 in cavity_elems
-                           if edge_key in self._get_edge_set(e2, n_cols))
-                if count == 1:
-                    boundary_edges.append(e)
-
-        # Remove duplicate edges (keep unique)
-        boundary_edges = list(set([tuple(sorted(e)) for e in boundary_edges]))
-        boundary_edges = [e for e in boundary_edges if e[0] != e[1]]
-
-        if not boundary_edges:
-            boundary_edges = self._ring_to_edges(elem_verts)
-
-        # Delete cavity elements (mark as zeros)
-        for elem_id_del in cavity_elems:
-            if n_cols == 3:
-                self.mesh.connectivity_list[elem_id_del] = [-1, -1, -1]
-            else:
-                self.mesh.connectivity_list[elem_id_del] = [-1, -1, -1, -1]
-
-        # Re-triangulate: create triangles from new vertex to boundary edges
-        # Boundary edges must be consistently oriented (walked in order around cavity)
-        # For now, sort edges by angle from new vertex to ensure consistent ordering
-        p_new = self.mesh.points[new_vert_id, :2]
-
-        # Sort boundary edges by angle from new vertex
-        edge_angles = []
-        for e in boundary_edges:
-            v1, v2 = e
-            p1 = self.mesh.points[v1, :2]
-            p2 = self.mesh.points[v2, :2]
-            # Use midpoint angle
-            mid = (p1 + p2) / 2
-            angle = np.arctan2(mid[1] - p_new[1], mid[0] - p_new[0])
-            edge_angles.append((angle, v1, v2))
-
-        edge_angles.sort()  # Sort by angle
-
-        # Create triangles in angle order with CCW check
-        for angle, v1, v2 in edge_angles:
-            p1 = self.mesh.points[v1, :2]
-            p2 = self.mesh.points[v2, :2]
-
-            # Check (v1, v2, new_vert) triangle area - should be positive
-            area = self._signed_area(p1, p2, p_new)
-            if area < 0:
-                # Swap to ensure positive area
-                v1, v2 = v2, v1
-
-            if n_cols == 4:
-                new_elem = np.array([[v1, v2, new_vert_id, v1]])
-            else:
-                new_elem = np.array([[v1, v2, new_vert_id]])
-            self.mesh.connectivity_list = np.vstack([self.mesh.connectivity_list, new_elem])
-
+        new_vert_id = self._insert_vertex_internal(point, depth)
+        conn = self.mesh.connectivity_list
+        n_cols = conn.shape[1]
+        conn[cavity] = -1
+        rows = [[a, b, new_vert_id, a][:n_cols] for a, b in ring_edges]
+        self.mesh.connectivity_list = np.vstack([conn, np.array(rows, dtype=conn.dtype)])
         self.mesh.n_elems = self.mesh.connectivity_list.shape[0]
 
-        # Rebuild adjacencies and spatial indices
         self.mesh._build_adjacencies()
         self.mesh._build_spatial_indices()
         self._validate_invariants()
-
         return new_vert_id
 
-    def _get_edge_set(self, elem_id: int, n_cols: int) -> set:
-        """Get edge set for an element (3 or 4 edges depending on triangle/quad)."""
-        first_vert = self.mesh.connectivity_list[elem_id, 0]
-        if elem_id >= self.mesh.n_elems or first_vert == 0 or first_vert < 0:
-            return set()
+    def _ccw_ring(self, elem_id: int) -> list:
+        """Distinct vertices of an element in counter-clockwise order."""
+        ring = self._distinct_verts(self.mesh.connectivity_list[elem_id])
+        if self._polygon_signed_area(self.mesh.points[ring, :2]) < 0:
+            ring.reverse()
+        return ring
 
-        elem = self.mesh.connectivity_list[elem_id]
-        is_tri = self._is_triangle(elem_id)
-        verts = elem[:3] if is_tri else elem[:4]
+    def _sees_edge(self, point: np.ndarray, a: int, b: int) -> bool:
+        """True when triangle (a, b, point) has positive, non-degenerate area."""
+        tri = np.array([self.mesh.points[a, :2], self.mesh.points[b, :2], point])
+        return self._signed_area(*tri) > 0.5 * _DEGENERATE_TOL * self._max_sq_dist(tri)
 
-        edges = []
-        for i in range(len(verts)):
-            e = (verts[i], verts[(i + 1) % len(verts)])
-            if e[0] != e[1]:
-                edges.append(tuple(sorted(e)))
-        return set(edges)
+    def _in_circumcircle(self, point: np.ndarray, ring: list) -> bool:
+        """True when ``point`` is strictly inside the circumcircle of a CCW triangle."""
+        d = self.mesh.points[ring, :2] - point
+        det = float(np.linalg.det(np.c_[d, (d ** 2).sum(axis=1)]))
+        return det > 1e-12 * self._max_sq_dist(np.vstack([d, [0.0, 0.0]])) ** 2
 
-    def _ring_to_edges(self, ring_verts) -> list:
-        """Turn a vertex ring (3 or 4 verts) into its closed edge list.
+    def _insertion_cavity(self, elem_id: int, first: list, point: np.ndarray) -> tuple:
+        """Elements to remove, and the CCW edges to join to ``point``.
 
-        Parameters
-        ----------
-        ring_verts : array-like
-            Ordered vertices forming a closed ring (3 for triangle, 4 for quad).
-
-        Returns
-        -------
-        list of tuples
-            List of (v_i, v_{i+1 % n}) edges closing the ring.
+        Changes nothing. Taking an element across edge (a, b) replaces that
+        edge by the element's other edges. This is skipped when one of its other
+        vertices is already on the ring, because a vertex would then be lost.
         """
-        edges = []
-        for i in range(len(ring_verts)):
-            edges.append((ring_verts[i], ring_verts[(i + 1) % len(ring_verts)]))
-        return edges
+        edge2elem = self.mesh.edge2elem()
+        cavity = [elem_id]
+        on_ring = set(first)
+        todo = list(zip(first, first[1:] + first[:1]))
+        done = []
+        while todo:
+            a, b = todo.pop()
+            seen = self._sees_edge(point, a, b)
+            edge_id = self._find_edge_by_verts(a, b)
+            pair = [int(e) for e in edge2elem[edge_id]]
+            other = pair[0] if pair[1] in cavity else pair[1]
+            if other < 0:
+                if seen:
+                    done.append((a, b))
+                    continue
+                d = self.mesh.points[[a, b], :2] - point
+                if float(np.dot(d[0], d[1])) < 0 and self._near_line(point, a, b):
+                    continue  # the point splits this boundary edge
+                raise RuntimeError(f"No valid triangulation for a vertex at {point}")
+            ring = self._ccw_ring(other)
+            if seen and (len(ring) != 3 or not self._in_circumcircle(point, ring)):
+                done.append((a, b))
+                continue
+            # Both rings are CCW, so the shared edge runs b -> a in this one.
+            k = ring.index(a)
+            chain = ring[k:] + ring[:k]
+            if chain[-1] != b:
+                raise RuntimeError(f"Element {other} does not match its edge ({a}, {b})")
+            others = chain[1:-1]
+            edges = list(zip(chain, chain[1:]))
+            fits = not on_ring.intersection(others) and other not in cavity
+            if fits and seen:
+                fits = all(self._sees_edge(point, *e) for e in edges)
+            if fits:
+                cavity.append(other)
+                on_ring.update(others)
+                todo.extend(edges)
+            elif seen:
+                done.append((a, b))
+            else:
+                raise RuntimeError(f"No valid triangulation for a vertex at {point}")
+        return cavity, done
+
+    def _near_line(self, point: np.ndarray, a: int, b: int) -> bool:
+        """True when triangle (a, b, point) is degenerate."""
+        tri = np.array([self.mesh.points[a, :2], self.mesh.points[b, :2], point])
+        return abs(self._signed_area(*tri)) <= 0.5 * _DEGENERATE_TOL * self._max_sq_dist(tri)
+
+    def _interpolated_depth(self, ring: list, point: np.ndarray) -> float:
+        """Depth at ``point`` in an element: linear on a triangle, on two for a quad."""
+        if self.mesh.points.shape[1] < 3:
+            return 0.0
+        ring = [int(v) for v in ring]
+        tris = [ring] if len(ring) == 3 else [[ring[0], ring[1], ring[2]], [ring[0], ring[2], ring[3]]]
+        best = None
+        for tri in tris:
+            p0, p1, p2 = self.mesh.points[tri, :2]
+            total = self._signed_area(p0, p1, p2)
+            if total == 0:
+                continue
+            w = np.array([self._signed_area(point, p1, p2), self._signed_area(p0, point, p2),
+                          self._signed_area(p0, p1, point)]) / total
+            if best is None or w.min() > best[0]:
+                best = (w.min(), float(w @ self.mesh.points[tri, 2]))
+        return best[1]
 
     def _signed_area(self, p0: np.ndarray, p1: np.ndarray, p2: np.ndarray) -> float:
         """Compute signed area of triangle (p0, p1, p2)."""
