@@ -1,14 +1,18 @@
 #!/bin/bash
-# CHILmesh fair bench rerun: ENPAC2003 + EC2015 only. Runs once, uploads after every real run, deletes itself.
+# CHILmesh fair bench on one Google machine. Runs once, uploads after every real run, deletes itself.
+# make_vm.py fills in the @...@ values: project, commit, label, mesh list and time limit.
 [ -e /var/bench-started ] && exit 0
 touch /var/bench-started
 P=@PROJECT@; SHA=@SHA@; BUCKET=gs://$P-results; W=${BENCH_W:-/srv/bench}; O=$W/out
-T0=$(date +%s); STOP=$((T0+8400))   # 2 h 20 min; Google deletes the VM at 2 h 28 min
+T0=$(date +%s); STOP=$((T0+@STOP_S@))   # no new work after this; Google deletes the VM at @MAX_RUN_S@ s in any case
+# One mesh per line: key, source (valence or bucket), Valence name or bucket path.
+MESHES='@MESHES@'
+KEYS=$(cut -d' ' -f1 <<<"$MESHES" | tr '\n' ' ')
 mkdir -p $O $W/mesh; exec > >(tee -a $O/vm.log) 2>&1
 say(){ echo "BENCH $(TZ=America/New_York date '+%m-%d %H:%M ET') $*"; }
 meta(){ curl -sf -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/$1"; }
-sync_up(){ gsutil -q -m rsync -r -x '(.*/)?((meshes|converted|references)/.*|evidence-archive.tar.gz|\.record-.*)' $O $BUCKET/$RUN; }
-stop(){ # upload must succeed before the machine is deleted; Google deletes it at 2 h 28 min in any case
+sync_up(){ gsutil -q -m rsync -r -x '(.*/)?((meshes|converted|references|check-[^/]*)/.*|evidence-archive.tar.gz|\.record-.*)' $O $BUCKET/$RUN; }
+stop(){ # upload must succeed before the machine is deleted; Google deletes it at the time limit in any case
   say "finishing: $1"; until sync_up; do say "UPLOAD FAILED, machine kept, next try in 2 min"; sleep 120; done
   [[ "$1" == "bench exit 0"* ]] || sleep 150   # leaves time to read the log
   say "uploaded, deleting machine"; gsutil -q cp $O/vm.log $BUCKET/$RUN/vm.log
@@ -16,17 +20,27 @@ stop(){ # upload must succeed before the machine is deleted; Google deletes it a
   Z=$(basename "$(meta instance/zone)"); N=$(meta instance/name)
   curl -s -X DELETE -H "Authorization: Bearer $AT" "https://compute.googleapis.com/compute/v1/projects/$P/zones/$Z/instances/$N" | jq -c '{status,e:.error.message}'
   sleep 90; poweroff; exit; }
-RUN=run-$(date -u +%Y%m%dT%H%MZ)-@LABEL@; say "start $RUN"
+RUN=run-$(date -u +%Y%m%dT%H%MZ)-@LABEL@; say "start $RUN, meshes: $KEYS"
 systemctl disable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer man-db.timer 2>/dev/null
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null && apt-get install -yq docker.io git jq curl >/dev/null || stop "FAILED apt"
-gsutil -q cp $BUCKET/input/ec2015.14 $W/mesh/ec2015.14 || stop "FAILED ec2015 mesh copy"
-AT=$(meta instance/service-accounts/default/token | jq -r .access_token)
-VALENCE_TOKEN=$(curl -sf -H "Authorization: Bearer $AT" "https://secretmanager.googleapis.com/v1/projects/$P/secrets/valence-token/versions/latest:access" | jq -r .payload.data | base64 -d)
-unset AT; [ -n "$VALENCE_TOKEN" ] || stop "FAILED token read"
+VALENCE_TOKEN=
+if grep -q ' valence ' <<<"$MESHES"; then
+  AT=$(meta instance/service-accounts/default/token | jq -r .access_token)
+  VALENCE_TOKEN=$(curl -sf -H "Authorization: Bearer $AT" "https://secretmanager.googleapis.com/v1/projects/$P/secrets/valence-token/versions/latest:access" | jq -r .payload.data | base64 -d)
+  unset AT; [ -n "$VALENCE_TOKEN" ] || stop "FAILED token read"
+  printf 'header = "Authorization: Bearer %s"\n' "$VALENCE_TOKEN" | curl -sf -A chilmesh-registry/1 -K - https://valence-api.iqh766c2.workers.dev/meshes > $W/meshes.json || stop "FAILED mesh list"
+fi
 export VALENCE_TOKEN
-printf 'header = "Authorization: Bearer %s"\n' "$VALENCE_TOKEN" | curl -sf -A chilmesh-registry/1 -K - https://valence-api.iqh766c2.workers.dev/meshes > $W/meshes.json || stop "FAILED mesh list"
-EN=$(jq -r '.[]|select(test("ENPAC2003";"i"))' $W/meshes.json | head -1); [ -n "$EN" ] || stop "FAILED no ENPAC2003"
+: > $W/mesh/list
+while read -r key src ref; do
+  if [ $src = bucket ]; then gsutil -q cp $BUCKET/$ref $W/mesh/$key.14 </dev/null || stop "FAILED $key mesh copy"
+  else   # the served name may or may not end in .14
+    n=$(jq -r --arg n "$ref" '[.[]|select((ascii_downcase|rtrimstr(".14"))==($n|ascii_downcase|rtrimstr(".14")))]|if length==1 then .[0] else "" end' $W/meshes.json)
+    [ -n "$n" ] || stop "FAILED Valence does not list exactly one $ref"; ref=$n
+  fi
+  echo "$key $src $ref" >> $W/mesh/list
+done <<<"$MESHES"
 git clone -q https://github.com/domattioli/CHILmesh.git $W/src && git -C $W/src checkout -q $SHA || stop "FAILED clone"
 say "source $(git -C $W/src rev-parse HEAD)"
 cd $W/src; docker build -q -f docker/Dockerfile.fair -t chilmesh-fair . > $O/build.log 2>&1 || { tail -30 $O/build.log; stop "FAILED image build"; }
@@ -38,15 +52,23 @@ for t in chilmesh adcircpy thalassa xarray; do
 if u.find_spec("matplotlib"): import matplotlib.font_manager' || stop "FAILED font list $t"
 done; say "font lists: $(docker exec bench sh -c 'ls /root/.cache/matplotlib' | tr '\n' ' ')"
 docker exec bench cp -r /opt/fair/locks /out/locks; say "envs: $(tr '\n' ' ' < $O/locks/status.txt)"
-docker image inspect chilmesh-fair 2>/dev/null | jq -c '.[]|[.Id,.RepoDigests]' > $O/image.txt; lscpu > $O/lscpu.txt
+docker image inspect chilmesh-fair 2>/dev/null | jq -c '.[]|[.Id,.RepoDigests]' > $O/image.txt; lscpu > $O/lscpu.txt; df -h $W > $O/disk.txt
 cat > $W/bench.sh <<'IN'
 #!/bin/bash
 cd /workspace; git config --global --add safe.directory /workspace
-R="bash benchmarks/competitors/scripts/run_fair_codespace.sh"
+R="bash benchmarks/competitors/scripts/run_fair_codespace.sh"; C="python3.11 -m benchmarks.competitors.scripts.check_mesh"
 say(){ echo "BENCH $(date -u '+%m-%d %H:%M UTC') $*"; }
-prep(){ local d=$1 m=$2; shift 2; mkdir -p /out/$d
-  VALENCE_TOKEN=$TOK $R --prepare --out-dir /out/$d --campaign-id "fair-$d-@LABEL@" --mesh "$m" "$@" > /out/$d/prepare.log 2>&1; local s=$?
-  say "$d prepare exit $s"; [ $s = 0 ] || tail -5 /out/$d/prepare.log; return $s; }
+fail(){ echo "$2" > /out/stop-reason.txt; say "$2"; exit $1; }
+# Read the mesh once, untimed, before anything slow. The last line of the check says why a mesh is refused.
+check(){ local key=$1 src=$2 name=$3 a=(); [ $src = bucket ] && { name=${key^^}; a=(--path /mesh/$key.14); }
+  mkdir -p /out/$key; VALENCE_TOKEN=$TOK $C mesh --out-dir /out/$key --name "$name" "${a[@]}" > /out/$key/check.log 2>&1; local s=$?
+  tail -2 /out/$key/check.log | sed 's/^/BENCH /' | cut -c1-600; [ $s = 0 ] || fail 7 "EARLY CHECK, no timed run started: $(tail -1 /out/$key/check.log | cut -c1-500)"; }
+prep(){ local key=$1 src=$2 name=$3 a
+  if [ $src = bucket ]; then a=(--mesh not-in-valence-$key --skip-netcdf --extra-mesh ${key^^}=/mesh/$key.14 --extra-sha256 "$(sha256sum /mesh/$key.14 | cut -d' ' -f1)" --extra-note "owner-supplied copy")
+  else a=(--mesh "$name"); fi
+  VALENCE_TOKEN=${TOK:-none} $R --prepare --out-dir /out/$key --campaign-id "fair-$key-@LABEL@" "${a[@]}" > /out/$key/prepare.log 2>&1; local s=$?
+  say "$key prepare exit $s"; [ $s = 0 ] || { tail -5 /out/$key/prepare.log; fail 8 "PREPARE failed for $key, no timed run started"; }
+  $C prepared --out-dir /out/$key > /out/$key/prepared.log 2>&1 || fail 8 "PREPARE incomplete, no timed run started: $(tail -1 /out/$key/prepared.log | cut -c1-500)"; }
 run(){ local d=$1 left=$((STOP-$(date +%s)))
   [ $left -gt 600 ] || { say "$d skipped: no time left"; return 1; }
   say "$d run start"
@@ -54,7 +76,7 @@ run(){ local d=$1 left=$((STOP-$(date +%s)))
   local s=$?; say "$d run exit $s"; tail -5 /out/$d/run.out | cut -c1-400; return $s; }
 TOK=$VALENCE_TOKEN; unset VALENCE_TOKEN
 # Same function and folder the harness uses. No disk found = every run would be invalid, so stop here.
-python3.11 -m benchmarks.competitors.cgroups setup >/dev/null; python3.11 - <<'PY' || exit 9
+python3.11 -m benchmarks.competitors.cgroups setup >/dev/null; python3.11 - <<'PY' || fail 9 "DISK CHECK failed, no timed run started"
 import os,sys
 fd=os.open("/out/probe",os.O_CREAT|os.O_WRONLY); os.write(fd,b"x"*4194304); os.fsync(fd); os.close(fd); os.unlink("/out/probe")  # an idle disk has no counter row yet
 from benchmarks.competitors import cgroups
@@ -64,39 +86,29 @@ r=SnapshotReader(); h,_=r.resolve(); s=r()
 print("BENCH disk check:",r.io_device,(r.io_evidence or {}).get("source"),(r.io_evidence or {}).get("reason"),"group",h["cgroup_path"],"missing",s["missing"][:3],h["missing"])
 sys.exit(0 if r.io_device and s["complete"] else 1)
 PY
-prep enpac2003 "$EN" || exit 8
-prep ec2015 not-in-valence-ec2015 --skip-netcdf --extra-mesh EC2015=/mesh/ec2015.14 --extra-sha256 "$(sha256sum /mesh/ec2015.14 | cut -d' ' -f1)" --extra-note "owner-supplied copy" || exit 8
-run enpac2003; a=$?; run ec2015; b=$?
-python3.11 - <<'PY' | tee /out/summary.txt
-import json,glob,collections,statistics as st
-for d in ("enpac2003","ec2015"):
-    c=collections.defaultdict(list)
-    for f in glob.glob(f"/out/{d}/run/attempts/*.json"):
-        r=json.load(open(f))
-        if r["outcome"]=="not-comparable": continue
-        m=r["measurement"]; why="" if r["outcome"]=="ok" else f'{r["reason"][:120]} | {r["termination"].get("trigger")} | {r["load"].get("reasons")}'
-        c[(r["tool"],r["operation"],r["outcome"],why)].append((m.get("operation_elapsed_s"),m.get("rss_whole_process_peak_bytes")))
-    for k,v in sorted(c.items()):
-        t=[x for x,_ in v if x is not None]; p=[y for _,y in v if y is not None]
-        print("BENCH SUMMARY",d,len(v),*k,"median_s",round(st.median(t),2) if t else None,"max_peak_GiB",round(max(p)/2**30,2) if p else None)
-PY
-[ $a = 0 ] && [ $b = 0 ]
+mapfile -t LIST < /mesh/list
+for m in "${LIST[@]}"; do check $m; done
+for m in "${LIST[@]}"; do prep $m; done
+say "all checks passed, timed runs start"; bad=0
+for m in "${LIST[@]}"; do run ${m%% *} || bad=1; done
+python3.11 -m benchmarks.competitors.scripts.gce.summary /out "${LIST[@]%% *}" | tee /out/summary.txt
+exit $bad
 IN
 docker cp $W/bench.sh bench:/bench.sh >/dev/null
-export EN STOP
-docker exec -e VALENCE_TOKEN -e EN -e STOP bench bash /bench.sh & PID=$!
+export STOP
+docker exec -e VALENCE_TOKEN -e STOP bench bash /bench.sh & PID=$!
 unset VALENCE_TOKEN
 # Host side only (outside the measured container). Uploads land in the 65 s pause before the next run.
 declare -A seen; real=0
 scan(){ local f o
-  for f in $O/enpac2003/run/attempts/*.json $O/ec2015/run/attempts/*.json; do
+  for f in $O/*/run/attempts/*.json; do
     [ -e "$f" ] && [ -z "${seen[$f]}" ] || continue
     seen[$f]=1; o=$(grep -m1 '^  "outcome":' "$f" | cut -d'"' -f4)
     [ "$o" = not-comparable ] && continue
-    real=$((real+1)); say "real run $real: $(echo "$f" | grep -oE 'enpac2003|ec2015') $o"
+    real=$((real+1)); say "real run $real: $(basename "${f%/run/attempts/*}") $o"
     if [ $real = 1 ] && [ "$o" != ok ]; then grep -m1 '^  "reason":' "$f"; docker kill bench >/dev/null; stop "FAILED first real run is $o"; fi
     sync_up || say "upload failed, will retry after the next run"
   done; }
 while kill -0 $PID 2>/dev/null; do sleep ${BENCH_POLL:-5}; scan; done
 wait $PID; s=$?; scan; docker logs bench > $O/container.log 2>&1
-stop "bench exit $s, real runs $real"
+stop "bench exit $s, real runs $real$([ -s $O/stop-reason.txt ] && echo ". $(cat $O/stop-reason.txt)")"

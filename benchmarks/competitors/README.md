@@ -161,6 +161,20 @@ CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh -
 - **Thread count.** `OMP_NUM_THREADS=1` makes plain `nproc` report 1. Use `nproc --all` to read the core
   count of the host.
 
+### One paid Google machine
+
+`scripts/gce/make_vm.py` writes the machine request. The mesh list (`--mesh`, default STOFS2D alone), the time limit
+(`--max-run-s`), the machine type and the disk size are inputs. The repeats are not an input: `campaign.REPEATS` sets them.
+The project name is an argument, so keep the written request out of the repository.
+
+On the machine, `scripts/check_mesh.py mesh` first reads every mesh once, untimed, through the real worker and under the
+limits of its mesh class. It stops the machine when the C++ backend declines a mesh, when a limit is hit, or when memory or
+disk is too small. `check_mesh.py prepared` then requires a verified reference and a command for every scheduled cell.
+Both write their reason to `vm.log` and `stop-reason.txt`. The machine deletes itself after a stop and after the last run.
+
+A finished attempt file does not repeat the whole mesh. `adapter_result.output.bulk_output` names the `result.json` that
+holds the node and element lists, with its SHA-256.
+
 The wrapper never installs packages or publishes. It serializes output controllers;
 Python also holds a host-wide campaign lock across output directories. Run mode
 retains `evidence/`, immutable `attempts/`, `raw/` sample/diagnostic files and a new
