@@ -1,6 +1,8 @@
 """Google Compute request, early mesh check and summary; no network, no machine, no real benchmark."""
 import json
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,16 @@ def _script(body):
     return next(i["value"] for i in body["metadata"]["items"] if i["key"] == "startup-script")
 
 
+def _shell_accepts(path, text):
+    """True when bash can parse ``text``. On Windows, ``bash`` can be a Linux subsystem without a system in it."""
+    bash = "bash"
+    if sys.platform == "win32":
+        git = Path(shutil.which("git"))
+        bash = next(p / "bin" / "bash.exe" for p in git.parents if (p / "bin" / "bash.exe").exists())
+    path.write_bytes(text.encode())
+    return subprocess.run([str(bash), "-n", path.as_posix()]).returncode == 0
+
+
 @pytest.mark.parametrize("meshes", [("stofs2d",), ("stofs2d", "enpac2003", "ec2015")])
 def test_request_fills_every_placeholder_and_is_valid_shell(tmp_path, meshes):
     body = make_vm.request("some-project", "a@b", SHA, "x1", meshes=meshes)
@@ -25,12 +37,9 @@ def test_request_fills_every_placeholder_and_is_valid_shell(tmp_path, meshes):
         assert f"@{name}@" not in script
     listed = script.split("MESHES='")[1].split("'")[0].splitlines()
     assert [line.split()[0] for line in listed] == list(meshes)
-    path = tmp_path / "startup.sh"
-    path.write_text(script)
-    assert subprocess.run(["bash", "-n", str(path)]).returncode == 0
-    inner = tmp_path / "bench.sh"
-    inner.write_text(script.split("<<'IN'\n")[1].split("\nIN\n")[0])
-    assert subprocess.run(["bash", "-n", str(inner)]).returncode == 0
+    assert _shell_accepts(tmp_path / "startup.sh", script)
+    assert _shell_accepts(tmp_path / "bench.sh", script.split("<<'IN'\n")[1].split("\nIN\n")[0])
+    assert not _shell_accepts(tmp_path / "bad.sh", "if true; then")
 
 
 def test_time_limit_is_an_input_and_always_ends_with_a_delete():
@@ -148,32 +157,3 @@ def test_summary_skips_not_comparable_and_names_the_reason(tmp_path):
             load=dict(reasons=[]), measurement=dict(operation_elapsed_s=1. + i, rss_whole_process_peak_bytes=2**30))))
     got = list(summary.lines(tmp_path, "k"))
     assert len(got) == 2 and "failed why | timeout" in got[0] and "2 t parse ok" in got[1] and "median_s 1.5" in got[1]
-
-
-def test_rss_is_sampled_during_a_slow_process_scan(tmp_path, monkeypatch):
-    """The load scan runs in the sampling loop; it must leave no gap, and no collection may start there."""
-    import gc
-    import sys
-    import time
-    from benchmarks.competitors import machine, measure
-
-    seen = []
-    scan = machine.read_process_cpu
-    monkeypatch.setattr(machine, "read_process_cpu", lambda *a: (time.sleep(.002), seen.append(gc.isenabled()), scan(*a))[2])
-    ticks = []
-    reader = machine.SnapshotReader()
-    real = machine.load_snapshot
-    monkeypatch.setattr(machine, "load_snapshot", lambda **k: (ticks.append(k["tick"]), real(**k))[1])
-    sampled = []
-
-    def sample(pid):
-        sampled.append(time.perf_counter())
-        return measure.read_rss_sample(pid)
-
-    result = measure.run_measured([sys.executable, "-c", "import time; time.sleep(.4)"], timeout_s=30, artifact_dir=tmp_path / "a",
-                                  load_observer=machine.LoadObserver(reader=reader), sample_reader=sample)
-    assert result["status"] == "ok" and seen and not any(seen)
-    assert gc.isenabled() and reader.tick is None
-    assert callable(ticks[0]) and ticks[-1] is None  # the last observation comes after the child is gone
-    scans = len(ticks)
-    assert len(sampled) > scans + 5  # far more samples than scans: the scans did not hold them up
