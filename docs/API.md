@@ -1,6 +1,6 @@
 # CHILmesh Public API Reference
 
-CHILmesh processes, smooths, and analyzes 2D triangular, quadrilateral, and mixed-element meshes. This file lists the methods first, then the capabilities, the mesh registry, and the command-line tools.
+CHILmesh processes, smooths, and analyzes 2D triangular, quadrilateral, and mixed-element meshes.
 
 The stable subset for downstream projects is in the [CHILmesh Access Interface](CHILmesh_Access_Interface.md).
 
@@ -16,14 +16,12 @@ The stable subset for downstream projects is in the [CHILmesh Access Interface](
 7. [Examples](#examples)
 8. [Capabilities overview](#capabilities-overview)
 9. [Fetching meshes](#fetching-meshes-with-chilmeshregistry)
-10. [Command-line tools and examples](#examples-and-cli-moved-from-the-readme)
-11. [Roadmap](#roadmap-items-moved-from-the-readme)
+10. [Examples and CLI](#examples-and-cli)
+11. [Roadmap](#roadmap)
 
 ---
 
 ## Import
-
-The API covers mutation only through limited primitives, such as `insert_vertex` and the advancing-front addition path.
 
 ```python
 from chilmesh import CHILmesh, write_fort14
@@ -332,7 +330,7 @@ The other two adapters do not have these methods.
 
 | Method | Description |
 |--------|-------------|
-| `get_mesh_quality_report(quality_type: str = "skew") -> Dict` | Comprehensive mesh quality report |
+| `get_mesh_quality_report(quality_type: str = "skew") -> Dict` | Mesh quality report |
 | `get_element_angles_summary(elem_ids: Optional[List[int]] = None) -> Dict` | Angle-based quality summary |
 
 ### MeshAdapterForADMESHDomains
@@ -340,7 +338,7 @@ The other two adapters do not have these methods.
 | Method | Description |
 |--------|-------------|
 | `get_domain_boundaries() -> Dict[int, Set[int]]` | Mesh boundaries as domain boundaries |
-| `get_mesh_connectivity_info() -> Dict` | High-level connectivity statistics |
+| `get_mesh_connectivity_info() -> Dict` | Connectivity statistics |
 
 ---
 
@@ -421,7 +419,7 @@ A breaking change to a method marked Stable needs a major version bump, a 2-week
 | `Fort14ParseError`, `Gr3ParseError` "expected the header of ..." | A boundary segment declares the wrong number of nodes, so a node row stands where a header must stand (#346) | Correct the count of the segment before that line |
 | `ValueError` "node N has a coordinate or depth that is NaN or infinite" | A fort.14, `.2dm`, `.gr3` or `.chil` write; ADCIRC and SCHISM cannot use the file. No file is written | Set the value in `mesh.points` |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
-| `IOError` | File not found | Verify file path exists |
+| `FileNotFoundError` | File not found | Verify file path exists |
 
 ---
 
@@ -432,7 +430,7 @@ Complexity classes:
 - **O(k), k = vertex degree:** `get_vertex_edges(v)`, `get_vertex_elements(v)`.
 - **O(1):** individual `elem2edge()` and `edge2vert()` calls.
 - **O(n):** `boundary_edges()`, `elem_quality()`, `pinch_points()`.
-- **O(n log n):** `read_from_fort14()`, `read_from_2dm()`, without the layer peel. The pure-Python peel adds a cost that grows with edge count times layer count.
+- **O(n log n):** `read_from_fort14()`, `read_from_2dm()`, without the layer peel.
 
 ---
 
@@ -496,7 +494,7 @@ print(new_elem, mesh.advancing_front_boundary_edges())
 
 ## Fetching meshes with `chilmesh.registry`
 
-Meshes come through Valence. The `chilmesh.registry` module ships since 1.5.5.
+Meshes come through Valence.
 
 1. The module uses only the standard library.
 2. It checks each download against the SHA-256 hash that the service reports.
@@ -520,7 +518,7 @@ Errors derive from `registry.RegistryError`:
 
 ---
 
-## Examples and CLI (moved from the README)
+## Examples and CLI
 
 Run the example scripts:
 
@@ -547,7 +545,7 @@ Four fixtures ship with the package: `chilmesh.examples.{annulus, donut, block_o
 
 ---
 
-## Roadmap items moved from the README
+## Roadmap
 
-- Next: a faster CPU renderer and a full-lifecycle benchmark on the global STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
+- Next: a full-lifecycle benchmark on the global STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
 - Research: a medial-axis `skeletonize()` ([#223](https://github.com/domattioli/CHILmesh/issues/223)); size-controlled mesh cartograms ([#219](https://github.com/domattioli/CHILmesh/issues/219)).

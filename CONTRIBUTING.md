@@ -1,8 +1,6 @@
 # Contributing to CHILmesh
 
-Thanks for your interest in CHILmesh, a Python library for 2D mesh generation,
-manipulation, and analysis. This is the canonical contributor guide
-(day-to-day mechanics). Architecture and adjacency invariants are in
+Architecture and adjacency invariants are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/ADJACENCY_STRUCTURES.md](docs/ADJACENCY_STRUCTURES.md).
 
@@ -14,13 +12,14 @@ src/chilmesh/                Python package (import name chilmesh)
   └── backends/              Python wrappers for the optional compiled backends
 src/chilmesh_cpp/             C++ extension (optional, separate package chilmesh-cpp)
 tests/                        pytest suite, parametrized over fixtures
-  └── test_*.py              Test files and performance benchmarks
+  └── benchmarks/            Benchmark tests
+benchmarks/competitors/       Competitor benchmark harness
 docs/                         Reference documentation
 ```
 
 ## Set up a dev environment
 
-**Canonical setup (Python 3.11+):**
+Python 3.11 or newer:
 
 ```bash
 git clone https://github.com/domattioli/CHILmesh.git
@@ -46,19 +45,19 @@ pip install ./src/chilmesh_cpp   # source build
 
 ## Run the tests
 
-**Full suite:**
+Full suite:
 
 ```bash
 pytest -v
 ```
 
-**Fast subset** (excludes the largest fixture, `block_o`):
+Fast subset (excludes the largest fixture, `block_o`):
 
 ```bash
 pytest -k 'not block_o' -v
 ```
 
-**Coverage:**
+Coverage:
 
 ```bash
 pytest --cov=src/chilmesh tests/
@@ -66,7 +65,7 @@ pytest --cov=src/chilmesh tests/
 
 Most tests are parametrized over five bundled fixtures: `annulus`, `donut`,
 `structured` and `block_o` (triangles; `block_o` is the largest) and `quad_2x2`
-(quads). The full suite runs on all five; the fast subset skips `block_o`.
+(quads).
 
 ## Branch policy (STRICT)
 
@@ -75,11 +74,9 @@ Most tests are parametrized over five bundled fixtures: `annulus`, `donut`,
 - **Do not create ephemeral branches.** Check out `development`
   (`git checkout development`) before you start.
 - **Never push directly to `main`.** All changes flow through a PR:
-  `development → main` (rolling PR #194).
+  `development → main`.
 - Open a PR on `development`, pass CI, merge to `main` only via PR squash-merge
-  or rebase-merge. Delete the branch after merge.
-
-This policy prevents branch sprawl and keeps the history clean. A PR reviews every change before it reaches `main`.
+  or rebase-merge.
 
 ## Commit discipline
 
@@ -103,12 +100,11 @@ This policy prevents branch sprawl and keeps the history clean. A PR reviews eve
 - Public API functions must have type hints.
 - Internal helpers should have type hints where they clarify intent.
 - To check types, run `pip install mypy` and then `mypy src/chilmesh`. The `[dev]` extra does not install mypy, and CI does not run it.
-- Code clarity is the goal; comments explain *why*, not *what*.
+- Comments explain *why*, not *what*.
 
 ## Testing before push
 
-- Run `pytest -v` locally.
-- Verify on all fixtures (or at least fast subset `pytest -k 'not block_o'`).
+- Run `pytest -v`, or at least the fast subset `pytest -k 'not block_o'`.
 - Check that no secrets are in your diff (`git diff --cached | grep -E 'token|secret|key'`).
 - Ensure no `.pyc`, `.egg-info`, or `.venv` files are staged.
 
@@ -116,13 +112,6 @@ This policy prevents branch sprawl and keeps the history clean. A PR reviews eve
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the architecture and the layerization boundary.
 - [tests/TESTING.md](tests/TESTING.md) has test markers, backend setup, and parity tests.
-- Open issues track backlog items and known limitations.
-
-## Repository layout
-
-- `src/chilmesh/`: package. `src/chilmesh_cpp/`: C++ backend sources.
-- `tests/`: pytest suite. `tests/benchmarks/`: benchmark tests. `benchmarks/competitors/`: competitor benchmark harness.
-- `docs/ARCHITECTURE.md`: architecture and the layerization boundary. `tests/TESTING.md`: markers and parity tests.
 
 ## Related repositories
 

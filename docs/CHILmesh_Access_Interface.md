@@ -1,16 +1,12 @@
-# The CHILmesh Access Interface (CAI) fixes the public API that downstream projects can depend on
+# CHILmesh Access Interface (CAI)
 
-The CHILmesh Access Interface (CAI) is the stable, documented public API of CHILmesh. Downstream projects (an earlier internal prototype, ADMESH, Valence) can depend on it. Every method listed here keeps its signatures, return types, and semantics through v1.0. A breaking change needs a major version bump and a minimum 2-week advance notice.
+The CAI is the stable public API of CHILmesh for downstream projects such as ADMESH and Valence. Every method listed here keeps its signatures, return types, and semantics within a major version. A breaking change needs a major version bump and a minimum 2-week advance notice.
 
-- **Version:** 1.0
-- **Effective:** CHILmesh 0.2.0+
-- **Stability:** stable through v1.0
+CAI version 1.0, effective from CHILmesh 0.2.0.
 
 ---
 
 ## 1. Core mesh properties
-
-All of these attributes are read-only.
 
 ```python
 # All read-only public attributes
@@ -166,7 +162,7 @@ def admesh_metadata(self) -> Dict[str, Any]:
 
 ## 6. Stability guarantees
 
-### Guaranteed stable (until v2.0)
+### Guaranteed stable (within a major version)
 
 - All method signatures listed above
 - Return types (numpy arrays, Sets, and Dicts keep their structure)
@@ -183,8 +179,7 @@ def admesh_metadata(self) -> Dict[str, Any]:
 
 ### Breaking change policy
 
-- Before v1.0: breaking changes only in minor versions (0.3.0, 0.4.0).
-- From v1.0+: breaking changes only in major versions (2.0.0).
+- Breaking changes come only in major versions, such as 2.0.0.
 - Notice: minimum 2 weeks, given in a GitHub issue tagged `breaking-change`.
 - Transition: the old API stays deprecated for at least 2 releases before removal.
 
@@ -244,37 +239,3 @@ print(f"Mean quality: {stats['mean']:.3f}, Poor elements: {len(poor_elems)}")
 | `FileNotFoundError` | File I/O fails |
 | `TypeError` | Wrong argument type |
 | `AssertionError` | Internal validation fails (rare) |
-
----
-
-## 9. Backward compatibility (v0.1.x → 0.2.0+)
-
-Existing code keeps working. New features are additive: new methods appear and existing methods stay unchanged. No code changes are required. Migrate to the new methods for clarity.
-
----
-
-## Summary table
-
-| Feature | Signature | Guarantee |
-|---------|-----------|-----------|
-| `mesh.points` | ndarray[n,3] | Stable |
-| `mesh.connectivity_list` | ndarray[m,3\|4] | Stable |
-| `mesh.n_verts, n_elems, n_edges` | int | Stable |
-| `mesh.type` | str | Stable |
-| `mesh.boundary_edges()` | ndarray | Stable |
-| `mesh.edge2vert()` | ndarray | Stable |
-| `mesh.elem2edge()` | ndarray | Stable |
-| `mesh.edge2elem()` | ndarray | Stable |
-| `mesh.get_vertex_edges()` | Set[int] | Stable |
-| `mesh.get_vertex_elements()` | Set[int] | Stable |
-| `mesh.elem_quality()` | Tuple | Stable |
-| `mesh.signed_area()` | ndarray | Stable |
-| `mesh.interior_angles()` | ndarray | Stable |
-| `CHILmesh.read_from_fort14()` | CHILmesh | Stable |
-| `mesh.write_to_fort14()` | bool | Stable |
-| `mesh.copy()` | CHILmesh | Stable |
-| `mesh.admesh_metadata()` | Dict | Stable |
-
----
-
-Last updated: 2026-04-27. CAI version: 1.0.
