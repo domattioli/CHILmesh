@@ -707,8 +707,10 @@ class _Fort14Scanner:
         except (IndexError, ValueError):
             self._b = 4  # rest of the block does not parse: reader behavior (R14.4)
             return
+        label = ("open", "land")[self._label]
+        if self._blocks_left < 0 or self._seg_left < 0:
+            raise ChilFormatError("fort14-parse", f"negative count in the {label} boundary block")
         if st == 3:
-            label = ("open", "land")[self._label]
             if nid == 0:
                 raise ChilFormatError(
                     "node-id-zero", f"{label} boundary segment {self._seg} references node id 0")
@@ -1211,10 +1213,11 @@ def save_chil(mesh, dst, *, crs: str | None = None,
 
 
 def load_chil(path, *, compute_layers: bool = True, compute_adjacencies=None,
-              limits: ChilLimits | None = None):
+              limits: ChilLimits | None = None, _stacklevel: int = 2):
     """Validate a ``.chil`` archive, then parse its fort.14 part (EXPERIMENTAL).
 
-    Writes nothing to disk.
+    Writes nothing to disk. Warns as ``CHILmesh.read_from_fort14`` does, for
+    example when the fort.14 part has barrier data, which the mesh does not keep.
 
     Example:
         >>> import tempfile, os
@@ -1235,7 +1238,8 @@ def load_chil(path, *, compute_layers: bool = True, compute_adjacencies=None,
     try:
         from ._text_lines import TextLines
         lines = TextLines(captured)
-        return CHILmesh._from_fort14_lines(lines, compute_layers, compute_adjacencies)
+        return CHILmesh._from_fort14_lines(lines, compute_layers, compute_adjacencies,
+                                           _warn_path=os.fspath(path), _stacklevel=_stacklevel + 1)
     except ChilFormatError:
         raise
     except (ValueError, IndexError, UnicodeDecodeError) as exc:

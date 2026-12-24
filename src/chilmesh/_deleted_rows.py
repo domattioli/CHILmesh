@@ -1,4 +1,4 @@
-"""Leave deleted elements out of written files."""
+"""Checks shared by the mesh writers: deleted elements and values that are not finite."""
 from __future__ import annotations
 
 import warnings

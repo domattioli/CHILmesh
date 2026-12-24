@@ -76,6 +76,36 @@ def test_permuted_node_ids_go_to_id_order(tmp_path):
     assert getattr(mesh, "source_node_ids", None) is None
 
 
+# --- barriers --------------------------------------------------------------------
+@pytest.mark.parametrize("ibtype, extra", [
+    *[(t, "1.5 1.0") for t in (3, 13, 23)],
+    *[(t, "3 1.5 1.0 0.9") for t in (4, 24, 64)],
+    *[(t, "3 1.5 1.0 0.9 0.5 1.0 0.3") for t in (5, 25)],
+])
+@pytest.mark.parametrize("load", [mesh_of, lambda p: CHILmesh.load(p, compute_layers=False)])
+def test_lost_barrier_data_warns_once_at_the_caller(tmp_path, ibtype, extra, load):
+    p = put(tmp_path, ["0", "0", "1", "1", f"1 {ibtype}", f"1 {extra}"])
+    _, rec = caught(load, p)
+    assert len(rec) == 1 and rec[0].filename == __file__
+    text = str(rec[0].message)
+    assert "1 barrier segment(s)" in text and str(ibtype) in text and "read_fort14_raw" in text
+
+
+def test_barrier_warning_covers_report_and_chil(tmp_path):
+    from chilmesh import chil_io
+    p = put(tmp_path, WEIR)
+    assert len(caught(mesh_of, p, report=True)[1]) == 1
+    assert caught(read_fort14_raw, p)[1] == []
+    chil_io.pack(tmp_path / "m.chil", p, crs="unknown")
+    for load in (chil_io.load_chil, CHILmesh.load):
+        _, rec = caught(load, tmp_path / "m.chil", compute_layers=False)
+        assert [r.filename for r in rec] == [__file__]
+
+
+def test_barrier_without_extra_columns_loses_nothing(tmp_path):
+    assert caught(mesh_of, put(tmp_path, ["0", "0", "1", "2", "2 24", "1", "2 ! c"]))[1] == []
+
+
 # --- raw writer --------------------------------------------------------------------
 @pytest.mark.parametrize("b, rows", [
     (FlowBoundary(24, [1, 2], [3, 4], [1.5, 2.0], [[1.0, 0.9], [1.0, 0.8]]), ["1 3 1.5 1.0 0.9", "2 4 2.0 1.0 0.8"]),
@@ -106,6 +136,38 @@ def test_flow_boundary_that_does_not_fit_is_refused(tmp_path, b, why):
     assert not (tmp_path / "o.14").exists()
 
 
+# --- depth -----------------------------------------------------------------------
+@pytest.mark.parametrize("read", READERS)
+def test_row_without_depth(tmp_path, read):
+    p = put(tmp_path, nodes=[NODES[0], "2 1 0", *NODES[2:]])
+    with pytest.raises((Fort14ParseError, Gr3ParseError), match="line 4: node row has no depth"):
+        read(p)
+    _, rec = caught(read, put(tmp_path, nodes=[r[:-2] for r in NODES]))
+    assert len(rec) == 1 and rec[0].filename == __file__ and "no depth" in str(rec[0].message)
+
+
+@pytest.mark.parametrize("read", FORT14)
+def test_row_without_depth_lenient(tmp_path, read):
+    _, rec = caught(read, put(tmp_path, nodes=[NODES[0], "2 1 0", *NODES[2:]]), strict=False)
+    assert len(rec) == 1 and "line 4: node row has no depth" in str(rec[0].message)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+@pytest.mark.parametrize("ext", ["14", "2dm", "gr3", "chil"])
+def test_depth_that_is_not_finite_is_not_written(tmp_path, value, ext):
+    mesh = mesh_of(put(tmp_path))
+    mesh.points[2, 2] = value
+    with pytest.raises(ValueError, match="node 3 has a coordinate or depth that is NaN or infinite"):
+        mesh.save(tmp_path / f"o.{ext}")
+    assert not (tmp_path / f"o.{ext}").exists()
+
+
+def test_raw_depth_that_is_not_finite_is_not_written(tmp_path):
+    raw = read_fort14_raw(put(tmp_path, nodes=["10 0 0 1", "20 1 0 nan", "30 1 1 1"], elems=["1 3 10 20 30"]))
+    with pytest.raises(ValueError, match="node 20 "):
+        write_fort14_raw(raw, tmp_path / "o.14")
+
+
 # --- 2dm --------------------------------------------------------------------------
 def test_2dm_string_with_one_node_is_kept(tmp_path):
     p = tmp_path / "m.2dm"
@@ -127,6 +189,89 @@ def test_gr3_island_ring_is_written_once_and_read_closed(tmp_path):
     assert rec == []
     assert [s["nodes"].tolist() for s in back.boundary_segments] == [[0, 1, 2, 0], [0, 2, 3, 0]]
 
+
+# --- boundary counts (#346) ----------------------------------------------------------
+@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("tail, why", [
+    (["-1", "0", "0", "0"], "line 9: the NOPE count is negative"),
+    (["0", "0", "-1", "0"], "line 11: the NBOU count is negative"),
+    (["1", "2", "-2", "0", "0"], "line 11: the node count of NOPE segment 1 is negative"),
+    (["0", "0", "1", "2", "-2 0", "1", "2"], "line 13: the node count of NBOU segment 1 is negative"),
+    # a header that declares one node too few or too many
+    (["0", "0", "2", "5", "2 0", "1", "2", "3", "2 0", "3", "4"], "line 16: expected the header of NBOU segment 2"),
+    (["0", "0", "2", "4", "3 0", "1", "2", "2 0", "3", "4"], "line 17: expected the header of NBOU segment 2"),
+    (["0", "0", "2", "4", "1 24", "1 3 1.5 1 1", "2 4 1.5 1 1", "2 0", "3", "4"], "line 15: expected the header"),
+    (["1", "2", "3", "1", "2", "1", "2", "2 0", "3", "4"], "line 17: expected the header of NBOU segment 1"),
+    (["1", "3", "2", "1", "2", "3", "1", "2", "2 0", "3", "4"], "expected the header of NBOU segment 1"),
+])
+def test_wrong_counts_are_refused(tmp_path, read, tail, why):
+    with pytest.raises((Fort14ParseError, Gr3ParseError), match=why):
+        read(put(tmp_path, tail))
+
+
+def test_negative_count_is_refused_in_chil(tmp_path):
+    from chilmesh import chil_io
+    with pytest.raises(chil_io.ChilFormatError, match="negative count in the land boundary block"):
+        chil_io.pack(tmp_path / "m.chil", put(tmp_path, ["0", "0", "1", "2", "-2 0", "1", "2"]), crs="unknown")
+
+
+@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("tail, why", [
+    (["1", "3", "2", "1", "2", "1", "9", "2 0", "3", "4"], "NETA is 3, but the segments hold 2 nodes; NVEL is 9"),
+    (["0", "0", "0"], "NBOU total-node count line is missing"),
+    (["0"], "NOPE total-node count line is missing"),
+])
+def test_wrong_totals_warn_once(tmp_path, read, tail, why):
+    _, rec = caught(read, put(tmp_path, tail))
+    assert len(rec) == 1 and rec[0].filename == __file__ and why in str(rec[0].message)
+
+
+@pytest.mark.parametrize("nvel", [2, 4])
+def test_nvel_may_count_the_back_nodes(tmp_path, nvel):
+    assert caught(read_fort14_raw, put(tmp_path, [*WEIR[:3], str(nvel), *WEIR[4:]]))[1] == []
+
+
+@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("tail", [
+    [],
+    ["0", "0", "0", "0", "1", "generic boundaries", "3 7 9.5"],
+    ["0", "0", "1", "2", "2 0", "1", "2", "2 ! generic boundaries", "4 5"],
+    ["0", "0", "2", "4", "2 0", "1", "2", "2", "3", "4"],  # a header without a type
+    ["2", "4", "2 0", "1", "2", "2 = open boundary 2", "3", "4", "0", "0"],
+])
+def test_good_blocks_load_without_a_warning(tmp_path, read, tail):
+    assert caught(read, put(tmp_path, tail))[1] == []
+
+
+@pytest.mark.parametrize("read", READERS)
+def test_short_last_segment_loads_with_one_warning(tmp_path, read):
+    _, rec = caught(read, put(tmp_path, ["0", "0", "1", "4", "4 0", "1", "2"]))
+    assert [r.category for r in rec] == [TruncatedBoundaryWarning] and rec[0].filename == __file__
+
+
+# --- files cut short -------------------------------------------------------------------
+@pytest.mark.parametrize("read", FORT14)
+def test_fort14_cut_in_the_tables(tmp_path, read):
+    text = put(tmp_path).read_text()
+    end = len(text) - len(ELEMS[1]) - 1
+    for cut in range(len(text.splitlines(True)[0]), end + 1):
+        p = tmp_path / "cut.14"
+        p.write_text(text[:cut])
+        with pytest.raises(Fort14ParseError, match=r"line \d|too short|NE/NP"):
+            read(p)
+    p.write_text(text[:end])
+    with pytest.raises(Fort14ParseError, match="ends at line 7, inside the element table: 2 rows declared, 1 found"):
+        read(p)
+    p.write_text("\n".join(text.splitlines()[:4]) + "\n\n\n")
+    with pytest.raises(Fort14ParseError, match="ends at line 4, inside the node table: 4 rows declared, 2 found"):
+        read(p)
+
+
+@pytest.mark.parametrize("read", FORT14)
+@pytest.mark.parametrize("row, why", [("2 3", "too few values"), ("2 x 0 1", "could not convert"), ("", "too few values")])
+def test_damaged_node_row_names_the_line(tmp_path, read, row, why):
+    with pytest.raises(Fort14ParseError, match=f"line 4: .*{why}|line 4.*{why}"):
+        read(put(tmp_path, nodes=[NODES[0], row, *NODES[2:]]))
 
 
 def test_msh41_has_entities(tmp_path):

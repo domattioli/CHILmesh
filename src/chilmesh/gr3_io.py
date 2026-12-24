@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Optional
 import numpy as np
 
 from ._deleted_rows import check_finite, live_connectivity, live_mask
-from .fort14_io import _boundary_int, _lead_int, _warn_truncated_boundary
+from .fort14_io import _boundary_int, _check_boundary_block, _check_depths, _lead_int
 
 if TYPE_CHECKING:
     from .CHILmesh import CHILmesh
@@ -187,12 +187,15 @@ def read_gr3(filename, compute_layers: bool = True,
         ne, npts = (int(t) for t in lines[1].split()[:2])
     except ValueError:
         raise Gr3ParseError(f"malformed NE NP line: {lines[1]!r}") from None
+    if min(ne, npts) < 0:
+        raise Gr3ParseError(f"negative count in the NE NP line: {lines[1]!r}")
     if len(lines) < 2 + npts + ne:
         raise Gr3ParseError("gr3 file ends before the element block does")
     i = 2
     pts = np.zeros((npts, 3))
     node_ids = np.zeros(npts, dtype=np.int64)
     pos = {}
+    bare: list = []
     for j in range(npts):
         p = lines[i].split(); i += 1
         try:
@@ -200,9 +203,12 @@ def read_gr3(filename, compute_layers: bool = True,
             pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
         except (IndexError, ValueError):
             raise Gr3ParseError(f"malformed node row: {lines[i - 1]!r}") from None
+        if len(p) < 4:
+            bare.append(i)
         if int(node_ids[j]) in pos:
             raise Gr3ParseError(f"duplicate node id {int(node_ids[j])}")
         pos[int(node_ids[j])] = j
+    _check_depths(bare, npts, filename, None, _stacklevel, Gr3ParseError)
     elems, elem_ids = [], np.zeros(ne, dtype=np.int64)
     has_tri = has_quad = False
     for j in range(ne):
@@ -228,7 +234,7 @@ def read_gr3(filename, compute_layers: bool = True,
 
     segments: list = []
     present = False
-    _warn_truncated_boundary(lines, i, filename, _stacklevel)
+    _check_boundary_block(lines, i, filename, _stacklevel, Gr3ParseError)
     try:
         nope, _ = _boundary_int(lines, i, "NOPE count"); i += 1
         _boundary_int(lines, i, "NETA count"); i += 1
