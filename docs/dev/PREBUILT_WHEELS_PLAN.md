@@ -70,7 +70,7 @@ It has no performance niche over C++, so it is outside the distribution plan.
 
 - Model A ratified.
 - `chilmesh-cpp` graduated `0.6.0.dev0` to `0.6.0`; its `requires-python` raised to `>=3.10` to match `chilmesh`.
-- **Compat pin:** `chilmesh` 1.5.x pairs with `chilmesh-cpp>=0.6.3,<0.7`, enforced by the `cpp` extra in the root `pyproject.toml`. Bump the pin and both versions together on any extension-API change. Release target: `chilmesh` 1.5.0 and `chilmesh-cpp` 0.6.0 on one GitHub release.
+- **Compat pin:** `chilmesh` 2.0.x pairs with `chilmesh-cpp>=0.6.3,<0.7`, enforced by the `cpp` extra in the root `pyproject.toml`. Bump the pin and both versions together on any extension-API change. Release target: `chilmesh` 1.5.0 and `chilmesh-cpp` 0.6.0 on one GitHub release.
 - Platforms: Linux x86_64, macOS x86_64 + arm64, Windows AMD64; CPython 3.10 to 3.14 (cibuildwheel 3.3.0; 3.1.0 made cp314 a default build target).
 - The Intel macOS leg uses `macos-15-intel` because `macos-13` was retired by GitHub.
 

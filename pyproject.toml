@@ -113,6 +113,5 @@ ignore = ["E501"]
 "scripts/*" = ["E702"]
 # Optional-backend availability probes and lazy-loading setup.
 "src/chilmesh/__init__.py" = ["F401", "E402"]
-"tests/test_admesh_warmstart.py" = ["F401"]
 "tests/test_backend_info.py" = ["E402"]
 "scripts/benchmark_cpp.py" = ["E402"]
