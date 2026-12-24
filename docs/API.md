@@ -184,7 +184,7 @@ Returns an array of shape (m, 3|4) with angles in degrees for the specified elem
 #### `get_layer(layer_idx: int) -> Dict[str, np.ndarray]`
 **Stability:** Stable | **Complexity:** O(1)
 
-Returns a dict for the layer at `layer_idx`, with the keys 'OE' (outer element ids), 'IE' (inner element ids), 'OV' (outer vertex ids), 'IV' (inner vertex ids), and 'bEdgeIDs' (boundary edge ids).
+Returns a dict for the layer at `layer_idx`, with the keys 'OE' (outer element ids), 'IE' (inner element ids), 'OV' (outer vertex ids, sorted), 'IV' (inner vertex ids, sorted), and 'bEdgeIDs' (boundary edge ids).
 
 ```python
 layer = mesh.get_layer(0)

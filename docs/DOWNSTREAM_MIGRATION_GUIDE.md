@@ -146,7 +146,12 @@ Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.
 ### v2.0.0: other behavior changes
 - `element_quality` scores a quad on all four corners. Scores of quads differ from 1.x.
 - `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh. Skip -1 before you use the value as an index.
-- `MutableMesh.swap_edge` and `collapse_edge` raise `ValueError` for an edit that would overlap elements or change the domain. `collapse_edge` can keep the other endpoint, so use the id it returns.
+- `element_quality`, `elem_quality` and `score_mesh` give 0 to an element that crosses itself, is clockwise, has no area or repeats a corner. Pass counter-clockwise rows to `chilmesh.element_quality`. The metric `equiangle_skewness`, where 0 is best, gives 1.
+- `MutableMesh.swap_edge` raises `RuntimeError` for a swap that would overlap elements (a concave pair) and `ValueError` for a boundary edge or a quad. `collapse_edge` raises `ValueError` for an edit that would change the domain and `RuntimeError` for one that would invert an element. It can keep the other endpoint, so use the id it returns.
+- `MutableMesh.insert_vertex` keeps every vertex and the area of the domain, and removes only triangles whose circumcircle holds the point. It makes other elements than 1.x did. A point on an existing vertex raises `ValueError`. Deleted rows hold -1, not 0.
+- Edits, smoothing, `score_mesh` and `draw_sheet` raise `ValueError` for a mesh with elements that cross the date line or lie at a pole. Loading a mesh with elements at a pole gives one `UserWarning`.
+- The constructor does not change your arrays. `mesh.connectivity_list` is a new array when a row had to be turned or padded, so read the rows from the mesh, not from your input.
+- Every triangle in a four-column table is stored as `[a, b, c, a]`, also when you passed `[a, b, c, -1]`. A row with -1 among its first three entries raises `ValueError`.
 - A file written after a delete leaves deleted elements out. Later elements get new ids in the file.
 
 ### Guarantees

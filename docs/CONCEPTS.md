@@ -81,7 +81,7 @@ of which the innermost approximate the medial region.**
 - **Algorithm.** CHILmesh `_peel()`:
   vectorized boundary-ring removal. Each layer reads only the rows next to its
   frontier, so the cost follows the mesh size, not the layer count. It stores
-  `OE`/`IE`/`OV`/`IV` (outer/inner elements and vertices) per layer.
+  `OE`/`IE`/`OV`/`IV` (outer/inner elements and vertices) per layer. `OV` and `IV` are sorted by id; `paths_on_outer_vertices` gives the ring in order.
 - **Why it is not skeletonization.** Layerization removes **every** boundary
   element each pass with no topology test, so the active set shrinks to empty
   and the output is a full *partition into bands*. Skeletonization removes
@@ -123,7 +123,7 @@ layers.
 
 ## Limitations moved from the README
 
-- **Longitudes are plane coordinates, except at the date line.** Areas are in square degrees. An element whose corners look like degrees and span more than 315 in x, and that would overlap its neighbours in the plane, is taken to cross the date line (a mesh with only such wide elements is read as plane): areas, angles, quality, centroids and spatial queries handle it, smoothing refuses the mesh, and `MutableMesh` edits and plots do not handle it. An element that contains a pole is not handled.
+- **Longitudes are plane coordinates, except at the date line.** Areas are in square degrees. An element whose corners look like degrees and span more than 315 in x, and that would overlap its neighbours in the plane, is taken to cross the date line (a mesh with only such wide elements is read as plane): areas, angles, quality, centroids, spatial queries, plots, coloring and partitions handle it. Smoothing, `MutableMesh` edits, `score_mesh` and `plot_edges` with bare edges raise `ValueError`. Plots draw such an element past the last longitude, not across the map. An element that encloses a pole, or a wide one that touches it, has no right shape in longitude and latitude: the mesh loads and peels with one `UserWarning` that names these elements, their area, angles, quality and centroid are wrong, edits and smoothing raise, and a filled plot leaves out the ones around the pole. Bounding boxes, `match_nodes` and the functions with `crs="cartesian"` use the stored numbers.
 - **The layer peel is not a medial axis, skeleton or distance transform.** See the definitions above.
 - **The size function can trade worst-element quality for size accuracy.** On the 1.5.0 benchmark it lowers the mean size error by 4% to 20% but can lower the minimum aspect ratio, for example 0.614 → 0.453 on Test_Case_2 with FEM. Its two strength constants were tuned on the same meshes ([`benchmarks/size_smoothing.md`](benchmarks/size_smoothing.md)).
 - **The .2dm format keeps only part of the boundary records.** `save('mesh.2dm')` then `read_from_2dm` keeps topology and the boundary node lists, as `NS` nodestrings. The segment kind (open or flow) and the IBTYPE are lost, and coordinates are written with 10 decimals ([#228](https://github.com/domattioli/CHILmesh/issues/228)).
