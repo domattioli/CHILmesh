@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
+import sys
 import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
@@ -10,6 +11,7 @@ from . import _date_line
 from ._deleted_rows import live_connectivity, live_mask
 from ._text_lines import TextLines, each_row, number_rows
 from ._progress import track as _track
+from .quality import broken_corners, pad_rows
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
     _boundary_int, _lead_int as _fort14_lead_int,
@@ -40,6 +42,18 @@ def _unique_in_order(row: np.ndarray) -> list:
             seen.add(x)
             out.append(x)
     return out
+
+
+def _from_reader() -> bool:
+    """True when the constructor is called by a mesh reader of this package.
+
+    A reader makes new arrays, so the constructor may change them in place. That
+    saves a second element table when a large file is read. Any other caller,
+    known or not, keeps its arrays: the constructor copies before a change.
+    """
+    caller = sys._getframe(2)
+    return (caller.f_globals.get("__name__") in ("chilmesh.gr3_io", "chilmesh.gmsh_io", "chilmesh.netcdf_mesh_io")
+            or caller.f_globals is globals() and caller.f_code.co_name in ("_from_fort14_lines", "read_from_2dm"))
 
 
 def _shoelace(xy: np.ndarray) -> float:
@@ -79,6 +93,8 @@ class CHILmesh(CHILmeshPlotMixin):
         - mesh.layers['IE'][i]: Array of **element indices** one step deeper than layer i's boundary
         - mesh.layers['OV'][i]: Array of **vertex indices** on the outer boundary of layer i
         - mesh.layers['IV'][i]: Array of **vertex indices** interior to layer i
+          (OV and IV are sorted by id. They are not a walk around the ring; use
+          mesh.paths_on_outer_vertices(i) for the vertices in ring order.)
         - mesh.layers['bEdgeIDs'][i]: Array of **edge indices** that form the boundary between layer i and i+1
 
         Layer 0 is the outermost boundary; layers progress inward toward the mesh interior.
@@ -91,9 +107,12 @@ class CHILmesh(CHILmeshPlotMixin):
         Core Mesh Representation:
         - points: ndarray[n_verts, 3] - Vertex coordinates (x, y, z)
         - connectivity_list: ndarray[n_elems, 3|4] - Element vertex indices
-          * Triangles: [v0, v1, v2, -1]
+          * Triangles: [v0, v1, v2]
           * Quads: [v0, v1, v2, v3]
-          * Mixed: Triangles padded with repeated vertex
+          * Triangles in a 4-column table: [v0, v1, v2, v0]. The constructor
+            also takes [v0, v1, v2, -1] and a repeated vertex in any other
+            place, and stores this form.
+          * Deleted elements (see MutableMesh): [-1, -1, -1, -1]
 
         Adjacency Dictionary (self.adjacencies):
         - Edge2Vert: ndarray[n_edges, 2] - Edge endpoints (canonical form: min, max)
@@ -248,13 +267,17 @@ class CHILmesh(CHILmeshPlotMixin):
             f"{self.grid_name}_submesh" if self.grid_name is not None else None
         )
 
-        return CHILmesh(
+        sub = CHILmesh.__new__(CHILmesh)
+        # The selection alone may hold too few elements to see the date line; the whole mesh knows.
+        sub._cut_at_date_line = self._on_globe()
+        sub.__init__(
             connectivity=remap,
             points=sub_points,
             grid_name=sub_grid_name,
             compute_layers=compute_layers,
             compute_adjacencies=compute_adjacencies,
         )
+        return sub
 
     def change_points(self, new_points, acknowledge_change=False):
         """
@@ -266,11 +289,13 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         assert acknowledge_change, "acknowledge_change must be True to change points -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
         if new_points.shape[1] == 2:
+            self.points = np.array(self.points)  # not in the array the caller made the mesh from
             self.points[:, :2] = new_points
         elif new_points.shape[1] == 3:
             self.points = new_points
         else:
             raise ValueError("new_points must have 2 or 3 columns")
+        self._date_line = self._pole_ids = self._cut_at_date_line = None  # decided anew for the new coordinates
         self._invalidate_spatial_indices()
 
     def __init__( self, connectivity: Opt[np.ndarray] = None, points: Opt[np.ndarray] = None, grid_name: Opt[str] = None, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None, build_spatial_indices: bool = True, validate: bool = True ) -> None:
@@ -278,8 +303,13 @@ class CHILmesh(CHILmeshPlotMixin):
         Initialize a CHILmesh object.
 
         Parameters:
-            connectivity: Element connectivity list (n_elems × 3 for triangles, n_elems × 4 for quads/mixed)
-            points: Vertex coordinates (n_verts × 3, with z=0 for 2D meshes)
+            connectivity: Element connectivity list (n_elems × 3 for triangles, n_elems × 4 for quads/mixed).
+                A triangle in a 4-column list may be padded with -1 or with one of its own vertices; the mesh
+                stores it as [a, b, c, a]. Clockwise elements are turned. The constructor never changes your
+                array: it works on a copy when a row must change. Without such a row the mesh keeps the array
+                itself, so later edits of the mesh show in it.
+            points: Vertex coordinates (n_verts × 3, with z=0 for 2D meshes). Never changed by the constructor;
+                a 3-column array is kept, not copied.
             grid_name: Name of the mesh
             compute_layers: If False, skip layerization for fast init (default: True).
                 Layerization requires adjacencies, so when True, adjacencies are
@@ -314,8 +344,8 @@ class CHILmesh(CHILmeshPlotMixin):
             layers (dict): Layerization result with keys:
                 - 'OE': List of arrays (outer elements per layer, **element indices**)
                 - 'IE': List of arrays (inner elements per layer, **element indices**)
-                - 'OV': List of arrays (outer vertices per layer, **vertex indices**)
-                - 'IV': List of arrays (inner vertices per layer, **vertex indices**)
+                - 'OV': List of arrays (outer vertices per layer, **vertex indices**, sorted by id)
+                - 'IV': List of arrays (inner vertices per layer, **vertex indices**, sorted by id)
                 - 'bEdgeIDs': List of arrays (boundary edges per layer, **edge indices**)
             n_layers (int): Number of layerization layers
         """
@@ -325,6 +355,8 @@ class CHILmesh(CHILmeshPlotMixin):
         self.last_fort14_write_report = None
         self.points = points
         self.connectivity_list = connectivity
+        # The constructor may write into the element table: it is its own, or from a reader.
+        self._own_table = connectivity is None or (_from_reader() and connectivity.flags.writeable)
         self.boundary_condition = None
         # ADCIRC NOPE/NBOU boundary segments parsed from fort.14 (#129). Empty for
         # node+element-only meshes. Each entry: {"kind": "open"|"flow",
@@ -366,6 +398,7 @@ class CHILmesh(CHILmeshPlotMixin):
             build_spatial_indices=build_spatial_indices,
             validate=validate,
         )
+        del self._own_table
     
     def _create_random_triangulation( self ) -> None:
         """Create a random Delaunay triangulation for testing"""
@@ -399,7 +432,8 @@ class CHILmesh(CHILmeshPlotMixin):
             if self.points.shape[1] == 2:
                 self.points = np.column_stack( ( self.points, np.zeros( self.n_verts ) ) )
 
-            # Check connectivity orientation and correct if needed
+            # One form for triangles in a 4-column table, then counter-clockwise order
+            self._pad_triangles()
             self._ensure_ccw_orientation()
 
             # Set element type (triangular, quadrilateral, or mixed-element)
@@ -436,52 +470,58 @@ class CHILmesh(CHILmeshPlotMixin):
             finally:
                 del self._vert_edges
 
-    def _ensure_ccw_orientation( self ) -> None:
-        """Ensure counter-clockwise orientation of every element.
+    def _writable_table(self) -> np.ndarray:
+        """The element table to change rows of: a copy, unless the constructor owns the array."""
+        if not self.__dict__.get("_own_table"):
+            self.connectivity_list = np.array(self.connectivity_list)
+            if "_own_table" in self.__dict__:
+                self._own_table = True
+        return self.connectivity_list
 
-        For mixed-element meshes (4-column connectivity containing both real
-        quads and padded triangles) the flip permutation must be selected per
-        element: a triangle pads its 4th slot with a repeated vertex, and
-        applying the quad permutation ``[0, 3, 2, 1]`` to such a row would
-        scramble it (B4).
+    def _pad_triangles(self) -> None:
+        """Store every triangle of a 4-column table as ``[a, b, c, a]``; deleted elements stay as they are."""
+        if self.connectivity_list.ndim != 2 or self.connectivity_list.shape[1] != 4:
+            return
+        for s in range(0, len(self.connectivity_list), _BLOCK):
+            ids, rows = pad_rows(self.connectivity_list[s:s + _BLOCK])
+            if ids.size:
+                self._writable_table()[s + ids] = rows
+
+    def _ensure_ccw_orientation( self ) -> None:
+        """Turn clockwise elements, and warn once about elements at a pole.
+
+        A triangle padded as ``[a, b, c, a]`` becomes ``[a, c, b, a]``; a quad
+        keeps its first corner and runs the other way.
         """
         # In pieces, so the corner coordinates of a large mesh are never all in memory.
+        wide: list = []
         cw_elements = np.concatenate([
-            s + np.flatnonzero(self.signed_area(np.arange(s, min(s + _BLOCK, self.n_elems))) < 0)
+            s + np.flatnonzero(self._signed_area(np.arange(s, min(s + _BLOCK, self.n_elems)), wide) < 0)
             for s in range(0, max(self.n_elems, 1), _BLOCK)])
-        if cw_elements.size == 0:
-            return
-
-        if self.connectivity_list.shape[1] == 3:
-            self.connectivity_list[cw_elements] = self.connectivity_list[
-                cw_elements
-            ][:, [0, 2, 1]]
-            return
-
-        # 4-column connectivity: classify each CW row before flipping.
-        tri_elems, _ = self._elem_type(cw_elements)
-        tri_set = set(tri_elems.tolist())
-        for elem_id in cw_elements:
-            row = self.connectivity_list[elem_id]
-            if elem_id in tri_set:
-                # Padded triangle: only the first 3 slots carry geometry,
-                # the 4th slot is a repeated pad. Flip in place and re-pad.
-                # Find the slot that holds the pad (any duplicate of another).
-                a, b, c, d = row.tolist()
-                # Identify the three distinct vertices (in row order, ignoring
-                # the duplicated one) and reverse them to flip CCW.
-                seen = []
-                for v in (a, b, c, d):
-                    if v not in seen:
-                        seen.append(v)
-                if len(seen) != 3:
-                    # Fallback: degenerate row, leave as-is.
-                    continue
-                v0, v1, v2 = seen
-                self.connectivity_list[elem_id] = np.array([v0, v2, v1, v0])
+        if cw_elements.size:
+            table = self._writable_table()
+            rows = table[cw_elements]
+            if table.shape[1] == 3:
+                table[cw_elements] = rows[:, [0, 2, 1]]
             else:
-                self.connectivity_list[elem_id] = row[[0, 3, 2, 1]]
-    
+                turned = rows[:, [0, 3, 2, 1]]
+                tri = rows[:, 3] == rows[:, 0]
+                turned[tri] = rows[tri][:, [0, 2, 1, 0]]
+                table[cw_elements] = turned
+        self._find_pole_elements(np.concatenate(wide) if wide else np.empty(0, dtype=np.intp))
+        if self._pole_ids.size:
+            _date_line.warn_pole(self._pole_ids)
+
+    def _find_pole_elements(self, wide=None) -> np.ndarray:
+        """Ids of elements that enclose a pole or are wide and touch it, found once like ``_on_date_line``."""
+        if self.__dict__.get("_pole_ids") is None:
+            self._pole_ids = _date_line.pole_rows(self.points, self.connectivity_list, self._on_date_line, wide)
+        return self._pole_ids
+
+    def _on_globe(self) -> bool:
+        """True when elements cross the date line or lie at a pole."""
+        return self._on_date_line() or bool(self._find_pole_elements().size)
+
     def signed_area( self, elem_ids: Opt[Union[int, List[int], np.ndarray]] = None ) -> np.ndarray:
         """
         Calculate the signed area of elements (float64 shoelace formula).
@@ -512,8 +552,10 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.arange( self.n_elems )
         if np.isscalar( elem_ids ):
             elem_ids = np.array( [elem_ids] )
-        elem_ids = np.asarray(elem_ids, dtype=np.intp)
+        return self._signed_area(np.asarray(elem_ids, dtype=np.intp))
 
+    def _signed_area(self, elem_ids: np.ndarray, wide: Opt[list] = None) -> np.ndarray:
+        """``signed_area``; ids of elements wider than half the globe are appended to ``wide``."""
         if self.connectivity_list.shape[1] == 3:
             # Pure triangular mesh. In blocks, so that the corners of a large mesh
             # are not all held at once.
@@ -525,7 +567,10 @@ class CHILmesh(CHILmeshPlotMixin):
                 a, b, c = self.connectivity_list[elem_ids[i:i + _AREA_BLOCK]].T
                 xa, xb, xc = px[a], px[b], px[c]
                 ya, yb, yc = py[a], py[b], py[c]
-                if (np.maximum(np.maximum(xa, xb), xc) - np.minimum(np.minimum(xa, xb), xc) > _date_line.MIN_SPAN).any():
+                span = np.maximum(np.maximum(xa, xb), xc) - np.minimum(np.minimum(xa, xb), xc)
+                if (far := np.flatnonzero(span > _date_line.POLE_SPAN)).size:
+                    if wide is not None:
+                        wide.append(elem_ids[i + far])
                     xa, xb, xc = self._corner_xy(np.column_stack([a, b, c]))[:, :, 0].T
                 areas[i:i + _AREA_BLOCK] = 0.5 * (
                     xa * (yb - yc) + xb * (yc - ya) + xc * (ya - yb))
@@ -533,6 +578,8 @@ class CHILmesh(CHILmeshPlotMixin):
 
         # 4-column connectivity: separate padded triangles from quads
         rows = self.connectivity_list[elem_ids]               # (n, 4)
+        if wide is not None:
+            wide.append(elem_ids[_date_line.wide_rows(self.points, rows)])
         tri_mask = (
             (rows[:, 0] == rows[:, 1])
             | (rows[:, 1] == rows[:, 2])
@@ -573,7 +620,7 @@ class CHILmesh(CHILmeshPlotMixin):
         ``sample``: vertex-id rows of some elements that could, to decide without a search for them.
         """
         if self.__dict__.get("_date_line") is None:
-            self._date_line = _date_line.mesh_crosses(
+            self._date_line = bool(self.__dict__.get("_cut_at_date_line")) or _date_line.mesh_crosses(
                 self.points, self.connectivity_list, sample if np.shape(sample)[1:] in ((3,), (4,)) else None)
         return self._date_line
 
@@ -582,15 +629,13 @@ class CHILmesh(CHILmeshPlotMixin):
         return _date_line.corner_xy(self.points, rows, self._on_date_line)
 
     def _refuse_date_line(self, what: str) -> None:
-        """Raise when an element crosses the date line; ``what`` works on raw x and y."""
-        x, y = self.points[:, 0], self.points[:, 1]
+        """Raise when an element crosses the date line or lies at a pole; ``what`` works on raw x and y."""
+        n = 0
         if self._on_date_line():
+            x, y = self.points[:, 0], self.points[:, 1]
             conn = live_connectivity(self.connectivity_list)
             n = int(_date_line.crosses(x[conn], y[conn]).sum())
-            if n:
-                raise ValueError(
-                    f"{what} works in the plane, and {n} elements cross the date line (longitudes jump by 360 "
-                    "degrees). Shift the longitudes so that the jump lies outside the mesh, or project the mesh.")
+        _date_line.refuse(what, n, 0 if n else self._find_pole_elements().size)
 
     def _elem_type( self, elem_ids: Opt[Union[int, List[int], np.ndarray]] = None 
                   ) -> Tuple[np.ndarray, np.ndarray]:
@@ -644,9 +689,8 @@ class CHILmesh(CHILmeshPlotMixin):
             self.type = "Quadrilateral"
         else:
             self.type = "Mixed-Element"
-        if len(tri_elems) and self.connectivity_list.shape[1] == 4:
-            # One padding rule everywhere: a triangle repeats its first vertex.
-            self.connectivity_list[tri_elems, 3] = self.connectivity_list[tri_elems, 0]
+        if len(tri_elems):
+            self._pad_triangles()  # one padding rule everywhere, also after an edit of the table by hand
 
         conn = self.connectivity_list
         n_verts = self.n_verts
@@ -1059,7 +1103,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Also drops the cached centroids and the reach structure used by
         ``find_element`` so they are recomputed from the current mesh (#366).
         """
-        self._date_line = None  # decided anew for the current mesh
+        self._date_line = self._pole_ids = None  # decided anew for the current mesh
         self._on_date_line()
         self._vertex_tree = cKDTree(self.points[:, :2])
         self._centroid_tree = cKDTree(self._get_centroids())
@@ -1619,7 +1663,9 @@ class CHILmesh(CHILmeshPlotMixin):
 
         Returns:
             Dictionary with outer elements (OE), inner elements (IE),
-            outer vertices (OV), and inner vertices (IV) of the layer
+            outer vertices (OV), and inner vertices (IV) of the layer. OV and
+            IV are sorted by id, not in order around the ring; see
+            :meth:`paths_on_outer_vertices` for that.
         """
         if self.n_layers == 0:
             raise RuntimeError(
@@ -1669,8 +1715,10 @@ class CHILmesh(CHILmeshPlotMixin):
                 If None, all elements are evaluated.
 
         Returns:
-            Array of quality values, one per element. The value of a deleted
-            element (a row of -1) has no meaning; leave it out with ``elem_ids``.
+            Array of quality values, one per element. An element that crosses
+            itself, is inverted (after an edit of the points), has no area or
+            repeats a corner gets 0 in every metric; so does a deleted element
+            (a row of -1). A valid concave quad keeps its value.
 
         Raises:
             ValueError: If metric is unknown.
@@ -1689,16 +1737,32 @@ class CHILmesh(CHILmeshPlotMixin):
         elem_ids = np.asarray(elem_ids, dtype=int)
 
         rows = self.connectivity_list[elem_ids]
-        out = self._tri_quality(rows[:, :3], metric)
+        xy = self._corner_xy(rows)
+        out = self._tri_quality(xy[:, :3], metric)
+        broken = broken_corners(xy[:, :3])
         if rows.shape[1] == 4:
             quad = ~self._padded_tri_mask(rows)
             if quad.any():
-                q = rows[quad]
+                q = xy[quad]
+                broken[quad] = broken_corners(q)
                 if metric == "aspect_ratio":
                     out[quad] = np.minimum(out[quad], self._tri_quality(q[:, [0, 2, 3]], metric))
                 else:
-                    ang = np.radians(self._corner_angles(self._corner_xy(q)))
+                    ang = np.radians(self._corner_angles(q))
                     out[quad] = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        out[broken] = 0.0
+        return out
+
+    def _broken_elements(self, elem_ids: np.ndarray) -> np.ndarray:
+        """True for elements that cross themselves, are inverted, have no area or repeat a corner."""
+        out = np.zeros(len(elem_ids), dtype=bool)
+        for s in range(0, len(elem_ids), _BLOCK):
+            rows = self.connectivity_list[elem_ids[s:s + _BLOCK]]
+            xy = self._corner_xy(rows)
+            part = broken_corners(xy[:, :3])
+            if rows.shape[1] == 4 and (quad := ~self._padded_tri_mask(rows)).any():
+                part[quad] = broken_corners(xy[quad])
+            out[s:s + _BLOCK] = part
         return out
 
     @staticmethod
@@ -1713,9 +1777,9 @@ class CHILmesh(CHILmeshPlotMixin):
             | (rows[:, 1] == rows[:, 3])
         )
 
-    def _tri_quality(self, tri: np.ndarray, metric: str) -> np.ndarray:
-        """``element_quality`` metric for vertex-id triples ``tri`` of shape (n, 3)."""
-        xy = self._corner_xy(tri)
+    @staticmethod
+    def _tri_quality(xy: np.ndarray, metric: str) -> np.ndarray:
+        """``element_quality`` metric for triangle corners ``xy`` of shape (n, 3, 2)."""
         v0, v1, v2 = xy[:, 0], xy[:, 1], xy[:, 2]
         a = v1 - v0
         b = v2 - v1
@@ -1728,7 +1792,7 @@ class CHILmesh(CHILmeshPlotMixin):
         lb = np.sqrt(_dot(b, b))
         lc = np.sqrt(_dot(c, c))
         if metric == "aspect_ratio":
-            qualities = np.zeros(len(tri))
+            qualities = np.zeros(len(xy))
             s = (la + lb + lc) / 2
             d2 = v2 - v0
             area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
@@ -1760,7 +1824,8 @@ class CHILmesh(CHILmeshPlotMixin):
 
         Returns:
             Tuple of (Quality, Angles, stats) where:
-            - Quality: Array of quality measurements for each element
+            - Quality: Array of quality measurements for each element; 0 for
+              one that crosses itself, is inverted, has no area or repeats a corner
             - Angles: Array of interior angles for each element
             - stats: Dict with mean, median, min, max, std
         """
@@ -1817,6 +1882,7 @@ class CHILmesh(CHILmeshPlotMixin):
             quality[tri_sum_mask] = 0
             quad_sum_mask = quad_mask & (np.sum(angles, axis=1) <= 359.99)
             quality[quad_sum_mask] = 0
+            quality[self._broken_elements(elem_ids)] = 0
 
         else:
             raise ValueError(f"Unknown quality type: {quality_type}")
@@ -3161,7 +3227,9 @@ class CHILmesh(CHILmeshPlotMixin):
                 - 'node_count' (int)
                 - 'element_count' (int)
                 - 'element_type' (str): 'Triangular', 'Quadrilateral' or 'Mixed-Element'
-                - 'bounding_box' (dict): with keys 'min_x', 'max_x', 'min_y', 'max_y'
+                - 'bounding_box' (dict): with keys 'min_x', 'max_x', 'min_y', 'max_y', the range of the
+                  stored coordinates. For a mesh across the date line that is nearly -180 to 180, also when
+                  the mesh itself is narrow.
 
         Example:
             >>> mesh = CHILmesh.from_admesh_domain(record)
