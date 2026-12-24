@@ -41,6 +41,10 @@ for tool in chilmesh adcircpy thalassa xarray; do
         "$py" -c "import $mod" >>"$out/$tool.import.txt" 2>&1 || status=failed
     done
     echo "$tool import: $status" >>"$out/$tool.import.txt"
+    # The first matplotlib import on a machine builds a font list and runs fc-list. The RSS sampler
+    # can catch that helper process, which makes the first measured run invalid. Build the list here.
+    "$py" -c 'import importlib.util as u
+if u.find_spec("matplotlib"): import matplotlib.font_manager'
     # "pip list" gives name==version for every distribution, including chilmesh installed from the
     # working tree; the campaign gate needs the lock to equal the installed set exactly.
     "$py" -m pip list --format=freeze \
