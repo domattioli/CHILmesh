@@ -170,3 +170,23 @@ def test_truncated_classic_file_raises(tmp_path, keep):
     p.write_bytes(data[:int(len(data) * keep)])
     with pytest.raises(ValueError, match="truncated"):
         read_adcirc_output_nc(p)
+
+
+@pytest.mark.parametrize("fmt", ["NETCDF3_CLASSIC", "NETCDF3_64BIT_OFFSET", "NETCDF3_64BIT_DATA"])
+@pytest.mark.parametrize("records", [None, 3])
+def test_truncation_check_sees_a_cut_shorter_than_the_header(tmp_path, fmt, records):
+    netCDF4 = pytest.importorskip("netCDF4")
+    from chilmesh.adcirc_netcdf_io import check_not_truncated
+
+    p = tmp_path / "a.nc"
+    with netCDF4.Dataset(p, "w", format=fmt) as d:
+        d.createDimension("time", records)
+        d.createDimension("node", 5)
+        d.createVariable("zeta", "f8", ("time", "node"))[:] = np.ones((3, 5))
+    with netCDF4.Dataset(p) as d:
+        check_not_truncated(d, p)
+    whole = p.read_bytes()
+    for cut in (1, 8, 40):
+        p.write_bytes(whole[:-cut])
+        with netCDF4.Dataset(p) as d, pytest.raises(ValueError, match="truncated"):
+            check_not_truncated(d, p)

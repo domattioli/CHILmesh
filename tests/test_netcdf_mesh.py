@@ -360,7 +360,7 @@ def test_cut_file_is_refused(tmp_path, fmt):
 @needs_nc
 @pytest.mark.parametrize("fmt", ["NETCDF3_CLASSIC", "NETCDF3_64BIT_OFFSET", "NETCDF3_64BIT_DATA"])
 def test_classic_size_counts_records(tmp_path, fmt):
-    from chilmesh.netcdf_mesh_io import _classic_size
+    from chilmesh.adcirc_netcdf_io import _classic_size
 
     p = tmp_path / "a.nc"
     for kinds in (["f8"], ["i2"], ["f8", "i2", "f4"]):  # one record variable is not padded

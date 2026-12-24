@@ -28,7 +28,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   - A binary file must have exactly the size its header implies, or `ValueError`. An unknown FileFmtVersion or IMHS raises `ValueError`; a 3D IMHS raises `NotImplementedError`. With `mesh`, a node or element count that differs raises `ValueError` naming both counts.
   - Checked against real files from `adcirc/adcirc-testsuite` by `scripts/check_adcirc_testsuite.py --stage B4` (new stage; five binary and three NetCDF files pinned by SHA-256, with NP, NE, time and iteration compared with each case): the binary form without the radiation stress block, the binary harmonic analysis block, and the NetCDF form including radiation stress and harmonic analysis variables.
   - Experimental, read from the ADCIRC source with no real file to check against: the binary wave radiation stress block (none of the test suite's binary files has it), the binary means and variances block, the `ch1` array for IMHS 10, the NetCDF means and variances variables, and big-endian binary files.
-  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros. `read_adcirc_output_nc` has the same check now.
+  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros. `read_adcirc_output_nc` has the same check now. The check counts the file header, so a cut of a few bytes at the end is found too.
   - `HotStart` and `read_hotstart` are new top-level names.
 
 ### Fixed
