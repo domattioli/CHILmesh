@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
-from ._deleted_rows import live_connectivity, live_mask
+from ._deleted_rows import check_finite, live_connectivity, live_mask
 from .fort14_io import _boundary_int, _lead_int, _warn_truncated_boundary
 
 if TYPE_CHECKING:
@@ -90,6 +90,7 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
     n_np = int(mesh.n_verts)
     keep = live_mask(mesh.connectivity_list)
     conn = live_connectivity(mesh.connectivity_list, "gr3 write", 3)
+    check_finite(mesh.points, "gr3 write")
     n_ne = len(conn)
     report: dict = {
         "renumbered_nodes": False, "node_id_map": {},

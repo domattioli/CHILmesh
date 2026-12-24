@@ -1169,7 +1169,7 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     """
     from .CHILmesh import (_fort14_check_strict, _fort14_warn_loss,
                            _write_fort14_stream)
-    from ._deleted_rows import live_connectivity
+    from ._deleted_rows import check_finite, live_connectivity
 
     limits = limits or ChilLimits()
     if crs is not None:
@@ -1178,6 +1178,7 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     if strict:
         _fort14_check_strict(mesh, ".chil save")
     live_connectivity(mesh.connectivity_list, ".chil save", _stacklevel)
+    check_finite(mesh.points, ".chil save")
     buf = io.StringIO(newline="\n")
     findings = _write_fort14_stream(mesh, buf)
     f14 = buf.getvalue().encode("utf-8")

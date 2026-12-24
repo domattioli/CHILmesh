@@ -7,7 +7,7 @@ import warnings
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._compact_tables import CompactSetDict, group_order, row_reader, smallest_int
 from . import _date_line
-from ._deleted_rows import live_connectivity, live_mask
+from ._deleted_rows import check_finite, live_connectivity, live_mask
 from ._text_lines import TextLines, each_row, number_rows
 from ._progress import track as _track
 from .fort14_io import (
@@ -1936,6 +1936,10 @@ class CHILmesh(CHILmeshPlotMixin):
             gr3_flag}``) and ``dropped`` (list of ``{segment, ibtype, what,
             reason}``). Also stored as ``self.last_gr3_report``.
 
+        Raises:
+            ValueError: a coordinate or depth is NaN or infinite. No file is
+                written.
+
         Note:
             The boundary block was checked only by CHILmesh's own reader round
             trip, not by SCHISM; no SCHISM reader is installed in the
@@ -3395,10 +3399,13 @@ class CHILmesh(CHILmeshPlotMixin):
             >>> back.n_elems == mesh.n_elems, back.boundary_segments == mesh.boundary_segments
             (True, True)
 
+        Raises ``ValueError`` if a coordinate or depth is NaN or infinite.
+
         Tested by: tests/test_2dm_nodestrings.py::test_tri_nodestrings_roundtrip.
         """
         segs = (getattr(self, 'boundary_segments', None) or []) if nodestrings else []
         conn = live_connectivity(self.connectivity_list, "2dm write")
+        check_finite(self.points, "2dm write")
         with open(filename, 'w', encoding='utf-8', newline='\n') as f:
             f.write("MESH2D\n")
             for i, elem in enumerate(conn):
@@ -4249,6 +4256,9 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = Fa
     Returns:
         ``True`` on success. (#216)
 
+    Raises:
+        ValueError: a coordinate or depth is NaN or infinite. No file is written.
+
     Notes:
         Node, element, and boundary records (NOPE/NBOU) are written. The
         trailing NOPE/NBOU boundary block is **always** emitted — a canonical
@@ -4269,6 +4279,7 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = Fa
     if strict:
         _fort14_check_strict(mesh, "fort.14 write")
     live_connectivity(mesh.connectivity_list, "fort.14 write", _stacklevel)
+    check_finite(mesh.points, "fort.14 write")
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
         findings = _write_fort14_stream(mesh, f, _progress=_progress)
     if report:

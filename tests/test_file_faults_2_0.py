@@ -76,6 +76,36 @@ def test_permuted_node_ids_go_to_id_order(tmp_path):
     assert getattr(mesh, "source_node_ids", None) is None
 
 
+# --- raw writer --------------------------------------------------------------------
+@pytest.mark.parametrize("b, rows", [
+    (FlowBoundary(24, [1, 2], [3, 4], [1.5, 2.0], [[1.0, 0.9], [1.0, 0.8]]), ["1 3 1.5 1.0 0.9", "2 4 2.0 1.0 0.8"]),
+    (FlowBoundary(23, [1, 2], None, [1.5, 2.0], [[1.0], [0.9]]), ["1 1.5 1.0", "2 2.0 0.9"]),
+    (FlowBoundary(24, [1], [3], [1.5], [[1.0]], [["3", "1.50", "1.0", "!c"]]), ["1 3 1.50 1.0 !c"]),
+    (FlowBoundary(0, [1, 2]), ["1", "2"]),
+])
+def test_flow_boundary_built_in_code_is_written(tmp_path, b, rows):
+    raw = dataclasses.replace(read_fort14_raw(put(tmp_path)), flow_boundaries=[b])
+    write_fort14_raw(raw, tmp_path / "o.14")
+    assert (tmp_path / "o.14").read_text().splitlines()[-len(rows):] == rows
+    back = read_fort14_raw(tmp_path / "o.14").flow_boundaries[0]
+    assert (back.nodes, back.back_nodes, back.heights, back.coeffs) == (b.nodes, b.back_nodes, b.heights, b.coeffs)
+    write_fort14_raw(read_fort14_raw(tmp_path / "o.14"), tmp_path / "o2.14")
+    assert (tmp_path / "o.14").read_bytes() == (tmp_path / "o2.14").read_bytes()
+
+
+@pytest.mark.parametrize("b, why", [
+    (FlowBoundary(24, [1, 2], None, [1.5, 2.0]), "heights needs back_nodes"),
+    (FlowBoundary(24, [1, 2], [3]), "back_nodes has 1 rows for 2 nodes"),
+    (FlowBoundary(3, [1], [3], [1.5]), "no back nodes"),
+    (FlowBoundary(3, [1], None, [np.nan]), "not finite"),
+])
+def test_flow_boundary_that_does_not_fit_is_refused(tmp_path, b, why):
+    raw = dataclasses.replace(read_fort14_raw(put(tmp_path)), flow_boundaries=[b])
+    with pytest.raises(ValueError, match=why):
+        write_fort14_raw(raw, tmp_path / "o.14")
+    assert not (tmp_path / "o.14").exists()
+
+
 
 def test_msh41_has_entities(tmp_path):
     mesh = CHILmesh(np.array([[0, 1, 2, 0], [0, 2, 3, 0]]), np.array([[0, 0, 5], [1, 0, 6], [1, 1, 7], [0, 1, 8.]]))

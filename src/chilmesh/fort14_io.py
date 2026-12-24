@@ -14,6 +14,7 @@ Additive module on the ``fort13_io`` / ``fort15_io`` precedent.
 """
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -222,7 +223,8 @@ class FlowBoundary:
     ibtypes, ``back_nodes`` is the paired node (IBCONN) and ``heights`` the
     crest height; ``coeffs`` holds the remaining per-node coefficient columns.
     ``node_extra`` retains the raw trailing tokens per node verbatim so the
-    segment round-trips losslessly regardless of ibtype.
+    segment round-trips losslessly regardless of ibtype. The writer uses the
+    other three fields only when it is empty.
     """
     ibtype: Optional[int]
     nodes: list
@@ -677,16 +679,59 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     return raw
 
 
+def _flow_node_columns(b: FlowBoundary, k: int) -> list:
+    """Tokens after the node id for each row of flow boundary ``b``.
+
+    They come from ``node_extra``, or, when that is empty, from ``back_nodes``,
+    ``heights`` and ``coeffs``. ``ValueError`` if these do not fit the segment.
+    """
+    n = len(b.nodes)
+    if any(len(row) for row in b.node_extra or ()):
+        if len(b.node_extra) != n:
+            raise ValueError(f"flow boundary {k}: node_extra has {len(b.node_extra)} rows for {n} nodes")
+        return b.node_extra
+    fields = {"back_nodes": b.back_nodes, "heights": b.heights, "coeffs": b.coeffs}
+    if b.ibtype in _IBTYPE_1SIDED_BARRIER and fields.pop("back_nodes") is not None:
+        raise ValueError(f"flow boundary {k}: ibtype {b.ibtype} has no back nodes")
+    rows: list = [[] for _ in range(n)]
+    missing = None
+    for name, values in fields.items():
+        if values is None or not any(name != "coeffs" or len(v) for v in values):
+            missing = missing or name
+            continue
+        if missing:  # the columns have no names in the file, so none can be left out
+            raise ValueError(f"flow boundary {k}: {name} needs {missing}")
+        if len(values) != n:
+            raise ValueError(f"flow boundary {k}: {name} has {len(values)} rows for {n} nodes")
+        for row, value in zip(rows, values):
+            row.extend(value if name == "coeffs" else [value])
+    if not all(math.isfinite(v) for row in rows for v in row):
+        raise ValueError(f"flow boundary {k}: a height, coefficient or back node is not finite")
+    return rows
+
+
 def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
     """Write a :class:`Fort14Raw` back to ADCIRC fort.14 format.
 
     Node/element id columns, winding, and arity are emitted as stored; flow
     boundary node lines are reproduced from ``node_extra`` (raw tokens), so a
-    record obtained from :func:`read_fort14_raw` round-trips losslessly.
+    record obtained from :func:`read_fort14_raw` round-trips losslessly. For a
+    :class:`FlowBoundary` with an empty ``node_extra`` they are written from
+    ``back_nodes``, ``heights`` and ``coeffs``. After a change to these fields
+    of a boundary that was read from a file, set ``node_extra = []``.
 
     Returns ``True`` on success.
+
+    Raises:
+        ValueError: a coordinate or depth is NaN or infinite, or the fields of
+            a flow boundary do not fit its nodes. No file is written.
     """
     path = Path(filename)
+    for nid in raw.node_ids:
+        if not all(map(math.isfinite, raw.coords[nid])):
+            raise ValueError(f"fort.14 write: node {nid} has a coordinate or depth that is NaN or "
+                             f"infinite: {tuple(raw.coords[nid])}")
+    columns = [_flow_node_columns(b, k) for k, b in enumerate(raw.flow_boundaries)]
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"{raw.grid_name}\n")
         f.write(f"{raw.n_elems} {raw.n_nodes}\n")
@@ -709,11 +754,10 @@ def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
         # NBOU flow boundaries
         f.write(f"{len(raw.flow_boundaries)}\n")
         f.write(f"{sum(len(b.nodes) for b in raw.flow_boundaries)}\n")
-        for b in raw.flow_boundaries:
+        for b, extras in zip(raw.flow_boundaries, columns):
             hdr = f"{len(b.nodes)}" + (f" {b.ibtype}" if b.ibtype is not None else "")
             f.write(hdr + "\n")
-            for j, n in enumerate(b.nodes):
-                extra = b.node_extra[j] if (b.node_extra and j < len(b.node_extra)) else []
+            for n, extra in zip(b.nodes, extras):
                 if extra:
                     f.write(f"{n} " + " ".join(str(t) for t in extra) + "\n")
                 else:
