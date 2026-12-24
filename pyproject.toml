@@ -7,7 +7,7 @@ name = "chilmesh"
 version = "2.0.0"
 description = "2D mesh library for hydrodynamic domains, with a Python API and an optional C++ backend"
 authors = [{name = "Dominik O. Mattioli"}, {name = "Ethan J. Kubatko"}]
-license = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0"
+license = "Apache-2.0 AND MIT"  # MIT: src/chilmesh/_vendor_admesh_truss.py, see NOTICE
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = [
@@ -83,7 +83,7 @@ Documentation = "https://github.com/domattioli/CHILmesh#readme"
 [tool.setuptools]
 package-dir = {"" = "src"}
 packages = ["chilmesh", "chilmesh.utils", "chilmesh.data", "chilmesh.backends"]
-license-files = ["LICENSE", "LICENSE-AI.md", "NOTICE", "LICENSES/*"]
+license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 
 [tool.setuptools.package-data]
 "chilmesh.data" = ["*.fort.14", "*.14"]

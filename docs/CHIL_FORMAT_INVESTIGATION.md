@@ -152,7 +152,7 @@ CHILmesh can borrow one idea from `admesh/admesh` and no source code.
 
 ### License blocker
 
-admesh/admesh is **GPL-2.0**. CHILmesh is **PolyForm Noncommercial 1.0.0**. The licenses are incompatible, so GPL code **cannot** be vendored or copied into CHILmesh. Ideas and algorithms are not copyrightable, so only those can be borrowed. **Never copy source.**
+admesh/admesh is **GPL-2.0**. CHILmesh is **Apache-2.0**. GPL code would put its own terms on CHILmesh, so GPL code **cannot** be vendored or copied into CHILmesh. Ideas and algorithms are not copyrightable, so only those can be borrowed. **Never copy source.**
 
 ### Overlap
 
