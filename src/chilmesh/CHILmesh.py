@@ -263,7 +263,7 @@ class CHILmesh(CHILmeshPlotMixin):
             new_points: New coordinates, (n_verts, 2) or (n_verts, 3). With 2 columns z is kept.
             acknowledge_change: Must be True.
         """
-        assert acknowledge_change, "acknowledge_change must be True to change points -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
+        assert acknowledge_change, "acknowledge_change must be True: change_points changes this mesh"
         if new_points.shape[1] == 2:
             self.points = np.array(self.points)  # not in the array the caller made the mesh from
             self.points[:, :2] = new_points
@@ -933,7 +933,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Example:
             >>> edges = mesh.get_vertex_edges(5)
             >>> for edge_id in edges:
-            ...     v1, v2 = mesh.edge2vert(edge_id)
+            ...     v1, v2 = mesh.edge2vert(edge_id)[0]
         """
         if not 0 <= vert_id < self.n_verts:
             raise ValueError(f"Vertex {vert_id} out of range [0, {self.n_verts})")
@@ -991,7 +991,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Example:
             >>> # Walk neighbors of vertex 5 in CCW order
             >>> for edge_id in mesh.ccw_edges_around_vert(5):
-            ...     v0, v1 = mesh.edge2vert(edge_id)
+            ...     v0, v1 = mesh.edge2vert(edge_id)[0]
             ...     other = v1 if v0 == 5 else v0
         """
         if not 0 <= vert_id < self.n_verts:
@@ -2230,7 +2230,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 boundary segments are kept. Extra keywords go to the optimizer.
             acknowledge_change: Must be True.
         """
-        assert acknowledge_change, "acknowledge_change must be True to change mesh -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
+        assert acknowledge_change, "acknowledge_change must be True: smooth_mesh changes this mesh"
         self._refuse_date_line("smoothing")
         if method.lower() == 'sdf':
             if sdf is None:

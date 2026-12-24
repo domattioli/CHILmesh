@@ -420,7 +420,7 @@ class MutableMesh:
             raise IndexError(f"Vertex {vert_id} out of range [0, {self.mesh.n_verts})")
 
         if vert_id in {int(v) for v in self.mesh.boundary_node_indices()}:
-            raise ValueError(f"Vertex {vert_id} is on the boundary; cannot remove in v1")
+            raise ValueError(f"Vertex {vert_id} is on the boundary; cannot remove")
 
         incident = sorted(int(e) for e in self.mesh.get_vertex_elements(vert_id))
         if not incident:
@@ -430,7 +430,7 @@ class MutableMesh:
             if not self._is_triangle(eid):
                 raise ValueError(
                     f"Vertex {vert_id} has a non-triangular incident element {eid}; "
-                    "only triangular cavities are supported in v1"
+                    "only triangular cavities are supported"
                 )
 
         # Each incident triangle, walked from vert_id in its stored CCW order,
@@ -456,7 +456,7 @@ class MutableMesh:
         if new_tris is None:
             raise RuntimeError(
                 f"Cavity around vertex {vert_id} is not fan-triangulable "
-                "without inversion (non-convex); not supported in v1"
+                "without inversion (non-convex); not supported"
             )
 
         n_cols = self.mesh.connectivity_list.shape[1]
@@ -517,7 +517,7 @@ class MutableMesh:
 
         elems = [int(e) for e in self.mesh.edge2elem(np.array([edge_id]))[0]]
         if -1 in elems:
-            raise ValueError(f"Edge {edge_id} is on the boundary; cannot collapse in v1")
+            raise ValueError(f"Edge {edge_id} is on the boundary; cannot collapse")
 
         edge_verts = self.mesh.edge2vert(np.array([edge_id]))[0]
         survivor, removed = int(edge_verts[0]), int(edge_verts[1])
