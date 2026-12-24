@@ -72,11 +72,11 @@ def _assert_backends_agree(monkeypatch, pts, conn, name):
 
 
 def _date_line_strip():
-    """Rows of vertices around the globe, closed across +180/-180 degrees.
+    """Rows of vertices around the globe, closed across the date line, in tenths of a degree.
 
-    The last triangles of a row look clockwise in plane coordinates, so the
-    constructor turns them, and they then run the same way as their neighbours
-    along shared edges.
+    CHILmesh does not take these for degrees. The last triangles of a row look
+    clockwise in plane coordinates, so the constructor turns them, and they then
+    run the same way as their neighbours along shared edges.
     """
     nx, ny = 24, 7
     lon, lat = np.meshgrid(-180 + 15.0 * np.arange(nx), 10.0 * np.arange(ny))
@@ -84,7 +84,7 @@ def _date_line_strip():
     a, b = ids[:-1], np.roll(ids, -1, axis=1)[:-1]
     c, d = np.roll(ids, -1, axis=1)[1:], ids[1:]
     conn = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
-    return np.c_[lon.ravel(), lat.ravel()], np.random.default_rng(5).permutation(conn)
+    return 10 * np.c_[lon.ravel(), lat.ravel()], np.random.default_rng(5).permutation(conn)
 
 
 def _loose_and_deleted():

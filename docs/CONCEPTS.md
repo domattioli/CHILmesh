@@ -123,6 +123,7 @@ layers.
 
 ## Limitations moved from the README
 
+- **Longitudes are plane coordinates, except at the date line.** Areas are in square degrees. An element whose corners look like degrees and span more than 315 in x is taken to cross the date line: areas, angles, quality, centroids and spatial queries handle it, smoothing refuses the mesh, and `MutableMesh` edits and plots do not handle it. An element that contains a pole is not handled.
 - **The layer peel is not a medial axis, skeleton or distance transform.** See the definitions above.
 - **The size function can trade worst-element quality for size accuracy.** On the 1.5.0 benchmark it lowers the mean size error by 4% to 20% but can lower the minimum aspect ratio, for example 0.614 → 0.453 on Test_Case_2 with FEM. Its two strength constants were tuned on the same meshes ([`benchmarks/size_smoothing.md`](benchmarks/size_smoothing.md)).
 - **The .2dm format keeps only part of the boundary records.** `save('mesh.2dm')` then `read_from_2dm` keeps topology and the boundary node lists, as `NS` nodestrings. The segment kind (open or flow) and the IBTYPE are lost, and coordinates are written with 10 decimals ([#228](https://github.com/domattioli/CHILmesh/issues/228)).

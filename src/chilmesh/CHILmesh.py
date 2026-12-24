@@ -6,6 +6,7 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._compact_tables import CompactSetDict, group_order, row_reader, smallest_int
+from . import _date_line
 from ._deleted_rows import live_connectivity, live_mask
 from ._text_lines import TextLines, each_row, number_rows
 from ._progress import track as _track
@@ -522,9 +523,12 @@ class CHILmesh(CHILmeshPlotMixin):
                 px, py = px.copy(), py.copy()  # contiguous: faster to index
             for i in range(0, len(elem_ids), _AREA_BLOCK):
                 a, b, c = self.connectivity_list[elem_ids[i:i + _AREA_BLOCK]].T
+                xa, xb, xc = px[a], px[b], px[c]
                 ya, yb, yc = py[a], py[b], py[c]
+                if (np.maximum(np.maximum(xa, xb), xc) - np.minimum(np.minimum(xa, xb), xc) > _date_line.MIN_SPAN).any():
+                    xa, xb, xc = _date_line.unwrap_x(np.column_stack([xa, xb, xc]), np.column_stack([ya, yb, yc])).T
                 areas[i:i + _AREA_BLOCK] = 0.5 * (
-                    px[a] * (yb - yc) + px[b] * (yc - ya) + px[c] * (ya - yb))
+                    xa * (yb - yc) + xb * (yc - ya) + xc * (ya - yb))
             return areas
 
         # 4-column connectivity: separate padded triangles from quads
@@ -541,7 +545,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
         if tri_mask.any():
             verts = rows[tri_mask, :3]
-            xy = self.points[verts, :2]
+            xy = self._corner_xy(verts)
             x, y = xy[:, :, 0], xy[:, :, 1]
             areas[tri_mask] = 0.5 * (
                 x[:, 0] * (y[:, 1] - y[:, 2])
@@ -552,7 +556,7 @@ class CHILmesh(CHILmeshPlotMixin):
         quad_mask = ~tri_mask
         if quad_mask.any():
             verts = rows[quad_mask]
-            xy = self.points[verts, :2]
+            xy = self._corner_xy(verts)
             x, y = xy[:, :, 0], xy[:, :, 1]
             areas[quad_mask] = 0.5 * (
                 x[:, 0] * (y[:, 1] - y[:, 3])
@@ -563,6 +567,21 @@ class CHILmesh(CHILmeshPlotMixin):
 
         return areas
     
+    def _corner_xy(self, rows: np.ndarray) -> np.ndarray:
+        """Plane corners of vertex-id rows; rows that cross the date line are unwrapped."""
+        return _date_line.corner_xy(self.points, rows)
+
+    def _refuse_date_line(self, what: str) -> None:
+        """Raise when an element crosses the date line; ``what`` works on raw x and y."""
+        x, y = self.points[:, 0], self.points[:, 1]
+        if self.n_elems and _date_line.may_cross(x):
+            conn = live_connectivity(self.connectivity_list)
+            n = int(_date_line.crosses(x[conn], y[conn]).sum())
+            if n:
+                raise ValueError(
+                    f"{what} works in the plane, and {n} elements cross the date line (longitudes jump by 360 "
+                    "degrees). Shift the longitudes so that the jump lies outside the mesh, or project the mesh.")
+
     def _elem_type( self, elem_ids: Opt[Union[int, List[int], np.ndarray]] = None 
                   ) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -980,8 +999,8 @@ class CHILmesh(CHILmeshPlotMixin):
         endpoints = edge2vert[edge_ids]
         # Pick the "other" endpoint per edge in one vectorised step.
         other = np.where(endpoints[:, 0] == vert_id, endpoints[:, 1], endpoints[:, 0])
-        origin = self.points[vert_id, :2]
-        deltas = self.points[other, :2] - origin
+        ends = self._corner_xy(np.column_stack([np.full(len(other), vert_id), other]))
+        deltas = ends[:, 1] - ends[:, 0]
         angles = np.arctan2(deltas[:, 1], deltas[:, 0])
         order = np.lexsort((np.asarray(edge_ids), angles))
         return [int(edge_ids[i]) for i in order]
@@ -1032,6 +1051,9 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         self._vertex_tree = cKDTree(self.points[:, :2])
         self._centroid_tree = cKDTree(self._get_centroids())
+        x = self.points[:, 0]
+        self._date_line = _date_line.may_cross(x) and bool(
+            _date_line.crosses(x[self.connectivity_list], self.points[:, 1][self.connectivity_list]).any())
         self._centroids_cache = None      # `centroids` recomputes on next access
         self._reach_index = None          # built on the first find_element fallback query
         self._spatial_dirty = False
@@ -1093,8 +1115,10 @@ class CHILmesh(CHILmeshPlotMixin):
         is unchanged.
         """
         n_cols = self.connectivity_list.shape[1]
-        verts = self.points[self.connectivity_list[:, :n_cols], :2]
-        return verts.mean(axis=1)
+        mean = self._corner_xy(self.connectivity_list[:, :n_cols]).mean(axis=1)
+        if _date_line.may_cross(self.points[:, 0]):  # an unwrapped element can end up past the last longitude
+            mean[mean[:, 0] > self.points[:, 0].max(), 0] -= 360
+        return mean
 
     @property
     def centroids(self) -> np.ndarray:
@@ -1145,6 +1169,10 @@ class CHILmesh(CHILmeshPlotMixin):
         """Check if point is inside element (handles tri and quad)."""
         elem = self.connectivity_list[elem_id]
         verts = self.points[elem, :2]
+        if verts[:, 0].max() - verts[:, 0].min() > _date_line.MIN_SPAN:
+            raw, verts = verts, self._corner_xy(elem)
+            if not np.array_equal(raw, verts):
+                point = min(_date_line.images(point), key=lambda p: abs(p[0] - verts[0, 0]))
         if elem.size == 3 or elem[3] == elem[0]:
             return self._point_in_triangle(point, verts[0], verts[1], verts[2])
         else:
@@ -1168,7 +1196,11 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         data = self._centroid_tree.data
         verts = self.points[self.connectivity_list, :2]
-        reach = np.sqrt(((verts - data[:, None, :]) ** 2).sum(axis=2).max(axis=1))
+        delta = verts - data[:, None, :]
+        if getattr(self, "_date_line", False):
+            rows = _date_line.crosses(verts[:, :, 0], verts[:, :, 1])
+            delta[rows, :, 0] -= 360 * np.round(delta[rows, :, 0] / 360)
+        reach = np.sqrt((delta ** 2).sum(axis=2).max(axis=1))
         live = np.flatnonzero(reach > 0)
         levels = []
         if live.size:
@@ -1204,6 +1236,13 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         self._ensure_spatial_indices()
         point = np.asarray(point)
+        for p in _date_line.images(point) if getattr(self, "_date_line", False) else [point]:
+            if (e := self._find_element_near(p)) >= 0:
+                return e
+        return -1
+
+    def _find_element_near(self, point: np.ndarray) -> int:
+        """The two passes of ``find_element`` for one copy of the point."""
         n = self._centroid_tree.n
         k = min(_FIND_ELEMENT_K, n)
         _, cand = self._centroid_tree.query(point, k=k)
@@ -1250,8 +1289,23 @@ class CHILmesh(CHILmeshPlotMixin):
         self._ensure_spatial_indices()
         point = np.asarray(point)
         tree, ids = self._live_centroids()
-        elem_ids = np.array(tree.query_ball_point(point, radius), dtype=int)
+        if getattr(self, "_date_line", False):
+            elem_ids = np.unique(np.concatenate(
+                [np.array(tree.query_ball_point(p, radius), dtype=int) for p in _date_line.images(point)]))
+        else:
+            elem_ids = np.array(tree.query_ball_point(point, radius), dtype=int)
         return elem_ids if ids is None else ids[elem_ids]
+
+    def _nearest(self, tree: cKDTree, point: np.ndarray, k: int):
+        """Ids of the ``k`` nearest tree points; the distance runs across the date line when the mesh does."""
+        if not getattr(self, "_date_line", False):
+            return tree.query(point, k=k)[1]
+        found = [tree.query(p, k=k) for p in _date_line.images(point)]
+        d = np.concatenate([np.atleast_1d(f[0]) for f in found])
+        ids = np.concatenate([np.atleast_1d(f[1]) for f in found])
+        ids = ids[np.argsort(d, kind="stable")]
+        ids = ids[np.sort(np.unique(ids, return_index=True)[1])][:k]
+        return ids if k > 1 else int(ids[0])
 
     def nearest_vertices(self, point: np.ndarray, k: int = 1) -> np.ndarray:
         """
@@ -1272,7 +1326,7 @@ class CHILmesh(CHILmeshPlotMixin):
         if k <= 0:
             return np.array([], dtype=int)
         self._ensure_spatial_indices()
-        _, vert_ids = self._vertex_tree.query(point, k=k)
+        vert_ids = self._nearest(self._vertex_tree, point, k)
         if k == 1:
             return np.array([vert_ids], dtype=int)
         return np.array(vert_ids, dtype=int)
@@ -1299,7 +1353,7 @@ class CHILmesh(CHILmeshPlotMixin):
         k = min(k, tree.n)
         if k <= 0:
             return np.array([], dtype=int)
-        _, elem_ids = tree.query(point, k=k)
+        elem_ids = self._nearest(tree, point, k)
         elem_ids = np.atleast_1d(np.asarray(elem_ids, dtype=int))
         return elem_ids if ids is None else ids[elem_ids]
 
@@ -1634,7 +1688,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 if metric == "aspect_ratio":
                     out[quad] = np.minimum(out[quad], self._tri_quality(q[:, [0, 2, 3]], metric))
                 else:
-                    ang = np.radians(self._corner_angles(self.points[q, :2]))
+                    ang = np.radians(self._corner_angles(self._corner_xy(q)))
                     out[quad] = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
         return out
 
@@ -1652,9 +1706,8 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def _tri_quality(self, tri: np.ndarray, metric: str) -> np.ndarray:
         """``element_quality`` metric for vertex-id triples ``tri`` of shape (n, 3)."""
-        v0 = self.points[tri[:, 0], :2]
-        v1 = self.points[tri[:, 1], :2]
-        v2 = self.points[tri[:, 2], :2]
+        xy = self._corner_xy(tri)
+        v0, v1, v2 = xy[:, 0], xy[:, 1], xy[:, 2]
         a = v1 - v0
         b = v2 - v1
         c = v0 - v2
@@ -2015,7 +2068,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
         if self.connectivity_list.shape[1] == 3:
             verts = self.connectivity_list[elem_ids]   # (n, 3)
-            return self._corner_angles(self.points[verts, :2], reflex)
+            return self._corner_angles(self._corner_xy(verts), reflex)
 
         # 4-column connectivity
         rows = self.connectivity_list[elem_ids]        # (n, 4)
@@ -2032,11 +2085,11 @@ class CHILmesh(CHILmeshPlotMixin):
         angles = np.zeros((len(elem_ids), n_angle_cols))
 
         if tri_mask.any():
-            xy = self.points[rows[tri_mask, :3], :2]   # (n_tri, 3, 2)
+            xy = self._corner_xy(rows[tri_mask, :3])   # (n_tri, 3, 2)
             angles[tri_mask, :3] = self._corner_angles(xy, reflex)
 
         if quad_mask.any():
-            xy = self.points[rows[quad_mask], :2]      # (n_quad, 4, 2)
+            xy = self._corner_xy(rows[quad_mask])      # (n_quad, 4, 2)
             angles[quad_mask, :4] = self._corner_angles(xy, reflex)
 
         return angles
@@ -2068,6 +2121,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         if not 0 <= weight <= 1:
             raise ValueError(f"weight must be in [0, 1], got {weight}")
+        self._refuse_date_line("smoothing")
 
         boundary_nodes = set(self.boundary_node_indices().tolist()) if fixed_boundary else set()
 
@@ -2108,6 +2162,7 @@ class CHILmesh(CHILmeshPlotMixin):
             acknowledge_change: If True, acknowledges the change in the mesh
         """
         assert acknowledge_change, "acknowledge_change must be True to change mesh -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
+        self._refuse_date_line("smoothing")
         if method.lower() == 'sdf':
             if sdf is None:
                 raise ValueError("method='sdf' requires sdf=<callable>")
@@ -2244,6 +2299,7 @@ class CHILmesh(CHILmeshPlotMixin):
             # Private progress line (spec 008 FR-8..FR-14): re-enter once with a tick callback.
             with _track("Smoothing", "iteration", n_iter, past="Smoothed", _progress=_progress) as _t:
                 return self.angle_based_smoother(n_iter, omega, tol, size_fn, _tick=_t.tick)
+        self._refuse_date_line("smoothing")
         p = self.points[:, :2].copy()
         n = self.n_verts
 
@@ -2764,6 +2820,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         from scipy.sparse import csr_matrix
 
+        self._refuse_date_line("smoothing")
         p = self.points[:, :2]
         n = self.n_verts
 
@@ -3010,8 +3067,7 @@ class CHILmesh(CHILmeshPlotMixin):
             for edge_id in edges:
                 v1, v2 = self.edge2vert(edge_id)[0]
                 other_vert = v2 if v1 == vert_id else v1
-                p1 = self.points[vert_id, :2]
-                p2 = self.points[other_vert, :2]
+                p1, p2 = self._corner_xy(np.array([vert_id, other_vert]))
                 dist = np.linalg.norm(p2 - p1)
                 distances.append(dist)
 
