@@ -42,7 +42,6 @@ distinct constructs documented in [`CONCEPTS.md`](CONCEPTS.md). The ownership
 boundary between CHILmesh (post-mesh analysis) and ADMESH (pre-mesh generation)
 is set in [#221](https://github.com/domattioli/CHILmesh/issues/221).
 
-
 ---
 
 ## Backends
@@ -70,8 +69,8 @@ Parity is gated in CI. The `cpp-equivalence` and `rust-equivalence` jobs build e
 
 ---
 
-## Why CHILmesh (moved from the README)
+## Why CHILmesh
 
 CHILmesh began in 2015-2017 at The Ohio State University as the data structure behind QuADMESH+, a layer-peel-driven indirect triangle-to-quadrilateral conversion heuristic for hydrodynamic models (Mattioli, MSc thesis, 2017; see [Citation](../README.md#8-citation)). The mesh generator needed three things no single tool provided: one adjacency model that treats triangles, quadrilaterals and mixed meshes identically; a concentric layer decomposition of the domain, from the boundary inward; and the ADCIRC and SMS file formats that coastal-ocean models read.
 
-The Python library keeps that scope and adds the engineering the MATLAB code lacked. Seven adjacency tables are built once ([`ARCHITECTURE.md`](ARCHITECTURE.md)), giving edge lookup that scans only the edges at one vertex, a concentric layer peel and KD-tree candidate search for spatial queries. Every algorithm has one reference implementation in Python. The C++ backend reproduces it bit-for-bit, verified by 76 parametrized equivalence cases in [`tests/test_backend_equivalence.py`](../tests/test_backend_equivalence.py). Terminology is fixed in [`CONCEPTS.md`](CONCEPTS.md): a layer is a concentric band of elements, distinct from a distance field, a medial axis or a skeleton ("vertex", "node" and "point" are interchangeable throughout this documentation).
+The Python library keeps that scope. Every algorithm has one reference implementation in Python. The C++ backend reproduces it bit-for-bit, verified by 76 parametrized equivalence cases in [`tests/test_backend_equivalence.py`](../tests/test_backend_equivalence.py). Terminology is fixed in [`CONCEPTS.md`](CONCEPTS.md): a layer is a concentric band of elements, distinct from a distance field, a medial axis or a skeleton ("vertex", "node" and "point" are interchangeable throughout this documentation).

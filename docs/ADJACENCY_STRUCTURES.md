@@ -1,9 +1,5 @@
 # CHILmesh Adjacency Structures Guide
 
-## Overview
-
-CHILmesh maintains multiple topology representations for efficient queries. This doc describes each structure, semantics, access patterns, and invariants.
-
 ## Mesh Representation
 
 ### Core Data
@@ -97,16 +93,6 @@ for edge_id in edges:
 - Layer sizes often decrease inward, but this is not guaranteed
 - No element missing or duplicated across layers
 
-## Structure Comparison: Phase 1 vs Phase 2
-
-| Aspect | Old (Phase 1) | New (Phase 2) |
-|--------|---------------|---------------|
-| Type | `List[List[int]]` | `Dict[int, Set[int]]` |
-| Access | `vert2edge[v]` | `mesh.get_vertex_edges(v)` |
-| Validation | Manual | Automatic via getter methods |
-| Lookup | O(k) linear | O(1) dict lookup |
-| Semantics | Implicit (may be missing) | Explicit (all vertices present) |
-
 ## Performance Characteristics
 
 | Operation | Complexity | Notes |
@@ -143,10 +129,4 @@ except AssertionError as e:
 
 ## References
 
-Phase 2 Implementation:
-- P2-01: Migrate Vert2Edge to explicit dict (#17)
-- P2-02: Migrate Vert2Elem to explicit dict (#18)
-- P2-03: Add getter methods for vertex adjacencies (#19)
-- P2-04: Update traversal patterns (#20)
-- P2-05: Add type hints and validation (#21)
-- P2-06: Document adjacency structures (#22)
+Issues #17, #18, #19, #20, #21 and #22.
