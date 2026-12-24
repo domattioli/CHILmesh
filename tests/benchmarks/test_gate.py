@@ -53,8 +53,8 @@ def campaign_parts(tmp_path, monkeypatch):
     _, envs = _locks(tmp_path)
     python = str(tmp_path / "python3.11")  # an absolute path on every system
     runtime = dict(_runtime(), executable=python, realpath=python)
-    for env in envs["environments"]:
-        env["executable"] = str(tmp_path / env["tool"] / "python")
+    manifest_of = prep.environment_manifest
+    monkeypatch.setattr(prep, "environment_manifest", lambda *a, **k: manifest_of(*a, **k, root=str(tmp_path / "opt")))
 
     def make(**extra):
         args = dict(out_dir=str(tmp_path / f"out{len(list(tmp_path.iterdir()))}"), campaign_id="c1", locks_dir=str(tmp_path / "locks"),

@@ -108,16 +108,16 @@ def _reasons(parts, tmp_path, runner):
 def test_untimed_runs_use_the_real_limits_and_compare_the_output(tmp_path):
     parts, good = _trial_parts(tmp_path, "STOFS2D"), _runner()
     assert _reasons(parts, tmp_path, good) == []
-    (cmd, kw), = good.calls  # the other tools read this large mesh only in the timed runs
+    cmd, kw = good.calls[0]
     assert cmd == ["chilmesh", "adjacency-cpp"] and kw["env"]["CHILMESH_BACKEND"] == "cpp"
     assert (kw["timeout_s"], kw["rss_limit_bytes"]) == tuple(campaign.LIMITS["stofs"][k] for k in ("wall_s", "rss_bytes"))
-    declined, = _reasons(parts, tmp_path, _runner("python"))
+    declined, = _reasons(parts, tmp_path, _runner("python"))  # one reason: the other tools have no backend
     assert "declined this mesh: adjacency ran on python, peel ran on python" in declined
     assert _reasons(parts, tmp_path, _runner(broken="chilmesh")) == ["STOFS2D: chilmesh adjacency-cpp output: element_sha256 mismatch"]
     assert _reasons(parts, tmp_path, _runner(topology="failed")) == ["STOFS2D: chilmesh adjacency-cpp: edges wrong"]
 
 
-def test_every_tool_reads_a_small_mesh_once_before_the_timed_runs(tmp_path):
+def test_every_tool_reads_a_mesh_once_before_the_timed_runs(tmp_path):
     parts, good = _trial_parts(tmp_path, "EC2015"), _runner()
     assert _reasons(parts, tmp_path, good) == []
     assert [cmd[0] for cmd, _ in good.calls] == ["chilmesh", "adcircpy", "ocsmesh"]

@@ -5,7 +5,7 @@ prepared: require that a prepared campaign can run every cell that it schedules.
           of each tool under the limits of the mesh class, and compare its output with the reference as
           the timed runs do. CHILmesh must use the C++ backend for both the edge numbering and the layer
           peel: when C++ declines a mesh, CHILmesh answers from Python, so every timed adjacency-cpp run
-          would be invalid. The other tools read STOFS2D only in the timed runs, because one read is slow.
+          would be invalid.
 
 Usage (after ``cgroups setup``, with the base interpreter):
     python -m benchmarks.competitors.scripts.check_mesh mesh --out-dir D --name STOFS2DGlobal_v2.1.14
@@ -34,8 +34,7 @@ from benchmarks.competitors.w2 import tools
 
 RESULT_PER_INPUT = 1.25  # bytes of one raw result.json per byte of fort.14
 FIXED_PER_INPUT = 6  # mesh, reference files with their sort scratch, two NetCDF files
-TRIAL_CELLS = dict(stofs=[("chilmesh", "adjacency-cpp")],
-                   small=[("chilmesh", "adjacency-cpp"), ("adcircpy", "parse"), ("ocsmesh", "parse")])
+TRIAL_CELLS = (("chilmesh", "adjacency-cpp"), ("adcircpy", "parse"), ("ocsmesh", "parse"))
 
 
 def mesh_class(name):
@@ -99,7 +98,7 @@ def trial(name, tool, operation, command, reference, out_dir, *, runner=run_meas
 def trials(manifest, prepared, out_dir, *, runner=run_measured):
     """One untimed run per mesh and tool; yields (reasons, summary line)."""
     for mesh in manifest["meshes"]:
-        for cell in TRIAL_CELLS[mesh_class(mesh)]:
+        for cell in TRIAL_CELLS:
             commands = [prepared["commands"].get(e["repeat_id"]) for e in manifest["schedule"]
                         if (e["mesh"], e["tool"], e["operation"]) == (mesh, *cell)]
             if commands and commands[0]:

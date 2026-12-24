@@ -197,7 +197,7 @@ The machine first tries an upload to the bucket, and deletes itself when that fa
 every mesh and stops the machine when a file does not have the expected SHA-256, or when memory or disk is too small.
 `check_mesh.py prepared` requires a verified reference and a command for every scheduled cell. It then does one untimed run
 per tool, under the limits of the mesh class, and compares the output with the reference as the timed runs do. CHILmesh must
-use the C++ backend in it. The other tools read STOFS2D only in the timed runs, because one read is slow.
+use the C++ backend in it.
 Both checks write their reason to `vm.log` and `stop-reason.txt`. The machine deletes itself after a stop and after the last run.
 
 The meshes run in the order ENPAC2003, STOFS2D, EC2015, without NetCDF. Each one runs with `--stop-early` and then goes through
