@@ -1,5 +1,5 @@
-chilmesh-cpp==0.6.1
-chilmesh==1.7.0
+chilmesh-cpp==0.6.3
+chilmesh==2.0.0
 contourpy==1.3.3
 cycler==0.12.1
 fonttools==4.69.1

@@ -1,0 +1,39 @@
+name: Fair benchmark image (build only)
+
+# Manual only. Builds docker/Dockerfile.fair and imports every tool. No benchmark run, no secret, no upload.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the image (fails when a package differs from its reviewed lock)
+        run: docker build -f docker/Dockerfile.fair -t chilmesh-fair .
+
+      - name: Import every tool
+        run: |
+          docker run --rm -i -e EXPECTED="$GITHUB_SHA" chilmesh-fair bash -s <<'IN'
+          set -euo pipefail
+          import() { "/opt/fair/$1/bin/python" -c "import $2; from importlib.metadata import version; print('$1', version('$1'))"; }
+          import chilmesh "chilmesh, chilmesh_cpp"
+          import adcircpy adcircpy
+          import ocsmesh ocsmesh
+          import thalassa thalassa
+          import xarray "xarray, netCDF4"
+          CHILMESH_BACKEND=cpp /opt/fair/chilmesh/bin/python -c "import chilmesh; b = chilmesh.backend_info(); print(b); assert b['selected'] == 'cpp'"
+          python3.11 -c "import chilmesh, benchmarks.competitors.gate"
+          python3.11 - <<'PY'
+          import json, os
+          d = json.load(open("/opt/fair/locks/environments.json"))
+          assert d["chilmesh_revision"] == os.environ["EXPECTED"] and d["locks_reviewed"] and not d["chilmesh_tree_dirty"], d
+          PY
+          IN

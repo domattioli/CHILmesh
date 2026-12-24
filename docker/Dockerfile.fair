@@ -1,10 +1,10 @@
-# Fair-campaign image (#301): one CPython 3.11 base, four isolated venvs
-# (chilmesh with the C++ extension, adcircpy, thalassa, xarray).
+# Fair-campaign image (#301): one CPython 3.11 base, five isolated venvs
+# (chilmesh with the C++ extension, adcircpy, ocsmesh, thalassa, xarray).
 # Build from the repository root:
 #   docker build -f docker/Dockerfile.fair -t chilmesh-fair .
-# Pin the base image by digest before a campaign run and record it in the
-# campaign manifest.
-FROM python:3.11-slim-bookworm
+# The base image is pinned by digest and every Python package by a reviewed lock; the build fails when an
+# installed set differs from its lock (docker/fair_envs.sh). Debian packages are not pinned.
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 
 ENV DEBIAN_FRONTEND=noninteractive \
     OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 \
@@ -26,6 +26,7 @@ COPY . /workspace
 RUN bash docker/fair_envs.sh /workspace /opt/fair/locks
 
 # The controller runs on the base interpreter and imports chilmesh (benchmarks/competitors/w2/run.py).
-RUN python3.11 -m pip install --no-cache-dir --root-user-action=ignore /workspace
+RUN python3.11 -m pip install --no-cache-dir --root-user-action=ignore \
+      -c benchmarks/competitors/envs/requirements-chilmesh-fair.lock /workspace
 
 CMD ["sleep","infinity"]

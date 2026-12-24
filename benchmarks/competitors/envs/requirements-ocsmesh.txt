@@ -1,0 +1,2 @@
+# Environment for the ocsmesh adapter. Not a chilmesh dependency; install in its own venv.
+ocsmesh==3.2.0

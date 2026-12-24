@@ -10,7 +10,7 @@ def test_full_synthetic_matrix_saved_hashes_and_redaction(tmp_path):
     m,rows,refs=saved(tmp_path,meshes=('Shinnecock','WNAT_Hagen','ENPAC2003','STOFS'),operations=FAIR_OPERATIONS)
     persist(tmp_path,m,rows,refs)
     result=fair_report(tmp_path,published=True,rights={'STOFS':ruling()})
-    assert len(result['cells'])==6*len(FAIR_OPERATIONS)
+    assert len(result['cells'])==7*len(FAIR_OPERATIONS)
     assert len(result['excluded'])==3
     cells=list(result['cells'].values());a=next(c for c in cells if c['tool']=='chilmesh' and c['operation']=='parse');b=next(c for c in cells if c['tool']=='adcircpy' and c['operation']=='parse')
     p=proposal(a['cell_id'],b['cell_id']);p['resource_condition_reference']=m['manifest_sha256']
@@ -138,7 +138,7 @@ def test_full_matrix_stofs_termination_inventory_and_separate_conversion(tmp_pat
     for term in ['timeout','rss-limit','kernel-oom','signal-unknown','not-run','not-comparable','conversion_s','read_s','end_to_end_s','2.01']:
         assert term in result['markdown']
     for tool in m['tools']: assert tool in result['markdown']
-    assert len(result['cells'])==60 and len(result['excluded'])==3
+    assert len(result['cells'])==70 and len(result['excluded'])==3
 
 
 def test_active_abort_uses_sampler_saved_partial_evidence(tmp_path,fair_fixture):
