@@ -384,6 +384,25 @@ def fair_operation_records(identities, reference, results, *, conversions=None):
                         conversion=conversions.get(identity['tool'])) for identity in identities]
 
 
+BULK_OUTPUT = ('node_ids','element_ids','coordinates','connectivity','index_to_node_id')
+
+
+def without_bulk_output(rec, artifact_dir):
+    """Drop the whole-mesh lists from a finished record and name the file that holds them.
+
+    One STOFS record would otherwise hold several GB. The lists were verified first, and
+    adapter_result_sha256 still covers the complete result, which stays in result.json.
+    """
+    result=rec.get('adapter_result') or {};output=result.get('output')
+    dropped=[k for k in BULK_OUTPUT if isinstance(output,dict) and isinstance(output.get(k),list)]
+    path=Path(artifact_dir)/'result.json'
+    if not dropped or not path.is_file(): return rec
+    with path.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
+    kept={k:v for k,v in output.items() if k not in dropped}
+    kept['bulk_output']=dict(fields=dropped,path=str(path),sha256=digest,size_bytes=path.stat().st_size)
+    return dict(rec,adapter_result=dict(result,output=kept))
+
+
 def settle_ok(cache, settle_s, launch):
     s=cache.get('settle')
     return (isinstance(s,dict) and s.get('required_s')==settle_s and type(s.get('end_s')) in (int,float)
@@ -504,8 +523,9 @@ def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_
     if identity['operation']=='parse-netcdf' and conversion is not None:
         conversion=copy.deepcopy(conversion)
         conversion['read_s']=child['measurement'].get('operation_elapsed_s')
-    return fair_record(identity,identity['tool'],identity['operation'],reference,child,
-                       options=identity.get('options'),conversion=conversion)
+    rec=fair_record(identity,identity['tool'],identity['operation'],reference,child,
+                    options=identity.get('options'),conversion=conversion)
+    return without_bulk_output(rec,artifact_dir)
 
 
 def run_fair_campaign(manifest, identities, references, commands, out_dir, *, conversions=None,

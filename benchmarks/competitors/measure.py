@@ -303,7 +303,8 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
             m['process_wall_s']=result['wall_s'];m['missing'].pop('process_wall_s',None)
             termination['missing']={k:'unavailable evidence' for k,v in termination.items() if v is None}
         with (directory/'controller.json').open('x') as stream:
-            json.dump(result,stream,sort_keys=True,allow_nan=False)
+            # The child's own result is already in result.json; a second copy of a whole mesh is several GB.
+            json.dump({k:v for k,v in result.items() if k!='adapter_result'},stream,sort_keys=True,allow_nan=False)
     return result
 
 
