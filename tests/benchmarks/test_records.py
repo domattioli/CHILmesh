@@ -15,7 +15,7 @@ def _mesh(**kw):
 
 
 def _rec(**kw):
-    base = dict(tool="chilmesh", tool_version="1.0", license="PolyForm-NC",
+    base = dict(tool="chilmesh", tool_version="1.0", license="Apache-2.0 AND MIT",
                 run_mode="subprocess", mesh=_mesh(), workflow="w2", track=None,
                 metric_values={"parse_s": R.metric(1.5)}, status="ok", reason="",
                 cache="cold", command=["python", "x"], wall_s=1.6,

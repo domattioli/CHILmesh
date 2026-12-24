@@ -1,8 +1,17 @@
 name: Fair benchmark image (build only)
 
-# Manual only. Builds docker/Dockerfile.fair and imports every tool. No benchmark run, no secret, no upload.
+# Runs when a pull request changes the image. Builds docker/Dockerfile.fair and imports every tool. No benchmark run, no secret, no upload.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - docker/**
+      - benchmarks/competitors/envs/**
+      - .github/workflows/fair-image-build.yml
+
+concurrency:
+  group: fair-image-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

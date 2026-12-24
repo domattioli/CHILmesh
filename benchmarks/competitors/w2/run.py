@@ -66,7 +66,7 @@ def _na_secondary(tool):
 def not_run_records(name, reason, cache, crs="unknown", units="unknown"):
     """One not-run record per tool, so every cell carries a visible reason (SC-001)."""
     mesh = _mesh_meta(name, {}, crs, units)
-    out = [_record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, {}, "not-run", reason,
+    out = [_record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, {}, "not-run", reason,
                    cache, [], None, 0)]
     for t, cfg in tools.COMPETITORS.items():
         out.append(_record(t, "unknown", cfg["license"], "subprocess", mesh, {}, "not-run", reason, cache, [],
@@ -80,7 +80,7 @@ def run_chilmesh_once(mesh_path, mesh, cache, idx, timeout_s, aux_dir=None):
     parse = _worker("parse", mesh_path, sys.executable, {}, timeout_s)
     res_all.append(parse)
     if parse["status"] != "ok":
-        return _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, {}, "failed",
+        return _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, {}, "failed",
                        parse["reason"], cache, parse["command"], parse, idx)
     mv["parse_s"] = records.metric(parse["json"]["parse_s"])
     mesh = {**mesh, "n_nodes": parse["json"]["n_nodes"], "n_elems": parse["json"]["n_elems"]}
@@ -139,7 +139,7 @@ def run_chilmesh_once(mesh_path, mesh, cache, idx, timeout_s, aux_dir=None):
     mv["peak_rss_per_melem"] = (records.metric(rss) if rss else
                                 records.metric(None, na=True, reason="peak RSS or element count unavailable"))
     last = res_all[-1]
-    return _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, mv, status, reason,
+    return _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, mv, status, reason,
                    cache, last["command"], parse, idx)
 
 
@@ -170,7 +170,7 @@ def station_record(mesh_path, mesh, cache, aux_dir, timeout_s, idx=0, worker=_wo
         if "interp_max_abs_diff" not in mv:
             mv["interp_max_abs_diff"] = (mv["station_max_abs_diff"].copy() if "station_max_abs_diff" in mv else
                                          records.metric(None, na=True, reason=reason or "station sampling unavailable"))
-        return _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, mv, status, reason,
+        return _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, mv, status, reason,
                        cache, (res or {}).get("command", []), res, idx)
 
     stations_path, points_path = noaa.aux_paths(aux_dir)
@@ -253,7 +253,7 @@ def collect_scaling(recs, out_dir):
         why = next((r["reason"] for r in rs if r["reason"]), "no query time collected")
         not_run.append({"mesh": name, "reason": f"scaling: {why}"})
         if not any(r["status"] == "not-run" for r in rs):
-            rec = _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", rs[0]["mesh"], {},
+            rec = _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", rs[0]["mesh"], {},
                           "not-run", f"scaling: {why}", rs[0]["cache"], [], None, 0)
             records.write_record(rec, out_dir / f"w2_{name}_chilmesh_scaling_not-run.json")
     points.sort()

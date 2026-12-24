@@ -309,7 +309,7 @@ def test_render_ok_records_value(monkeypatch):
 
 def _chil_rec(name, n_elems, q=None, status="ok", reason=""):
     mv = {} if q is None else {"query_per_s": records.metric(q)}
-    return run._record("chilmesh", "0", "PolyForm-NC", "subprocess", _meta(name, n_elems), mv, status, reason,
+    return run._record("chilmesh", "0", "Apache-2.0 AND MIT", "subprocess", _meta(name, n_elems), mv, status, reason,
                        "cold", [], None, 0)
 
 

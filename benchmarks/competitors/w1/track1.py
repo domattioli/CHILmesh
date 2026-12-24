@@ -100,7 +100,7 @@ def run_chilmesh(smoother, points, conn, depths, *, mesh, crs, dt, courant_max=1
         if not receiver.poll(timeout_s):
             proc.kill()
             proc.join()
-            return _failed(tool, "PolyForm-NC", "subprocess", mesh, track, f"timeout after {timeout_s:g} s",
+            return _failed(tool, "Apache-2.0 AND MIT", "subprocess", mesh, track, f"timeout after {timeout_s:g} s",
                            [smoother], cache=cache, repeat_index=repeat_index, tool_version=chilmesh.__version__,
                            wall_s=time.perf_counter() - t0)
         try:
@@ -115,12 +115,12 @@ def run_chilmesh(smoother, points, conn, depths, *, mesh, crs, dt, courant_max=1
             proc.join()
     wall = time.perf_counter() - t0
     if not ok:
-        return _failed(tool, "PolyForm-NC", "subprocess", mesh, track, result, [smoother], cache=cache,
+        return _failed(tool, "Apache-2.0 AND MIT", "subprocess", mesh, track, result, [smoother], cache=cache,
                        repeat_index=repeat_index, tool_version=chilmesh.__version__, wall_s=wall)
     new_points = result
     extra = extra_metrics_fn(points, new_points) if extra_metrics_fn else None
     return build_record(
-        tool=tool, tool_version=chilmesh.__version__, license_="PolyForm-NC", run_mode="subprocess", mesh=mesh,
+        tool=tool, tool_version=chilmesh.__version__, license_="Apache-2.0 AND MIT", run_mode="subprocess", mesh=mesh,
         crs=crs, dt=dt, courant_max=courant_max, points_before=points, conn_before=conn, depths=depths,
         points_after=new_points, conn_after=conn, wall_s=wall, peak_rss_bytes=None, command=[smoother],
         track=track, frozen=frozen, cache=cache, repeat_index=repeat_index, extra_metrics=extra)

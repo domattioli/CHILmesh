@@ -79,9 +79,7 @@ tool x metric cell has no value, no failure reason and no justified `not applica
 
 The legacy commands above preserve historical W1/W2 behavior. Their cache labels,
 first-value tables and schema-v1 records cannot establish fair-comparison eligibility.
-Use the [fair-comparison quickstart](../../specs/007-fair-comparison/quickstart.md)
-for the offline checks and operator handoff. No real campaign or publication is
-established by synthetic tests.
+The commands below are the offline checks. Synthetic tests do not replace a real campaign.
 
 ```bash
 python -m benchmarks.competitors fair-preflight --manifest campaign.json --out results/fair
