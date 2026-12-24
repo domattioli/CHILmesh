@@ -1,4 +1,4 @@
-"""Mesh topology utilities for efficient edge lookup and management."""
+"""Edge lookup, and quads from pairs of triangles."""
 from __future__ import annotations
 
 
@@ -14,7 +14,7 @@ class EdgeMap:
 
     Edges are stored in canonical form (v1, v2) where v1 < v2, so lookups do not
     depend on vertex order. A map built from a mesh keeps its edges in arrays
-    grouped by the smaller vertex, and later edits in a small dict (#380). A
+    grouped by the smaller vertex, and later edits in a small dict. A
     lookup costs O(k), where k is the number of edges stored under that vertex.
     """
 
@@ -108,16 +108,13 @@ class EdgeMap:
         return ids[order], pairs[order]
 
     def add_edge(self, v1: int, v2: int) -> int:
-        """Add edge and return its ID.
-
-        Edges are stored in canonical form (min, max). If edge already exists,
-        returns its existing ID (idempotent).
+        """Add edge and return its ID, or the existing ID when it is already stored.
 
         Parameters:
             v1, v2: Vertex indices
 
         Returns:
-            Unique edge ID (0-indexed)
+            Edge ID (0-indexed)
         """
         edge = (min(v1, v2), max(v1, v2))
         found = self._get(edge)
@@ -128,25 +125,11 @@ class EdgeMap:
         return found
 
     def find_edge(self, v1: int, v2: int) -> Optional[int]:
-        """Find edge ID, or None if not found.
-
-        Parameters:
-            v1, v2: Vertex indices
-
-        Returns:
-            Edge ID if exists, None otherwise
-        """
+        """Return the ID of the edge between vertices ``v1`` and ``v2``, or None."""
         return self._get((min(v1, v2), max(v1, v2)))
 
     def remove_edge(self, v1: int, v2: int) -> bool:
-        """Remove edge, return True if existed.
-
-        Parameters:
-            v1, v2: Vertex indices
-
-        Returns:
-            True if edge was present and removed, False otherwise
-        """
+        """Remove the edge between ``v1`` and ``v2``; return True if it existed."""
         edge = (min(v1, v2), max(v1, v2))
         if self._get(edge) is None:
             return False
@@ -162,14 +145,7 @@ class EdgeMap:
         return len(self._edits) if self._ptr is None else self._size
 
     def __contains__(self, edge: Tuple[int, int]) -> bool:
-        """Check if edge exists (in canonical form).
-
-        Parameters:
-            edge: Tuple of (v1, v2)
-
-        Returns:
-            True if edge exists
-        """
+        """True if the edge ``(v1, v2)`` exists, in either vertex order."""
         return self._get((min(edge[0], edge[1]), max(edge[0], edge[1]))) is not None
 
     def to_array(self) -> np.ndarray:
@@ -182,11 +158,7 @@ class EdgeMap:
         return self._sorted_edges()[1]
 
     def to_list(self) -> list:
-        """Convert to list of edges.
-
-        Returns:
-            List of (v1, v2) tuples sorted by edge ID
-        """
+        """Return a list of (v1, v2) tuples sorted by edge ID."""
         return [(v1, v2) for v1, v2 in self.to_array().tolist()]
 
 
@@ -216,11 +188,7 @@ def _tri_pair_on_date_line(points: np.ndarray, tri_a, tri_b) -> bool:
 
 
 def quad_from_tri_pair(points: np.ndarray, tri_a: np.ndarray, tri_b: np.ndarray) -> np.ndarray:
-    """Pure (non-mutating) quad vertex ordering from two adjacent triangles.
-
-    Given two adjacent triangles sharing exactly one edge, construct the quad
-    formed by removing the shared edge (interior diagonal) and retaining the
-    four distinct vertices in CCW order.
+    """Return the CCW quad formed by two triangles without their shared edge.
 
     Parameters
     ----------
@@ -235,8 +203,8 @@ def quad_from_tri_pair(points: np.ndarray, tri_a: np.ndarray, tri_b: np.ndarray)
     -------
     np.ndarray
         Shape (4,) integer array [apex_a, s0, apex_b, s1] in CCW order,
-        where (s0, s1) are the shared-edge vertices (sorted) and apex_a, apex_b
-        are the opposite corners. Quad area computed via shoelace formula is > 0.
+        where (s0, s1) are the shared-edge vertices, in either order, and
+        apex_a, apex_b are the opposite corners.
 
     Raises
     ------
@@ -246,11 +214,8 @@ def quad_from_tri_pair(points: np.ndarray, tri_a: np.ndarray, tri_b: np.ndarray)
 
     Notes
     -----
-    - Purity: input arrays are not modified; computation is side-effect-free.
-    - Padding detection: trailing -1 or duplicate vertices are filtered.
-    - Winding: result guaranteed CCW if input vertex coordinates are CCW-ordered.
-    - Triangles that cross the date line are measured across it. For two
-      triangles that both cross, that needs counter-clockwise input.
+    Triangles that cross the date line are measured across it. For two
+    triangles that both cross, that needs counter-clockwise input.
     """
     return _quad_from_tri_pair(points, tri_a, tri_b, None)
 

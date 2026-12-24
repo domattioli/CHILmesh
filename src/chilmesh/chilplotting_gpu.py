@@ -1,4 +1,4 @@
-"""GPU render backend for :mod:`chilmesh.chilplotting` (CHILmesh #167, Phase A).
+"""GPU render backend for :mod:`chilmesh.chilplotting`.
 
 Renders a mesh from bare ``points`` + ``connectivity`` arrays through
 ``pygfx`` / ``wgpu`` (Metal, Vulkan, D3D12 or GL, whichever ``wgpu`` finds).
@@ -14,11 +14,9 @@ Design notes
   element id and ``elem_of_tri`` maps each triangle back to its element.
 * Every triangle owns three private vertices, so a per-element scalar becomes a
   per-vertex texture coordinate sampled through a 1-D colormap texture on the
-  GPU. This costs 3 vertices per triangle but makes
-  :meth:`GPUMeshView.set_scalar` an O(n_elements) buffer write with no geometry
-  rebuild. Position and index buffers are uploaded once.
-* Colormaps come from matplotlib (already a hard dependency), so colours match
-  the matplotlib backend for any registered colormap name.
+  GPU. :meth:`GPUMeshView.set_scalar` is then an O(n_elements) buffer write;
+  position and index buffers are uploaded once.
+* Colormaps come from matplotlib, so colours match the matplotlib backend.
 """
 from __future__ import annotations
 

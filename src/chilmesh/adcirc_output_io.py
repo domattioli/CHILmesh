@@ -1,4 +1,4 @@
-"""Readers for ADCIRC ASCII output files (spec 005 US4).
+"""Readers for ADCIRC ASCII output files.
 
 Covers the global node files ``fort.63`` (scalar) and ``fort.64`` (vector),
 the station files ``fort.61`` and ``fort.62``, and the two-data-set
@@ -92,7 +92,7 @@ def _read_set(f, off: int, head, n: int, ncomp: int, path="") -> np.ndarray:
     """Read one data set into an (n, ncomp) array (NaN where fill or unlisted).
 
     A node id that is not an integer (``2.5``) raises ``ValueError`` naming
-    ``path`` and the line (#364).
+    ``path`` and the line.
     """
     sparse = len(head) >= 4
     nrec = int(head[2]) if sparse else n
@@ -137,8 +137,6 @@ def read_adcirc_output(path, mesh=None, step: Optional[int] = None) -> OutputSer
         >>> s = read_adcirc_output(p)
         >>> s.values.tolist()
         [[0.5, nan]]
-
-    Tested by: tests/test_adcirc_output_ascii.py::test_full_scalar_values.
     """
     location = _location(path)
     with open(path, "rb") as f:

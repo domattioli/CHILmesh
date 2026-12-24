@@ -1,9 +1,4 @@
-"""Lazy header-only mesh metadata reading for CHILmesh.
-
-Supports fast metadata extraction from mesh files (fort.14, 2dm, fort.13, fort.15, .msh, .npy, .npz,
-generic fort.NNN sidecars) without
-loading full mesh data. For CHILmesh objects, returns mesh properties directly.
-"""
+"""Metadata of a mesh file, read from its header without loading the mesh."""
 from __future__ import annotations
 
 import re
@@ -23,26 +18,24 @@ class SummaryError(Exception):
 def summary(path_or_mesh, *, deep: bool = False) -> dict:
     """Extract metadata from a mesh file or CHILmesh object.
 
-    Performs lazy header-only reading for file paths (fort.14, 2dm).
-    For CHILmesh objects, returns object properties; optionally computes
-    bounding box and element type via full load when deep=True.
+    Reads only the header of a file. Formats: fort.14 (.14, .fort14, .grd), 2dm,
+    fort.13, fort.15, .msh, .npy, .npz, .chil and other fort.NNN files.
 
     Parameters
     ----------
     path_or_mesh : str, Path, or CHILmesh
-        Either a filesystem path (fort.14, 2dm, .grd) or a CHILmesh instance.
+        Either a filesystem path or a CHILmesh instance.
     deep : bool, optional
         If True and path_or_mesh is a file path, load the full mesh to extract
-        element_type and bbox. If False (default), skip these for faster
-        performance. Ignored for CHILmesh objects.
+        element_type and bbox. Default False. Ignored for CHILmesh objects.
 
     Returns
     -------
     dict
-        Metadata dictionary. Always includes:
+        Metadata dictionary. For meshes it includes:
         - n_nodes: number of vertices
         - n_elems: number of elements
-        - format: "fort14", "2dm", or "mesh-object"
+        - format: "fort14", "2dm", "gmsh", "chil", or "mesh-object"
         - path: str file path, or None for mesh objects
 
         When deep=True or for mesh objects:
@@ -258,9 +251,7 @@ def _read_fort13_header(path: Path, result: dict) -> None:
     """Read fort.13 header (grid name + node count + attribute count).
 
     fort.13 layout: line 1 = AGRID (grid name), line 2 = NumOfNodes,
-    line 3 = NAttr (number of nodal attributes). Read only these 3 lines —
-    the per-node non-default overlay blocks (potentially millions of rows)
-    are never loaded. Blank lines skipped.
+    line 3 = NAttr (number of nodal attributes). Blank lines are skipped.
     """
     try:
         vals = []
@@ -289,9 +280,8 @@ def _read_fort13_header(path: Path, result: dict) -> None:
 def _read_fort15_header(path: Path, result: dict) -> None:
     """Read fort.15 header (run description + run identification).
 
-    fort.15 is ADCIRC model run-config, not a mesh — it carries no node/element
-    counts. Line 1 = RUNDES, line 2 = RUNID; trailing inline ``! comment`` is
-    stripped (mirrors read_fort15). Only 2 lines are read.
+    Line 1 = RUNDES, line 2 = RUNID; a trailing ``! comment`` is stripped. The
+    file has no node or element counts.
     """
     try:
         with open(path, 'r', encoding='utf-8') as f:
@@ -393,14 +383,8 @@ def _read_msh_header(path: Path, result: dict) -> None:
 def _read_fort_generic_header(path: Path, result: dict) -> None:
     """Read a generic fort.NNN sidecar's first line only (fully lazy).
 
-    ADCIRC emits many numbered fort.NNN files with no dedicated reader
-    (forcing: fort.22/.24; output: fort.19/.20/.61/.63; …). The
-    ``mesh_read_guard`` PreToolUse hook reroutes ALL ``fort.<digits>`` reads to
-    ``chilmesh summary``, so summary() must resolve every one to at least
-    minimal metadata rather than raising ``Unknown mesh format``. Reads only
-    the first line — never the (potentially multi-GB) body — mirroring the
-    fort.15 lazy approach; ``fort_number`` carries the numeric suffix so the
-    caller can tell which sidecar it is.
+    For the ``fort.NNN`` files without a reader of their own here.
+    ``fort_number`` holds the numeric suffix.
     """
     result['fort_number'] = path.suffix.lstrip('.')
     try:

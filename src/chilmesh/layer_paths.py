@@ -1,38 +1,25 @@
 """Ordered vertex paths along the outer boundary of a peel layer.
 
-Idiomatic Python port of MATLAB ``PathsOnOV.m`` from the legacy
-``QuADMesh-MATLAB/02_QuADMESH_Library/03_Layer_Paths`` library.
+Python port of MATLAB ``PathsOnOV.m`` from ``QuADMesh-MATLAB``.
 
-Graph-theoretic summary
------------------------
-For a given mesh layer ``k``, the algorithm operates on the subgraph
-``G = (V, E)`` where
+For a mesh layer ``k``, the algorithm works on the subgraph ``G = (V, E)`` where
 
 * ``V = layers["OV"][k]`` -- vertices on the layer's outer ring, and
 * ``E`` -- edges of the layer's sub-mesh (elements ``OE[k] ∪ IE[k]``) that
   appear in exactly one layer-element AND whose both endpoints lie in ``V``.
 
-``G`` is the layer's boundary ring graph. For a simply-connected annular
-layer it is a single cycle; for a donut it is two disjoint cycles; for
-layers with pinch points it is a multigraph with degree-≥3 "junction"
-vertices where the medial axis branches.
+For a simply-connected layer ``G`` is a single cycle; for a donut it is two
+disjoint cycles; for layers with pinch points it has "junction" vertices of
+degree 3 or more.
 
-The function decomposes ``G`` into an ordered set of closed walks
-(``Path[0]``, ``Path[1]``, …) covering every edge of ``G`` exactly once.
-This is a greedy Eulerian-style decomposition with two heuristics applied
-when more than one outgoing edge is available at a junction:
+``G`` is split into closed walks that cover every edge exactly once. At a
+junction with more than one edge left, the walk takes:
 
-1. Prefer the next edge that shares a layer-element with the previous
-   path-edge (keeps consecutive path-edges on the same face).
-2. Failing that, prefer the smallest turning angle (locally-straight path).
+1. the edge that shares a layer-element with the previous path-edge;
+2. failing that, the edge with the smallest turning angle.
 
-These match the intent of the MATLAB original; the order in which paths
-are seeded across components is intentionally simpler (junction-first,
-then any remaining vertex) but the resulting cover is graph-theoretically
-equivalent.
-
-Downstream heuristics (e.g. the Tri2Quad routine) consume the returned
-paths to walk vertices in a consistent order around each layer.
+Walks start at junctions first, then at any remaining vertex, so their order
+can differ from the MATLAB original.
 """
 
 from __future__ import annotations
@@ -62,8 +49,7 @@ def paths_on_outer_vertices(mesh: "CHILmesh", layer_idx: int) -> List[np.ndarray
         A list of 1-D ``ndarray``s of global vertex IDs, one per path. Each
         path is a sequence ``v_0, v_1, ..., v_k`` where consecutive vertices
         are joined by an edge of the layer's outer-vertex subgraph. Closed
-        walks have ``v_0 == v_k``; the duplicate is intentional so the path
-        can be interpreted as either a vertex sequence or an edge sequence.
+        walks repeat the first vertex at the end, ``v_0 == v_k``.
 
     Raises:
         IndexError: If ``layer_idx`` is outside ``[0, n_layers)``.

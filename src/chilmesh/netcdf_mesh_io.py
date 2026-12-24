@@ -338,8 +338,6 @@ def read_netcdf_mesh(filename, compute_layers: bool = True, compute_adjacencies:
         ...     d.createVariable("face_nodes", "i4", ("face", "three"))[:] = [[0, 1, 2], [0, 2, 3]]
         >>> CHILmesh.read_from_netcdf(p).connectivity_list.tolist()
         [[0, 1, 2], [0, 2, 3]]
-
-    Tested by: tests/test_netcdf_mesh.py.
     """
     import warnings
 

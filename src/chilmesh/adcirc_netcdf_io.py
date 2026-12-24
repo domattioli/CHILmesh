@@ -1,4 +1,4 @@
-"""NetCDF ADCIRC output readers (spec 005 US5). Needs the optional extra ``netcdf``."""
+"""NetCDF ADCIRC output readers. Needs the optional extra ``netcdf``."""
 from __future__ import annotations
 
 import math
@@ -129,8 +129,6 @@ def read_adcirc_output_nc(path, mesh=None, step: Optional[int] = None,
         >>> series = read_adcirc_output_nc(p, step=0)
         >>> series.times.tolist(), series.values.tolist()
         ([10.0], [[0.1, 0.2, nan]])
-
-    Tested by: tests/test_adcirc_output_netcdf.py.
     """
     nc4 = _import_netcdf4()
     location = _location(path)

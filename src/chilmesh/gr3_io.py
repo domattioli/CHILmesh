@@ -16,9 +16,8 @@ Depth sign: SCHISM depth is positive below the datum, the same sign
 convention as the ADCIRC fort.14 ``DP`` column. CHILmesh stores that value in
 ``points[:, 2]``; it is written and read unchanged, with no sign flip.
 
-Verification status: the boundary block was checked only by CHILmesh's own
-reader round trip (``tests/test_gr3_io.py``). No SCHISM reader is installed in
-the development environment, so SCHISM itself has not parsed these files.
+The boundary block was checked by a round trip through CHILmesh's own reader,
+not by SCHISM.
 """
 from __future__ import annotations
 
@@ -173,7 +172,7 @@ def read_gr3(filename, compute_layers: bool = True,
     dropped, and a land header without an integer flag reads as flag 0. A
     malformed boundary row, and a block that ends before its declared counts
     are met, raise :class:`Gr3ParseError` naming the line. The counts are checked as in fort.14, see
-    :func:`~chilmesh.fort14_io._check_boundary_block`. (#346)
+    :func:`~chilmesh.fort14_io._check_boundary_block`.
     """
     from .CHILmesh import CHILmesh
 

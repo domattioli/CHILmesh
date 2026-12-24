@@ -1,4 +1,4 @@
-"""Compact storage for the vertex adjacency tables (#380)."""
+"""Compact storage for the vertex adjacency tables."""
 from __future__ import annotations
 
 import operator

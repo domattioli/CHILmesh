@@ -41,9 +41,9 @@ def read_msh(full_file_name: str) -> "CHILmesh":
     """
     Load a mesh from a Gmsh ASCII .msh file.
 
-    Supports both format 2.2 and 4.1. Parses nodes and elements, supporting
-    triangular (type 2) and quadrilateral (type 3) elements. Other element types
-    are silently skipped. Triangles in a mixed-element mesh use the padded
+    Reads format 2.2 and 4.1, with triangular (type 2) and quadrilateral
+    (type 3) elements. Other element types are skipped without a warning.
+    Triangles in a mixed-element mesh use the padded
     convention [v0, v1, v2, v0].
 
     Parameters:
@@ -94,7 +94,7 @@ def read_msh(full_file_name: str) -> "CHILmesh":
 def _find_node_and_element_sections(lines: list) -> tuple:
     """Return the line indices of the last ``$Nodes`` and ``$Elements`` headers.
 
-    The last occurrence wins, matching the original single-pass scan.
+    The last occurrence wins.
 
     Raises
     ------
@@ -416,10 +416,8 @@ def write_msh(
     """
     Write mesh data to a Gmsh ASCII .msh file.
 
-    Supports triangular, quadrilateral, and mixed-element meshes. Triangles in a
-    4-column connectivity array using the padded convention [v0, v1, v2, v0] are
-    written as 3-node triangles. All node IDs and element indices are written
-    1-based (Gmsh convention).
+    Padded triangles [v0, v1, v2, v0] of a 4-column connectivity array are
+    written as 3-node triangles. Node and element IDs are written 1-based.
 
     Parameters:
         filename: Output path

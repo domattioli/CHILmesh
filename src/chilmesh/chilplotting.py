@@ -1,39 +1,24 @@
-"""Standalone mesh plotting for the CHILmesh ecosystem.
+"""Mesh plotting with matplotlib, from plain arrays or from a CHILmesh.
 
-This module decouples the rendering logic from the :class:`~chilmesh.CHILmesh`
-class so it can be reused by *any* mesh generator in the stack (ADMESH,
-QuADMesh, MADMESHing) — they emit ``points`` + ``connectivity`` arrays and can
-plot directly, without constructing a CHILmesh or building its adjacency
-structures::
+::
 
     from chilmesh import chilplotting as cp
     fig, ax = cp.plot_mesh(points, triangles)          # edges only
     cp.plot_filled(points, triangles, values=quality)  # scalar colormap
 
-Two layers are provided:
-
-* **Array primitives** (``plot_mesh``, ``plot_filled``, ``plot_edges``,
+* Array functions (``plot_mesh``, ``plot_filled``, ``plot_edges``,
   ``plot_points``, ``plot_quality_histogram``, ``build_polygons``,
-  ``unique_edges``, ``configure_axes``) operate on bare numpy arrays. They are
-  generator-agnostic and need no mesh topology beyond a connectivity table.
-* **Mesh functions** (``plot``, ``plot_edge``, ``plot_boundary``,
+  ``unique_edges``, ``configure_axes``) take numpy arrays.
+* Mesh functions (``plot``, ``plot_edge``, ``plot_boundary``,
   ``plot_layer``, ``plot_quality``, …) take a CHILmesh-like object and use its
-  topology (edges, boundary, layers, quality). :class:`CHILmeshPlotMixin` in
-  ``plot_utils`` is a thin set of wrappers over these.
+  edges, boundary, layers and quality. The plot methods of a CHILmesh call these.
 
-All public functions return ``(Figure, Axes)`` (or ``Axes`` for
-``configure_axes``) and accept an optional ``ax`` to compose subplots.
-Rendering is vectorised — one ``LineCollection`` / ``PolyCollection`` per call —
-so it scales to large meshes.
+The plot functions return ``(Figure, Axes)`` and accept an optional ``ax``;
+``configure_axes`` returns ``Axes``.
 
-Render backends (CHILmesh #167): every function above draws with matplotlib,
-which stays the default and the headless/CI fallback. :func:`render_image`
-additionally offers an opt-in GPU path (``pygfx``/``wgpu``, ``pip install
-chilmesh[gpu]``) implemented in :mod:`chilmesh.chilplotting_gpu` and imported
-lazily. :func:`plot_backend_info` mirrors ``chilmesh.backend_info()`` (the
-compute-backend selector in ``chilmesh/__init__.py``): same ``available`` /
-``selected`` / ``versions`` keys and an environment override, here
-``CHILMESH_PLOT_BACKEND={mpl,gpu}``.
+:func:`render_image` can also draw on the GPU (``pygfx``/``wgpu``, ``pip
+install chilmesh[gpu]``). Set ``CHILMESH_PLOT_BACKEND={mpl,gpu}`` to choose its
+default backend; :func:`plot_backend_info` shows the choice.
 """
 from __future__ import annotations
 
@@ -88,11 +73,10 @@ __all__ = [
 def plot_backend_info() -> dict:
     """Return the available and selected plot render backends.
 
-    Mirrors ``chilmesh.backend_info()``. ``matplotlib`` is always ``"mpl"``;
-    ``"gpu"`` is listed when ``pygfx`` and ``wgpu`` are installed (checked
-    without importing them, so this call is cheap and never touches a GPU).
-    Whether a GPU adapter exists is only known at render time;
-    :func:`render_image` falls back to matplotlib with a warning if it does not.
+    ``"mpl"`` (matplotlib) is always listed; ``"gpu"`` is listed when ``pygfx``
+    and ``wgpu`` are installed. Whether a GPU adapter exists is only known at
+    render time; :func:`render_image` falls back to matplotlib with a warning
+    if it does not.
 
     Returns
     -------
@@ -219,10 +203,8 @@ def build_polygons(points: np.ndarray, connectivity: np.ndarray,
                    elem_ids: Optional[Sequence[int]] = None) -> list:
     """Return a list of ``(k, 2)`` polygon vertex arrays for the elements.
 
-    Handles all-triangle, all-quad, and mixed / padded-triangle connectivity.
-    Gathers are vectorised; only mixed meshes fall back to a Python list build
-    (still O(1) matplotlib draw calls downstream). Polygons are returned in
-    input row order, so ``polys[i]`` is element ``i`` (or ``elem_ids[i]``).
+    Works for triangles, quads, and mixed connectivity with padded triangles.
+    ``polys[i]`` is element ``i`` (or ``elem_ids[i]``).
 
     An element that crosses the date line runs on past the last longitude, not
     back across the whole map. An element that encloses a pole has no outline
@@ -265,11 +247,9 @@ def _polygons(points: np.ndarray, connectivity: np.ndarray, elem_ids, globe: boo
 
 
 def unique_edges(connectivity: np.ndarray) -> np.ndarray:
-    """Derive the unique undirected edges of a mesh from its connectivity.
+    """Return the unique undirected edges of a connectivity table.
 
-    Adjacency-free: lets ``plot_mesh`` draw any generator's output without
-    building CHILmesh edge structures. Returns an ``(m, 2)`` int array of
-    vertex-index pairs (``v0 < v1``).
+    The result is an ``(m, 2)`` int array of vertex-index pairs (``v0 < v1``).
     """
     connectivity = np.asarray(connectivity)
     pairs = []
@@ -336,7 +316,7 @@ def plot_mesh(points: np.ndarray, connectivity: np.ndarray, *,
               elem_ids: Optional[Sequence[int]] = None, edge_color="k",
               linewidth: float = 1.0, linestyle: str = "-",
               ax: Optional[plt.Axes] = None) -> Tuple[plt.Figure, plt.Axes]:
-    """Draw a mesh wireframe (edges only) from raw arrays — no adjacency needed."""
+    """Draw a mesh wireframe (edges only) from arrays."""
     points = np.asarray(points)
     connectivity = np.asarray(connectivity)
     globe = _date_line.on_globe(points, connectivity)
@@ -360,8 +340,7 @@ def plot_filled(points: np.ndarray, connectivity: np.ndarray, *,
     """Fill mesh elements as polygons.
 
     With ``values`` (one scalar per drawn element) the polygons are coloured by
-    a colormap — a generator-agnostic scalar field plot (quality, bathymetry,
-    size field, …). Without ``values`` every polygon uses ``facecolor``.
+    a colormap. Without ``values`` every polygon uses ``facecolor``.
     """
     fig, ax = _new_ax(ax)
     points, connectivity = np.asarray(points), np.asarray(connectivity)
@@ -419,8 +398,7 @@ def plot_quality_histogram(quality: np.ndarray, *, bins: int = 100,
                            ) -> Tuple[plt.Figure, plt.Axes]:
     """Histogram of a per-element scalar (quality), bars coloured by ``cmap``.
 
-    The reversed colormap (``cmap + "_r"``) matches :func:`plot_quality` so the
-    1-D histogram reads as a companion to the 2-D map.
+    The colormap is reversed (``cmap + "_r"``), as in :func:`plot_quality`.
     """
     fig, ax = _new_ax(ax, figsize=(10, 4))
     q = np.asarray(quality, dtype=float).ravel()
@@ -716,8 +694,7 @@ def plot_quality(mesh, elem_ids=None, cmap="cool", ax=None
 def plot_quality_from_mesh_histogram(mesh, elem_ids=None, bins: int = 100,
                                      cmap: str = "cool", auto_norm: bool = False,
                                      ax=None) -> Tuple[plt.Figure, plt.Axes]:
-    """Quality histogram for a mesh — computes quality then delegates to the
-    array primitive :func:`plot_quality_histogram`."""
+    """Compute the quality of a mesh and plot it with :func:`plot_quality_histogram`."""
     if elem_ids is None:
         elem_ids = np.arange(mesh.n_elems)
     elif np.isscalar(elem_ids):
@@ -759,8 +736,6 @@ def plot_field(mesh, values, *, ax: Optional[plt.Axes] = None, cmap: str = "viri
         >>> fig, ax = plot_field(m, m.points[:, 0])
         >>> len(fig.axes)  # main axes and the color bar
         2
-
-    Tested by: tests/test_plot_field.py::test_colorbar_present_and_one_polygon_per_element.
     """
     vals = np.asarray(values, dtype=float).ravel()
     if len(vals) != mesh.n_verts:

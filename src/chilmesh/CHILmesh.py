@@ -65,45 +65,35 @@ class CHILmesh(CHILmeshPlotMixin):
     """
     A 2D mesh class supporting triangular, quadrilateral, and mixed-element meshes.
 
-    Supports multiple file formats (ADCIRC `.fort.14`, SMS `.2dm`) and integrates
-    with Valence catalog. Provides mesh analysis (layer structure, element
-    quality, interior angles), geometric operations (smoothing), and metadata
-    queries for bulk loading.
-
-    Key Features:
-    - Element Types: Triangles, quads, and mixed-element meshes (padded convention)
     - Init without layers: pass compute_layers=False to skip the layer peel
-    - Metadata: Node count, element count, element type, bounding box (Valence compatible)
-    - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
-    - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
-      barrier back nodes, heights and coefficients are not kept, see `fort14_io.read_fort14_raw`) and SMS `.2dm`
-      (geometry, topology and boundary node lists as `NS` nodestrings; segment kind and IBTYPE are lost)
-    - Analysis: Layers (concentric layer peel), element quality, interior angles
+    - Metadata: node count, element count, element type and bounding box, see admesh_metadata()
+    - Valence catalog records: CHILmesh.from_admesh_domain()
+    - File I/O: see load() and save() for the formats. ADCIRC `.fort.14` keeps geometry, topology and
+      open/flow boundary node lists; barrier back nodes, heights and coefficients are not kept, see
+      `fort14_io.read_fort14_raw`. SMS `.2dm` keeps geometry, topology and boundary node lists as `NS`
+      nodestrings; segment kind and IBTYPE are lost.
+    - Analysis: layers, element quality, interior angles
 
     Based on the MATLAB CHILmesh class from the Computational Hydrodynamics &
     Informatics Laboratory (CHIL) at The Ohio State University, focusing on the
     mesh layers approach described in Mattioli's thesis.
 
-    Layer Structure (Layerization):
-        After initialization, the mesh is decomposed into concentric layers via layerization.
-        Access layers via the ``layers`` property (or ``Layers`` for backwards compatibility):
+    Layers:
+        The constructor peels the mesh into concentric layers. Read them from ``layers``
+        (or its alias ``Layers``):
 
-        - mesh.layers['OE'][i]: Array of **element indices** in the outer boundary of layer i
-        - mesh.layers['IE'][i]: Array of **element indices** one step deeper than layer i's boundary
-        - mesh.layers['OV'][i]: Array of **vertex indices** on the outer boundary of layer i
-        - mesh.layers['IV'][i]: Array of **vertex indices** interior to layer i
+        - mesh.layers['OE'][i]: element indices in the outer boundary of layer i
+        - mesh.layers['IE'][i]: element indices one step deeper than layer i's boundary
+        - mesh.layers['OV'][i]: vertex indices on the outer boundary of layer i
+        - mesh.layers['IV'][i]: vertex indices interior to layer i
           (OV and IV are sorted by id. They are not a walk around the ring; use
           mesh.paths_on_outer_vertices(i) for the vertices in ring order.)
-        - mesh.layers['bEdgeIDs'][i]: Array of **edge indices** that form the boundary between layer i and i+1
+        - mesh.layers['bEdgeIDs'][i]: edge indices that form the outer boundary of layer i
 
-        Layer 0 is the outermost boundary; layers progress inward toward the mesh interior.
-        Use mesh.elements_in_layer(i) for a convenience method that returns all element indices
-        (union of OE[i] and IE[i]) for a layer.
+        Layer 0 is the outermost. mesh.elements_in_layer(i) returns the union of OE[i] and IE[i].
 
-    Adjacency Structures:
-        The mesh maintains multiple representations of topology:
-
-        Core Mesh Representation:
+    Data:
+        Core arrays:
         - points: ndarray[n_verts, 3] - Vertex coordinates (x, y, z)
         - connectivity_list: ndarray[n_elems, 3|4] - Element vertex indices
           * Triangles: [v0, v1, v2]
@@ -148,7 +138,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
     @property
     def grid_name(self):
-        """Grid name property."""
+        """Name of the mesh."""
         return self._grid_name
     
     @grid_name.setter
@@ -159,19 +149,13 @@ class CHILmesh(CHILmeshPlotMixin):
     @property
     def Layers(self):
         """
-        Backwards compatibility property to access layers with uppercase name.
-
-        Returns:
-            The layers dictionary
+        Alias of ``layers``, kept for backward compatibility.
         """
         return self.layers
 
     def elements_in_layer(self, layer_idx: int) -> np.ndarray:
         """
-        Get all element indices for a given layerization layer.
-
-        This is a convenience method that returns the union of outer and inner
-        elements for the specified layer.
+        Get the element indices of a layer: the union of its outer and inner elements.
 
         Parameters:
             layer_idx: Zero-based layer index (0 = outermost)
@@ -199,39 +183,32 @@ class CHILmesh(CHILmeshPlotMixin):
         compute_adjacencies: Opt[bool] = None,
     ) -> "CHILmesh":
         """
-        Return a new :class:`CHILmesh` restricted to the given element indices (#138).
+        Return a new :class:`CHILmesh` restricted to the given element indices.
 
-        The sub-mesh holds a compact copy of the selected elements: vertex indices
-        are renumbered into [0, k) where k is the number of distinct vertices the
-        selection references, and ``points`` is sliced accordingly. The original
-        mesh is unchanged.
+        Vertex indices are renumbered into [0, k), where k is the number of
+        distinct vertices the selection references. The original mesh is unchanged.
 
         Parameters:
-            elem_ids: Indices of elements to include. May contain duplicates; the
-                method deduplicates internally. Must be non-empty.
+            elem_ids: Indices of elements to include. Duplicates are ignored.
+                Must be non-empty.
             compute_layers: Whether to peel the sub-mesh into layers (default: True).
-                Forwarded to :class:`CHILmesh` constructor.
             compute_adjacencies: Whether to build adjacency dicts on the sub-mesh.
                 ``None`` tracks ``compute_layers``. See :meth:`__init__`.
 
         Returns:
-            A new :class:`CHILmesh` containing only the selected elements, with
-            vertex indices remapped to a compact local numbering. ``grid_name`` is
-            suffixed with ``"_submesh"`` when the parent grid had a name.
+            The sub-mesh. Its ``grid_name`` is that of the parent plus
+            ``"_submesh"`` when the parent has a name.
 
         Raises:
             ValueError: If ``elem_ids`` is empty or contains out-of-range indices.
 
         Notes:
-            * Element ordering in the sub-mesh follows the **sorted** order of the
-              unique input indices, not the input order. This keeps the operation
-              deterministic regardless of caller iteration order.
-            * For 4-column (quad or mixed) connectivity, padded triangle rows
-              ``[v0, v1, v2, v0]`` remain padded after remapping (duplicates are
-              preserved bit-for-bit through ``np.unique`` + dict lookup).
-            * Boundary detection is recomputed from the sub-mesh topology: edges
-              that were interior in the parent may become boundary edges in the
-              sub-mesh when their partner element falls outside the selection.
+            * Elements are in the sorted order of the unique input indices, not
+              the input order.
+            * In 4-column (quad or mixed) connectivity, padded triangle rows
+              ``[v0, v1, v2, v0]`` stay padded.
+            * An interior edge of the parent becomes a boundary edge of the
+              sub-mesh when its other element is outside the selection.
 
         Example:
             >>> # Extract the outermost layerization layer as its own mesh.
@@ -280,11 +257,11 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def change_points(self, new_points, acknowledge_change=False):
         """
-        Change the mesh's (x,y,z) locations of its points.
+        Replace the coordinates of the mesh points.
 
         Parameters:
-            new_points: New coordinates for the points
-            acknowledge_change: If True, acknowledges the change in the mesh
+            new_points: New coordinates, (n_verts, 2) or (n_verts, 3). With 2 columns z is kept.
+            acknowledge_change: Must be True.
         """
         assert acknowledge_change, "acknowledge_change must be True to change points -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
         if new_points.shape[1] == 2:
@@ -314,39 +291,33 @@ class CHILmesh(CHILmeshPlotMixin):
                 Layerization requires adjacencies, so when True, adjacencies are
                 always built regardless of ``compute_adjacencies``.
             compute_adjacencies: Whether to build adjacency dicts (Vert2Edge, Vert2Elem,
-                Edge2Vert, Edge2Elem, Elem2Edge, EdgeMap). If None (default), tracks
-                ``compute_layers`` for backward compatibility. Set explicitly to True
-                with ``compute_layers=False`` to obtain a mesh with usable adjacency
+                Edge2Vert, Edge2Elem, Elem2Edge, EdgeMap). None (default) tracks
+                ``compute_layers``. True with ``compute_layers=False`` gives adjacency
                 queries (``get_vertex_edges``, ``edge2vert``, ``boundary_edges`` etc.)
-                but no layer sweep — useful when downstream consumers need topology
-                without paying the layerization cost (#134).
+                without the cost of the layers.
             seed_boundary_kinds: When provided, layer-0 peeling seeds only from boundary
                 edges whose nodes belong to segments with a matching ``kind`` value
-                (``'open'`` or ``'flow'``). ``None`` (default) uses all boundary edges
-                — backward compatible. Ignored when ``compute_layers=False``. (#129)
+                (``'open'`` or ``'flow'``). ``None`` (default) uses all boundary edges.
+                Ignored when ``compute_layers=False``.
             seed_ibtypes: When provided, layer-0 peeling seeds only from boundary edges
                 whose nodes belong to segments with a matching ADCIRC IBTYPE value.
                 Combined with ``seed_boundary_kinds`` via intersection. ``None``
                 (default) applies no ibtype filter. Ignored when
-                ``compute_layers=False``. (#129)
+                ``compute_layers=False``.
             build_spatial_indices: If False, do not build the vertex and centroid KD-trees
                 during construction (default: True). They are then built by the first
                 spatial query (``find_element``, ``find_elements_in_radius``,
-                ``nearest_vertices``, ``nearest_elements``), which pays the one-time build
-                cost. Set to False when downstream consumers need only topology
-                adjacencies. (#204, #366)
-            validate: If False, skip adjacency validation checks (default: True). Set to
-                False when consumer trusts mesh coherence and can skip validation overhead
-                on large meshes. (#204)
+                ``nearest_vertices``, ``nearest_elements``).
+            validate: If False, skip adjacency validation checks (default: True).
 
         Attributes set during initialization:
-            layers (dict): Layerization result with keys:
-                - 'OE': List of arrays (outer elements per layer, **element indices**)
-                - 'IE': List of arrays (inner elements per layer, **element indices**)
-                - 'OV': List of arrays (outer vertices per layer, **vertex indices**, sorted by id)
-                - 'IV': List of arrays (inner vertices per layer, **vertex indices**, sorted by id)
-                - 'bEdgeIDs': List of arrays (boundary edges per layer, **edge indices**)
-            n_layers (int): Number of layerization layers
+            layers (dict): Lists with one array per layer, under the keys:
+                - 'OE': outer elements (element indices)
+                - 'IE': inner elements (element indices)
+                - 'OV': outer vertices (vertex indices, sorted by id)
+                - 'IV': inner vertices (vertex indices, sorted by id)
+                - 'bEdgeIDs': boundary edges (edge indices)
+            n_layers (int): Number of layers
         """
         # Public properties
         self.grid_name = grid_name
@@ -419,12 +390,11 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             compute_layers: If False, skip layerization (default: True)
             compute_adjacencies: If False, skip adjacency dict construction (default: True).
-                Cannot be False when ``compute_layers`` is True — caller is responsible
-                for that consistency (enforced in ``__init__``).
-            seed_boundary_kinds: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
-            seed_ibtypes: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
-            build_spatial_indices: If False, defer the spatial index build to the first spatial query (default: True). (#204, #366)
-            validate: If False, skip adjacency validation (default: True). (#204)
+                Cannot be False when ``compute_layers`` is True (enforced in ``__init__``).
+            seed_boundary_kinds: Forwarded to ``_peel``; see ``__init__`` docs.
+            seed_ibtypes: Forwarded to ``_peel``; see ``__init__`` docs.
+            build_spatial_indices: If False, defer the spatial index build to the first spatial query (default: True).
+            validate: If False, skip adjacency validation (default: True).
         """
         if self.points is not None and self.connectivity_list is not None:
             self.n_verts = self.points.shape[0]
@@ -528,20 +498,12 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Calculate the signed area of elements (float64 shoelace formula).
 
-        Numeric contract (#217):
-            - **Signed:** positive for counter-clockwise (CCW) vertex order,
-              negative for clockwise; use ``abs(signed_area(...))`` for
-              unsigned area. The constructor runs ``_ensure_ccw_orientation``,
-              so a constructed mesh's areas are positive — the sign is
-              meaningful only for hand-built connectivity rows.
-            - **Includes the 1/2 factor** (true geometric area, not 2*area).
-            - **float64 summation:** for a *near*-degenerate (nearly collinear)
-              element the numpy shoelace sum returns a tiny non-zero float from
-              rounding, **not** exactly ``0.0``. Exactly ``0.0`` occurs only
-              when the terms cancel exactly (e.g. exactly-collinear,
-              exactly-representable coords). A caller using an exact
-              ``== 0.0`` zero-area test must account for this (prefer a
-              tolerance for robustness).
+        The area is positive for counter-clockwise vertex order and negative for
+        clockwise. The constructor turns clockwise elements, so negative values
+        occur only after an edit of the mesh. The factor 1/2 is included.
+
+        A nearly collinear element gives a tiny non-zero area from rounding, not
+        exactly ``0.0``. Use a tolerance to test for zero area.
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
@@ -643,7 +605,7 @@ class CHILmesh(CHILmeshPlotMixin):
                   ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Identify triangular and quadrilateral elements.
-        
+
         Parameters:
             elem_ids: Indices of elements to check.
                 If None, all elements are checked.
@@ -955,14 +917,11 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Get all edges incident to a vertex.
 
-        Returns a set of edge IDs where the vertex appears as an endpoint.
-        For an isolated vertex (degree 0), returns empty set.
-
         Parameters:
             vert_id: Vertex index [0, n_verts)
 
         Returns:
-            Set of edge IDs incident to this vertex
+            Set of edge IDs; empty for an isolated vertex
 
         Raises:
             ValueError: If vert_id is out of range
@@ -984,14 +943,11 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Get all elements incident to a vertex.
 
-        Returns a set of element IDs that contain this vertex.
-        For an isolated vertex (degree 0), returns empty set.
-
         Parameters:
             vert_id: Vertex index [0, n_verts)
 
         Returns:
-            Set of element IDs incident to this vertex
+            Set of element IDs; empty for an isolated vertex
 
         Raises:
             ValueError: If vert_id is out of range
@@ -1013,10 +969,9 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Return the edge IDs incident to ``vert_id`` in counterclockwise order.
 
-        Order is the geometric one in the XY plane: each incident edge is parameterised
-        by ``atan2(dy, dx)`` from ``vert_id`` to its other endpoint, then sorted ascending
-        (CCW from the positive x-axis). For a vertex with no incident edges this returns
-        an empty list. Stable across runs given the same mesh (ties broken by edge ID).
+        Edges are sorted ascending by ``atan2(dy, dx)`` from ``vert_id`` to the other
+        endpoint, in (-pi, pi], ties by edge ID. A vertex with no incident edges
+        gives an empty list.
 
         Parameters:
             vert_id: Vertex index [0, n_verts)
@@ -1062,26 +1017,19 @@ class CHILmesh(CHILmeshPlotMixin):
         return [int(edge_ids[i]) for i in order]
 
     def rebuild_adjacencies(self, rebuild_spatial_indices: bool = True) -> None:
-        """Force a full rebuild of the adjacency cache from current connectivity.
+        """Rebuild the adjacency tables from the current connectivity.
 
-        Use after a mid-sweep mutation of ``connectivity_list`` (or ``points``)
-        where the cached adjacency dicts (``Edge2Vert``, ``Edge2Elem``,
-        ``Vert2Edge``, ``Vert2Elem``, ``Elem2Edge``, ``EdgeMap``) are now stale.
-        This is the public, non-private alternative to constructing a fresh
-        ``CHILmesh(connectivity, points)`` and is the supported entry point for
-        downstream consumers that mutate topology between adjacency queries.
+        Call this after you change ``connectivity_list`` yourself: the cached
+        ``Edge2Vert``, ``Edge2Elem``, ``Vert2Edge``, ``Vert2Elem``,
+        ``Elem2Edge`` and ``EdgeMap`` are then stale.
 
         Parameters:
             rebuild_spatial_indices: When True (default), also rebuild the
                 vertex / centroid KD-trees, which become stale when ``points``
-                or ``connectivity_list`` change. Set False if only adjacency
-                metadata changed without geometry shifts.
+                or ``connectivity_list`` change.
 
-        Notes:
-            - Does NOT recompute layerization layers. If the topology
-              change altered the peel structure, also call ``_peel()``
-              or invalidate layers separately.
-            - Preserves ``grid_name``, ``type``, and other metadata.
+        Note:
+            Layers are not recomputed. Call :meth:`peel_layers` for that.
         """
         self._build_adjacencies()
         if rebuild_spatial_indices:
@@ -1103,7 +1051,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """Build KD-trees for fast spatial queries on vertices and element centroids.
 
         Also drops the cached centroids and the reach structure used by
-        ``find_element`` so they are recomputed from the current mesh (#366).
+        ``find_element`` so they are recomputed from the current mesh.
         """
         self._date_line = self._pole_ids = None  # decided anew for the current mesh
         self._on_date_line()
@@ -1164,10 +1112,7 @@ class CHILmesh(CHILmeshPlotMixin):
     def _get_centroids(self) -> np.ndarray:
         """Compute element centroids (mean of vertex coordinates).
 
-        Vectorized over all elements. For padded triangles (``[v0,v1,v2,v0]``)
-        the repeated column is included in the mean — exactly matching the
-        prior per-element loop (bit-identical) — so layer / layerization behaviour
-        is unchanged.
+        For padded triangles (``[v0,v1,v2,v0]``) the repeated column counts in the mean.
         """
         n_cols = self.connectivity_list.shape[1]
         mean = self._corner_xy(self.connectivity_list[:, :n_cols]).mean(axis=1)
@@ -1189,7 +1134,7 @@ class CHILmesh(CHILmeshPlotMixin):
         A triangle whose twice-signed-area is within ``1e-12`` of ``(longest
         edge)^2`` (a sliver, a zero-size row, or NaN coordinates) contains
         nothing. The test is relative, so it does not depend on the units of the
-        coordinates (#365).
+        coordinates.
         """
         e1x, e1y = v0[0] - v2[0], v0[1] - v2[1]
         e2x, e2y = v1[0] - v2[0], v1[1] - v2[1]
@@ -1208,7 +1153,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """Check if point is inside quad by checking two triangles.
 
         The quad is split along v0-v2. When v1 or v3 is a reflex corner that
-        diagonal lies outside the quad, so the split is along v1-v3 instead (#374).
+        diagonal lies outside the quad, so the split is along v1-v3 instead.
         """
         def side(a, b, p):
             return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
@@ -1240,7 +1185,7 @@ class CHILmesh(CHILmeshPlotMixin):
         return self._point_in_element(point, elem_id)
 
     def _build_reach_index(self):
-        """Group elements by size for the exact fallback search of ``find_element`` (#365).
+        """Group elements by size for the exact fallback search of ``find_element``.
 
         The reach of an element is the largest distance from its stored centroid to
         one of its vertices; the centroid is a mean of the vertices, so every point
@@ -1413,7 +1358,7 @@ class CHILmesh(CHILmeshPlotMixin):
         return elem_ids if ids is None else ids[elem_ids]
 
     def _resolve_seed_nodes(self, seed_boundary_kinds: Opt[List[str]], seed_ibtypes: Opt[List[int]]) -> Opt[np.ndarray]:
-        """Return the union of node arrays from boundary segments matching the filter (#129).
+        """Return the union of node arrays from boundary segments matching the filter.
 
         Falls back to ``None`` (use all boundary edges) with a warning when
         ``boundary_segments`` is empty. Raises ``ValueError`` when segments exist but
@@ -1505,14 +1450,11 @@ class CHILmesh(CHILmeshPlotMixin):
     def _peel(self, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None,
               *, _progress=None, _tick=None) -> None:
         """
-        Peel the mesh by iteratively peeling concentric layers inward.
+        Peel the mesh into concentric layers, from the boundary inward.
 
-        Peels the mesh into concentric layers (``OE``/``IE``/``OV``/``IV``).
-        This approximates but is distinct from the geometric medial axis and
-        from a topological skeleton (see issue #221).
-
-        Faithful Python port of the MATLAB ``meshLayers`` function.  Each
-        iteration of layer ``iL`` produces:
+        The layers approximate but are not the geometric medial axis or a
+        topological skeleton. Python port of the MATLAB ``meshLayers``
+        function. Each iteration of layer ``iL`` produces:
 
         - ``OV[iL]``: outer ring of vertices bounding the layer's outer side.
         - ``OE[iL]``: elements adjacent to the boundary edges of ``OV[iL]``.
@@ -1531,10 +1473,10 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             seed_boundary_kinds: When not None, layer-0 seeds only from edges whose
                 both vertices belong to boundary segments with matching ``kind``.
-                ``None`` uses all boundary edges (default, MATLAB-parity). (#129)
+                ``None`` uses all boundary edges (default, MATLAB-parity).
             seed_ibtypes: When not None, layer-0 seeds only from edges whose both
                 vertices belong to segments with matching IBTYPE. Combined with
-                ``seed_boundary_kinds`` via intersection. (#129)
+                ``seed_boundary_kinds`` via intersection.
         """
         if _tick is None:
             # Private progress line (spec 008 FR-8..FR-14): re-enter once with a tick callback.
@@ -1640,12 +1582,10 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def peel_layers(self, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None,
                     *, _progress=None) -> dict:
-        """Recompute the mesh's onion-peel layer decomposition (public entry).
+        """Recompute the layers from the boundary inward.
 
-        Iteratively peels boundary elements inward, recording each ring as a
-        layer (a discrete level set of the graph-distance-to-boundary). This is
-        the canonical public verb for the layer peel; the medial-axis
-        ``skeletonize`` name is reserved for a distinct future operation.
+        ``seed_boundary_kinds`` and ``seed_ibtypes`` limit the boundary edges
+        that start layer 0, as in the constructor.
 
         Returns
         -------
@@ -1665,9 +1605,9 @@ class CHILmesh(CHILmeshPlotMixin):
 
         Returns:
             Dictionary with outer elements (OE), inner elements (IE),
-            outer vertices (OV), and inner vertices (IV) of the layer. OV and
-            IV are sorted by id, not in order around the ring; see
-            :meth:`paths_on_outer_vertices` for that.
+            outer vertices (OV), inner vertices (IV) and boundary edges
+            (bEdgeIDs) of the layer. OV and IV are sorted by id, not in order
+            around the ring; see :meth:`paths_on_outer_vertices` for that.
         """
         if self.n_layers == 0:
             raise RuntimeError(
@@ -1687,17 +1627,15 @@ class CHILmesh(CHILmeshPlotMixin):
     def paths_on_outer_vertices(self, layer_idx: int) -> List[np.ndarray]:
         """Ordered vertex paths along the outer boundary of a layer.
 
-        Thin wrapper around :func:`chilmesh.layer_paths.paths_on_outer_vertices`.
-        Returns the layer's outer-vertex subgraph as a sequence of closed
-        walks covering every boundary edge, with junction-aware ordering
-        used by downstream layer-based heuristics (Tri2Quad, etc.).
+        Calls :func:`chilmesh.layer_paths.paths_on_outer_vertices`, which
+        describes the closed walks it returns.
         """
         from .layer_paths import paths_on_outer_vertices
         return paths_on_outer_vertices(self, layer_idx)
 
     def element_quality( self, metric: str = "aspect_ratio", elem_ids: Opt[Union[int, List[int], np.ndarray]] = None ) -> np.ndarray:
         """
-        Compute element quality metric for elements in the mesh.
+        Compute a quality metric per element.
 
         Supported metrics:
             aspect_ratio (default): 2 * inradius / circumradius, range [0, 1].
@@ -1709,7 +1647,7 @@ class CHILmesh(CHILmeshPlotMixin):
         A quad is scored on all four vertices, as ``chilmesh.element_quality``
         does: ``aspect_ratio`` is the lower value of triangles (v0, v1, v2) and
         (v0, v2, v3); the angle metrics use the four corner angles, each in
-        [0, pi]. Before 2.0.0 a quad was scored as the triangle (v0, v1, v2). (#344)
+        [0, pi].
 
         Parameters:
             metric: Quality metric to compute. One of 'aspect_ratio', 'min_angle', 'max_angle'.
@@ -1816,19 +1754,20 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def elem_quality(self, elem_ids=None, quality_type='skew', *, _progress=None, _tick=None) -> Tuple[np.ndarray, np.ndarray, dict]:
         """
-        Calculate the quality of mesh elements.
+        Calculate the angular skewness quality of elements: 1 when every angle is
+        ideal (60 degrees in a triangle, 90 in a quad), 0 when degenerate.
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
                 If None, all elements are evaluated.
             quality_type: Type of quality metric to use.
-                'skew', 'skewness', 'angular skewness': Measures deviation from ideal angles
+                'skew', 'skewness' and 'angular skewness' are the same metric.
 
         Returns:
             Tuple of (Quality, Angles, stats) where:
-            - Quality: Array of quality measurements for each element; 0 for
-              one that crosses itself, is inverted, has no area or repeats a corner
-            - Angles: Array of interior angles for each element
+            - Quality: One value per element; 0 for one that crosses itself, is
+              inverted, has no area or repeats a corner
+            - Angles: Interior angles in degrees, see :meth:`interior_angles`
             - stats: Dict with mean, median, min, max, std
         """
         if elem_ids is None:
@@ -1903,9 +1842,8 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Load a mesh from a Gmsh ASCII .msh file.
 
-        Supports both format 2.2 and 4.1. Parses nodes and elements, supporting
-        triangular and quadrilateral elements only. Mixed-element meshes use
-        the padded-triangle convention in a 4-column array.
+        Reads format 2.2 and 4.1, triangles and quads only. In a mixed mesh
+        triangles are padded to 4 columns.
 
         Parameters:
             full_file_name: Path to the .msh file
@@ -1934,8 +1872,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Export the current mesh to Gmsh ASCII .msh format.
 
-        Supports format versions 2.2 and 4.1. Triangles in mixed-element meshes
-        (padded convention) are written as 3-node triangles; quads as 4-node quads.
+        Padded triangles of a mixed mesh are written as 3-node triangles.
 
         Parameters:
             filename: Path to save the file
@@ -1951,8 +1888,6 @@ class CHILmesh(CHILmeshPlotMixin):
 
         Raises:
             ValueError: If version is not "2.2" or "4.1".
-
-        Tested by: tests/test_gmsh_io.py.
         """
         from . import gmsh_io
 
@@ -2013,9 +1948,8 @@ class CHILmesh(CHILmeshPlotMixin):
                 written.
 
         Note:
-            The boundary block was checked only by CHILmesh's own reader round
-            trip, not by SCHISM; no SCHISM reader is installed in the
-            development environment.
+            The boundary block was checked by a round trip through CHILmesh's
+            own reader, not by SCHISM.
 
         Example:
             >>> import os, tempfile
@@ -2027,8 +1961,6 @@ class CHILmesh(CHILmeshPlotMixin):
             (False, True)
             >>> CHILmesh.read_from_gr3(p).n_elems == mesh.n_elems
             True
-
-        Tested by: tests/test_gr3_io.py.
         """
         from . import gr3_io
 
@@ -2121,19 +2053,15 @@ class CHILmesh(CHILmeshPlotMixin):
                 :class:`~chilmesh.fort14_io.Fort14Report` listing what this
                 write left missing, defaulted or dropped (see
                 :func:`write_fort14`). Default False leaves the attribute
-                unchanged; the file is the same either way. (#311)
+                unchanged; the file is the same either way.
 
         Returns:
             ``True`` on success.
 
         Note:
-            Prior to 0.1.1 this method recursed into itself instead of
-            delegating to the module-level ``write_fort14`` writer (B1).
-            A write is read-only on the mesh: a custom ``grid_name`` applies
-            to the OUTPUT header only and never mutates ``self`` — mutating a
-            shared/cached instance poisoned later tests (xdist-ordering flake).
+            A custom ``grid_name`` goes to the file header only; the mesh keeps
+            its own name.
 
-        Note:
             Node and element ids are written as 1..N in mesh order. A mesh read
             from a file with sparse or non-sequential ids keeps the file ids in
             ``source_node_ids`` / ``source_element_ids``, but this writer does
@@ -2187,8 +2115,6 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Calculate interior angles of mesh elements.
 
-        Angles come from ``atan2(cross, dot)``, so they stay accurate near 180
-        degrees (``arccos`` is ill-conditioned there).
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
@@ -2241,11 +2167,9 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def smooth(self, n_iter: int = 5, weight: float = 0.5, fixed_boundary: bool = True) -> None:
         """
-        Apply Laplacian smoothing to the mesh (in-place).
+        Apply Laplacian smoothing to the mesh, in place.
 
-        This method moves each interior vertex toward the average of its
-        neighbors, optionally fixing boundary vertices. It modifies
-        ``self.points`` in-place.
+        Each vertex that is not fixed moves toward the average of its neighbors.
 
         Parameters:
             n_iter: Number of smoothing iterations (default: 5).
@@ -2292,10 +2216,10 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def smooth_mesh(self, method: str, acknowledge_change: bool=False, *, sdf=None, size_fn=None, **kwargs) -> np.ndarray:
         """
-        Perform mesh smoothing using a modified FEM-based approach.
+        Smooth the mesh in place with the chosen method and return the new points.
 
         Parameters:
-            method: Smoothing method ('FEM','angle-based','sdf')
+            method: 'fem', 'angle-based' or 'sdf' (upper or lower case)
                 'fem' / 'angle-based': size-blind by default. When ``size_fn`` is
                 given it is forwarded to ``direct_smoother`` /
                 ``angle_based_smoother``, which then pull nodes toward edge
@@ -2304,7 +2228,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 function (ADMESH warm-start). Requires sdf=<callable>; triangle-only;
                 rebuilds the mesh (geometry + topology). Depths are interpolated;
                 boundary segments are kept. Extra keywords go to the optimizer.
-            acknowledge_change: If True, acknowledges the change in the mesh
+            acknowledge_change: Must be True.
         """
         assert acknowledge_change, "acknowledge_change must be True to change mesh -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
         self._refuse_date_line("smoothing")
@@ -2407,7 +2331,8 @@ class CHILmesh(CHILmeshPlotMixin):
         drives each sector angle toward the equiangular target 2pi/m. Deficit
         is clamped to +/-pi/3 to prevent overshoot in near-degenerate sectors.
         Updates are Gauss-Seidel and accepted only when the local minimum-quality
-        metric strictly improves, guaranteeing monotone quality growth.
+        metric strictly improves. The mesh is not changed; the new points are
+        returned.
 
         Parameters:
             n_iter: Maximum number of passes over all interior vertices
@@ -2417,23 +2342,15 @@ class CHILmesh(CHILmeshPlotMixin):
                 ``(K, 2)`` array and returning ``(K,)`` positive target edge
                 lengths (same convention as ``size_fn`` of
                 ``admesh_warmstart.optimize_with_admesh_truss``). ``None``
-                (default) runs the unchanged size-blind algorithm.
+                (default) ignores size.
 
                 When given, ``h`` is evaluated once at the input vertices and
-                every move gets a second term, an edge-length correction of
-                strength ``beta = 1`` (class constant ``_SIZE_PULL_BETA``, applied with the
-                same ``omega`` as the angle term):
+                every move gets a second term, scaled by ``omega`` and the class
+                constant ``_SIZE_PULL_BETA`` (1):
                 ``mean_j (|d_j| - h_vj) * d_j / |d_j|`` with ``d_j = p_j - p_v``
-                and ``h_vj = (h_v + h_j) / 2``. Why: an edge longer than its
-                target pulls the node toward that neighbour and a shorter edge
-                pushes it away, so the term vanishes when edges already match
-                ``h`` (the angle term alone only equalizes angles and says
-                nothing about edge length). The acceptance rule is relaxed
-                by one case: a move is kept when it strictly improves the local
-                minimum quality, or when the resulting quality is positive (no
-                inversion) and not lower than before, since a size-driven move
-                often leaves the worst element unchanged. Boundary nodes stay
-                fixed.
+                and ``h_vj = (h_v + h_j) / 2``. A move is then also kept when
+                the local minimum quality stays positive (no inversion) and is
+                not lower than before. Boundary nodes stay fixed.
 
         Reference:
             Zhou, M., & Shimada, K. (2000).
@@ -2631,7 +2548,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """Trial displacement for vertex ``v`` in ``angle_based_smoother``, or None if negligible.
 
         Without a size field this is the angle correction alone (and the 1e-14
-        skip test uses the correction, as before). With one, the step adds a pull
+        skip test uses the correction). With one, the step adds a pull
         along the ring edges so that each edge approaches its target length.
         """
         step = omega * correction / m_ring
@@ -2770,14 +2687,8 @@ class CHILmesh(CHILmeshPlotMixin):
         Laplacian stiffness block plus the load ``b_a = -k h u_ab``,
         ``b_b = +k h u_ab``.
 
-        Why rest-length springs, not weights alone (measured, #197): the
-        Balendran and Q4 element energies are scale-free, so scaling element
-        blocks by 1/h leaves each element's own optimum (equilateral / square)
-        intact and moves nodes almost nowhere; a bare 1/h-weighted Laplacian
-        pulls nodes to weighted centroids and degrades a mesh whose edges
-        already match ``h``. With rest vectors the input is a fixed point of the
-        spring term whenever its edge lengths equal ``h``, so the term resists
-        only the size erosion caused by the shape stiffness.
+        The input is a fixed point of the spring term when its edge lengths
+        equal ``h``.
 
         Returns ``(rows, cols, data, load)`` with ``load`` of shape ``(2n,)``.
         """
@@ -2826,11 +2737,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
     @staticmethod
     def _solve_pinned_penalty(K, F: np.ndarray, p: np.ndarray, pinned: set, kinf) -> np.ndarray:
-        """Penalty (large-stiffness) Dirichlet enforcement, solved with spsolve.
-
-        Byte-identical to the prior shared-penalty path; spsolve handles the
-        resulting ill-conditioning via exact LU.
-        """
+        """Penalty (large-stiffness) Dirichlet enforcement, solved with spsolve."""
         for v in pinned:
             F[2*v:2*v+2] = kinf * p[v]
             K[2*v, 2*v] = kinf
@@ -2840,14 +2747,11 @@ class CHILmesh(CHILmeshPlotMixin):
     @staticmethod
     def _solve_pinned_minres(K, F: np.ndarray, p: np.ndarray, pinned: set, n: int,
                              tol: float, maxiter: Opt[int]) -> np.ndarray:
-        """Dirichlet-eliminated, Jacobi-preconditioned MINRES solve (#168 follow-up).
+        """Dirichlet-eliminated, Jacobi-preconditioned MINRES solve.
 
-        Rather than the kinf penalty (which gives K a ~1e12 condition number and
-        makes MINRES' residual stop converge to a different solution than spsolve
-        at scale), remove the pinned DOFs and solve the well-conditioned reduced
-        system K_ff x_f = -K_fp x_p. Pinned coords are known (= original
-        positions), so the free-DOF MINRES converges to the true Dirichlet
-        solution while staying matrix-free (no LU fill-in, no OOM at WNAT scale).
+        Removes the pinned DOFs and solves the reduced system
+        K_ff x_f = -K_fp x_p. The kinf penalty is not used: it gives K a ~1e12
+        condition number, and MINRES then stops at another solution than spsolve.
         """
         from scipy.sparse import diags
         from scipy.sparse.linalg import minres
@@ -2908,55 +2812,40 @@ class CHILmesh(CHILmeshPlotMixin):
                         maxiter: int | None = None,
                         size_fn: Opt[Callable[[np.ndarray], np.ndarray]] = None) -> np.ndarray:
         """
-        Perform direct (non-iterative) FEM smoothing with fixed boundary nodes.
-        Supports triangle, quad, and mixed-element meshes.
+        FEM smoothing in one linear solve, with fixed boundary nodes.
+        Works on triangle, quad, and mixed-element meshes. The mesh is not
+        changed; the new points are returned.
 
         Triangles use the Balendran rotation-based stiffness (equilateral target);
         quads use the Q4 bilinear Laplacian (square target).
 
-        Interior RHS F = 0 per Balendran/MATLAB FEMSmooth.m — only boundary
-        pinning terms are non-zero. (#173 fix: removed incorrect
-        _compute_angle_based_forces call from interior RHS.)
-
-        Note (size-field behavior, #168, #197): by default this smoother is
-        **isotropic**. The Balendran stiffness targets a uniform equilateral
-        triangle (60 deg) / square quad (90 deg) and takes **no size-field
-        input** — it equalizes element *shape*, not *size*. Applied to a graded
-        mesh it grows fine (e.g. coastal) edges and shrinks coarse (offshore)
-        edges, eroding the original sizing. Pass ``size_fn`` to make it
-        size-aware.
+        By default the smoother equalizes element shape and ignores size. On a
+        graded mesh it grows fine (e.g. coastal) edges and shrinks coarse
+        (offshore) edges. Pass ``size_fn`` to keep the sizing.
 
         Parameters:
             kinf: Large stiffness value for fixed (pinned) vertices.
             freeze_quad_nodes: When True, pin every vertex that is a corner of any
                 quad element in addition to the boundary.
-            solver: Linear solver choice. 'direct' (default) uses scipy spsolve (dense LU);
-                'iterative' or 'minres' uses a Jacobi-preconditioned MINRES Krylov solve
-                with far lower peak memory for large meshes (#168). The iterative path
-                eliminates pinned DOFs (Dirichlet reduction) so it converges to the same
-                solution as the direct path (parity ~1e-4 absolute at WNAT scale).
+            solver: 'direct' (default) uses scipy spsolve (sparse LU); 'iterative' or
+                'minres' uses a Jacobi-preconditioned MINRES solve with lower peak
+                memory for large meshes. Both give the same solution (within ~1e-4
+                absolute on the WNAT mesh).
             tol: Convergence tolerance for the iterative solver (ignored if solver='direct').
             maxiter: Iteration cap for the iterative solver; None uses scipy default.
             size_fn: Optional size function ``size_fn(points) -> h`` taking an
                 ``(K, 2)`` array of coordinates and returning ``(K,)`` positive
                 target edge lengths (same convention as ``size_fn`` of
                 ``admesh_warmstart.optimize_with_admesh_truss``). ``None``
-                (default) runs the unchanged size-blind algorithm.
+                (default) ignores size.
 
-                When given, a rest-length spring is added on every edge:
-                stiffness ``k = h_ref / h(mid)``, rest vector ``h(mid)`` along
-                the input edge direction (see ``_size_spring_stiffness``), all
-                evaluated once on the input geometry, so the result is still
-                one linear solve. Why: the Balendran / Q4 shape energy is
-                scale-free and shrinks or grows edges toward uniform size,
-                while the springs hold each edge near ``h``; the input is a
-                fixed point of the spring term when its edges already equal
-                ``h``. The shape and size terms compromise (the spring strength
-                is the class constant ``_SIZE_SPRING_ALPHA``). If the full
-                step would invert an element it is backtracked (halved) until
-                no element that was valid on input is inverted. The boundary
-                stays pinned. Works with both ``solver`` choices and on tri,
-                quad and mixed meshes.
+                When given, a spring on every edge holds its length near ``h``,
+                evaluated once at the edge midpoints of the input mesh. Its
+                strength is the class constant ``_SIZE_SPRING_ALPHA``. If the
+                full step would invert an element it is halved until no element
+                that was valid on input is inverted. The boundary stays pinned.
+                Works with both ``solver`` choices and on tri, quad and mixed
+                meshes.
 
         Reference:
             Balendran, B. (1999).
@@ -3028,9 +2917,6 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Get boundary edge IDs for advancing-front mesh generation.
 
-        Returns edge IDs on the current mesh boundary, suitable for placing
-        new elements during advancing-front generation.
-
         Returns:
             List of boundary edge IDs (sorted)
 
@@ -3050,11 +2936,9 @@ class CHILmesh(CHILmeshPlotMixin):
         self, vertices: List[int], elem_type: str = "tri"
     ) -> int:
         """
-        Add element to mesh during advancing-front generation.
+        Add one triangle or quad to the mesh and rebuild all adjacencies.
 
-        Adds a single element (triangle or quad) to the mesh and updates all
-        adjacency structures. This is the primary method for MADMESHR advancing-front
-        generation. Elements are added in order; mesh is valid after each call.
+        The layers are cleared.
 
         Parameters:
             vertices: Vertex indices for new element
@@ -3066,8 +2950,9 @@ class CHILmesh(CHILmeshPlotMixin):
             ID of newly added element
 
         Raises:
-            ValueError: If vertices out of range or elem_type invalid
-            RuntimeError: If adjacency update fails
+            ValueError: If a vertex is out of range, ``elem_type`` is invalid or
+                does not match the number of vertices, or a quad is added to a
+                3-column (triangle-only) table
 
         Complexity:
             Time: O(n_elems): each call copies the element table and rebuilds all
@@ -3118,17 +3003,17 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def remove_boundary_loop(self, edge_ids: List[int]) -> None:
         """
-        Remove boundary loop elements (residual closure).
+        Remove the elements adjacent to the given boundary edges.
 
-        Removes elements adjacent to the specified boundary edges. Used in
-        advancing-front generation to discard the residual boundary loop
-        when it shrinks to ≤4 vertices.
+        Used in advancing-front generation to discard the residual boundary loop
+        when it shrinks to ≤4 vertices. Element IDs are renumbered and the
+        layers are cleared.
 
         Parameters:
-            edge_ids: List of boundary edge IDs to remove adjacent elements
+            edge_ids: List of boundary edge IDs. Interior edges are ignored.
 
         Raises:
-            ValueError: If any edge_id is out of range or not a boundary edge
+            ValueError: If any edge_id is out of range
 
         Complexity:
             Time: O(m + n) where m = number of edges, n = mesh size
@@ -3177,10 +3062,9 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def pinch_points(self, width_threshold: float = 0.5) -> List[int]:
         """
-        Identify bottleneck vertices (pinch points) in the mesh.
+        Find vertices whose shortest edge is much shorter than their longest.
 
-        Detects vertices where the local mesh width drops below a threshold.
-        Useful for domain splitting in advancing-front generation.
+        Used for domain splitting in advancing-front generation.
 
         Parameters:
             width_threshold: Relative width threshold [0, 1]
@@ -3188,7 +3072,7 @@ class CHILmesh(CHILmeshPlotMixin):
                   are considered pinch points
 
         Returns:
-            List of vertex IDs identified as pinch points (sorted)
+            Sorted list of vertex IDs
 
         Complexity:
             Time: O(n_verts * avg_degree)
@@ -3227,17 +3111,14 @@ class CHILmesh(CHILmeshPlotMixin):
         return sorted(pinches)
 
     def copy( self ) -> "CHILmesh":
-        """ Returns: a deep copy of the  new CHILmesh object with the same properties."""
+        """Return a deep copy of the mesh."""
         return deepcopy(self)
 
     def admesh_metadata(self) -> dict:
         """
-        Return a metadata dictionary compatible with the Valence catalog schema.
+        Return the fields Valence expects from a mesh record.
 
-        The returned dict contains all fields that Valence expects from a
-        mesh record: node count, element count, element type, and bounding box.
-        Designed to be callable on a ``compute_layers=False`` mesh for fast bulk
-        loading.
+        Works on a mesh loaded with ``compute_layers=False``.
 
         Returns:
             dict with keys:
@@ -3271,12 +3152,11 @@ class CHILmesh(CHILmeshPlotMixin):
     @classmethod
     def from_admesh_domain(cls, record: object, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
         """
-        Construct a CHILmesh from an Valence catalog record.
+        Construct a CHILmesh from a Valence catalog record.
 
-        The catalog record is duck-typed: any object with ``connectivity``
-        (ndarray, n_elems × 3|4) and ``points`` (ndarray, n_verts × 2|3)
-        attributes qualifies. This avoids a hard dependency on the
-        ``valence_domains`` package — consumers can pass any compatible object.
+        The record can be any object with ``connectivity`` (ndarray,
+        n_elems × 3|4) and ``points`` (ndarray, n_verts × 2|3) attributes; the
+        ``valence_domains`` package is not needed.
 
         Alternatively, a record that names a mesh file is read with the
         matching reader. The file is ``record.path`` when that exists, else
@@ -3291,7 +3171,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 or with ``.path`` or ``.filename`` for file-based loading.
                 Optionally ``.grid_name`` (str) for naming the mesh.
             compute_layers: If False, skip layerization for fast init.
-            compute_adjacencies: Forwarded to the file reader / constructor. (#192)
+            compute_adjacencies: Forwarded to the file reader / constructor.
 
         Returns:
             A CHILmesh instance.
@@ -3405,13 +3285,13 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             filename: Input file path.
             compute_layers: If False, skip layerization for fast init.
-            compute_adjacencies: Forwarded to the reader. (#192)
+            compute_adjacencies: Forwarded to the reader.
             limits: ``chil_io.ChilLimits`` for a `.chil` file; ignored otherwise.
             strict: Forwarded to ``read_from_fort14`` (`.14`, `.fort14`) and
                 ``read_from_2dm`` (`.2dm`); ignored for `.chil`, `.gr3` and
                 `.nc`, which are always strict. Default True raises on a short
-                element row or a non-integer node id; False reads the old
-                lossy way and warns. (#364)
+                element row or a non-integer node id; False pads or truncates
+                them and warns.
 
         Returns:
             A CHILmesh instance.
@@ -3453,7 +3333,7 @@ class CHILmesh(CHILmeshPlotMixin):
     def write_to_2dm(self, filename: str, *, nodestrings: bool = True) -> None:
         """Write mesh to SMS 2dm format.
 
-        Serializes node coordinates (ND), element connectivity (E3T/E4Q) and,
+        Writes node coordinates (ND), element connectivity (E3T/E4Q) and,
         when ``nodestrings`` is true, one ``NS`` card group per boundary
         segment in ``boundary_segments``. Node order is kept and the last node
         of each string is negative (SMS convention). Meshes without boundary
@@ -3475,8 +3355,6 @@ class CHILmesh(CHILmeshPlotMixin):
             (True, True)
 
         Raises ``ValueError`` if a coordinate or depth is NaN or infinite.
-
-        Tested by: tests/test_2dm_nodestrings.py::test_tri_nodestrings_roundtrip.
         """
         segs = (getattr(self, 'boundary_segments', None) or []) if nodestrings else []
         conn = live_connectivity(self.connectivity_list, "2dm write")
@@ -3513,15 +3391,15 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             filename: Path to the 2dm file.
             compute_layers: If False, skip layerization for fast init.
-            compute_adjacencies: See :meth:`read_from_fort14`. (#192)
+            compute_adjacencies: See :meth:`read_from_fort14`.
             strict: If True (default), an ``E3T`` or ``E4Q`` card with fewer
                 than 3 or 4 node ids, a node id that is not an integer on an
                 element card, or a numeric but non-integer token on an ``NS``
                 card raises ``ValueError`` naming the line. Integer-valued
-                forms (``3.0``, ``1e0``) are accepted. If False, the old
-                lossy read is kept (short cards pad, ``1.9`` reads 1) and one
+                forms (``3.0``, ``1e0``) are accepted. If False, short cards
+                are padded, ``1.9`` reads 1, and one
                 :class:`~chilmesh.fort14_io.LenientParseWarning` names the
-                first defect. (#364)
+                first defect.
 
         Node ids need not run 1..N. Elements and ``NS`` strings are remapped
         through the ids in file order; when the ids are not 1..N the file ids
@@ -3684,26 +3562,22 @@ class CHILmesh(CHILmeshPlotMixin):
                 (default) tracks ``compute_layers``; set True with
                 ``compute_layers=False`` for a fast adjacency-only load, or
                 False with ``compute_layers=False`` for a bare conn+pts mesh.
-                Forced True when ``compute_layers=True``. (#192)
+                Forced True when ``compute_layers=True``.
             report: If True, also set ``mesh.last_fort14_report`` to a
                 :class:`~chilmesh.fort14_io.Fort14Report` listing missing,
                 defaulted and dropped fields per block, ``IBTYPEE`` first.
-                The return value is unchanged. Default False sets nothing.
-                The report covers reads only: it says what this reader
-                missed, defaulted or dropped, and nothing about what a
-                write would emit. (#311)
+                Default False sets nothing.
             strict: If True (default), an element row that lists fewer node
                 ids than it declares, or a node id that is not an integer,
                 raises :class:`~chilmesh.fort14_io.Fort14ParseError` naming
                 the line and element. Integer-valued float forms (``3.0``,
                 ``1e0``) are accepted, tokens after the declared node count
                 are ignored, and the arity is not limited to 3 or 4. If
-                False, the old lossy read is kept (a short row is padded,
-                ``1.9`` reads 1) and one
+                False, a short row is padded, ``1.9`` reads 1, and one
                 :class:`~chilmesh.fort14_io.LenientParseWarning` names the
                 first defect; a clean file warns nothing. A fractional IBTYPE
                 or IBTYPEE token reads as ``None`` with a ``UserWarning`` when
-                strict, and truncates when not. (#364)
+                strict, and truncates when not.
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
@@ -3767,9 +3641,9 @@ class CHILmesh(CHILmeshPlotMixin):
     ) -> "CHILmesh":
         """Build a mesh from the lines of a fort.14 file (private).
 
-        ``notes=None`` is the strict read (#364). A list selects the lenient
+        ``notes=None`` is the strict read. A list selects the lenient
         read and collects the defects it tolerates. With ``_warn_path`` set, a
-        boundary block that ends early warns once, naming that path (#364).
+        boundary block that ends early warns once, naming that path.
         """
         path = "fort.14" if _warn_path is None else _warn_path
         level = None if _warn_path is None else _stacklevel
@@ -4008,7 +3882,7 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
     ids_out : list, optional
         Receives the element ids in file order.
     notes : list, optional
-        ``None`` (default) is the strict read (#364). A list selects the
+        ``None`` (default) is the strict read. A list selects the
         lenient read: a short row is padded and a fractional id truncated as
         before, and each defect is appended to ``notes``.
 
@@ -4137,7 +4011,7 @@ def _quad_corners_ok(px, py) -> bool:
 
     Corner ``k`` passes when ``cross(p[k+1]-p[k], p[k-1]-p[k]) >
     _SJ_MIN * |u| * |w|``. Catches reflex ("dart") quads that two positive
-    diagonal triangles miss. (#306)
+    diagonal triangles miss.
     """
     for k in range(4):
         ux = px[(k + 1) % 4] - px[k]; uy = py[(k + 1) % 4] - py[k]
@@ -4195,7 +4069,7 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
     meshes have none. A block that ends early keeps the segments read so far;
     ``_check_boundary_block`` reports it. A row that is not a number raises
     ``Fort14ParseError`` with the line number. With ``notes`` (``strict=False``)
-    it warns, and the segments before it are kept (#346). ``stacklevel`` counts
+    it warns, and the segments before it are kept. ``stacklevel`` counts
     from the caller of this helper.
 
     Returns
@@ -4273,8 +4147,7 @@ def _fort14_warn_loss(findings, label: str, stacklevel: int) -> None:
 def _write_fort14_boundaries(f, mesh) -> list:
     """Write the NOPE/NBOU block to the open file ``f``; return the loss findings.
 
-    Always emitted — a canonical fort.14 carries the trailing block even with
-    zero open/flow segments (written 0/0/0/0). (#216)
+    The block is always written, as 0/0/0/0 without open or flow segments.
 
     Barrier flow segments lose their back nodes, heights and coefficients, and
     ``nodestring`` segments are dropped. The writer does not warn: it returns
@@ -4317,7 +4190,7 @@ _PROGRESS_CHUNK = 20000
 
 
 def _fort14_write_report(mesh):
-    """Field report for a fort.14 write of ``mesh`` (#311).
+    """Field report for a fort.14 write of ``mesh``.
 
     Lists what the file will not carry or carries by default. ``index`` holds
     positions in ``mesh.boundary_segments``. ``IBTYPEE`` comes first, as in
@@ -4383,27 +4256,24 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = Fa
             name or boundary block, and dropped file ids, barrier columns and
             nodestring segments; ``index`` holds positions in
             ``mesh.boundary_segments``. The report does not replace the
-            ``UserWarning``. Default False: the attribute is not touched and
-            the file is byte-identical. (#311)
+            ``UserWarning``. Default False: the attribute is not touched. The
+            file is the same either way.
 
     Returns:
-        ``True`` on success. (#216)
+        ``True`` on success.
 
     Raises:
         ValueError: a coordinate or depth is NaN or infinite. No file is written.
 
     Notes:
-        Node, element, and boundary records (NOPE/NBOU) are written. The
-        trailing NOPE/NBOU boundary block is **always** emitted — a canonical
-        ADCIRC fort.14 carries it even when the mesh has zero boundary
-        segments (written as ``0``/``0``/``0``/``0``). Open and plain flow
+        The NOPE/NBOU boundary block is always written, as
+        ``0``/``0``/``0``/``0`` when the mesh has no segments. Open and plain flow
         segments on ``mesh.boundary_segments`` keep their node lists and
         ibtype. The write is not lossless for barrier flow segments (ibtype 3,
         13, 23, 4, 24, 64, 5, 25): the back nodes, heights and coefficients
         are not written. ``nodestring`` segments are dropped. Both emit a
         ``UserWarning`` (``ValueError`` with ``strict=True``). Use
         ``fort14_io.read_fort14_raw`` / ``write_fort14_raw`` to keep them.
-        (#216)
 
     Example:
         >>> write_fort14(mesh, "output.14")

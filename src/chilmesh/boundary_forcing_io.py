@@ -1,4 +1,4 @@
-"""ADCIRC non-periodic boundary forcing: fort.19, fort.20, and fort.24 (spec 005 US8).
+"""ADCIRC non-periodic boundary forcing: fort.19, fort.20, and fort.24.
 
 fort.19 (elevation) and fort.20 (normal flux) hold a time increment followed by
 one value per matching boundary node per time step, one value per line; text
@@ -7,7 +7,7 @@ fort.24 (self-attraction and earth load tide) holds, per constituent, four
 header lines and one ``node amplitude phase`` line per mesh node.
 
 Matching boundary nodes, taken from ``mesh.boundary_segments`` in file order
-(node order matters because the files carry no node ids):
+(the files carry no node ids):
 
 * fort.19: all ``open`` (elevation-specified) segments.
 * fort.20: ``flow`` segments whose IBTYPE is in :data:`FORT20_IBTYPES`.
@@ -132,8 +132,6 @@ def read_fort19(path, mesh=None, n_nodes: Optional[int] = None) -> BoundaryForci
     >>> s = read_fort19(p, n_nodes=5)
     >>> s.values.shape
     (3, 5)
-
-    Tested by: tests/test_boundary_forcing.py::test_fort19_n_nodes_kwarg, ::test_fort19_with_mesh_counts_open_nodes.
     """
     return _read_forcing(path, mesh, n_nodes, _open_count, "open")
 
@@ -147,8 +145,6 @@ def write_fort19(series: BoundaryForcingSeries, path) -> None:
         >>> write_fort19(BoundaryForcingSeries(3600.0, np.zeros((2, 3))), p)
         >>> read_fort19(p, n_nodes=3).values.shape
         (2, 3)
-
-    Tested by: tests/test_boundary_forcing.py::test_fort19_round_trip.
     """
     _write_forcing(series, path)
 
@@ -167,8 +163,6 @@ def read_fort20(path, mesh=None, n_nodes: Optional[int] = None) -> BoundaryForci
     >>> _ = open(p, "w").write("31536000.0\\n1.5 ! flux\\n2.5\\n")
     >>> read_fort20(p).time_increment
     31536000.0
-
-    Tested by: tests/test_boundary_forcing.py::test_fort20_matching_nodes_use_only_flux_types.
     """
     return _read_forcing(path, mesh, n_nodes, _flux_count, "normal-flow")
 
@@ -182,8 +176,6 @@ def write_fort20(series: BoundaryForcingSeries, path) -> None:
         >>> write_fort20(BoundaryForcingSeries(60.0, np.array([1.0, 2.0])), p)
         >>> read_fort20(p).values.tolist()
         [1.0, 2.0]
-
-    Tested by: tests/test_boundary_forcing.py::test_fort20_round_trip.
     """
     _write_forcing(series, path)
 
@@ -202,8 +194,6 @@ def read_fort24(path, mesh=None) -> List[TidalConstituent]:
     >>> c = read_fort24(p)
     >>> c[0].name, c[0].amp.shape
     ('M2', (2,))
-
-    Tested by: tests/test_boundary_forcing.py::test_fort24_fields.
     """
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         lines = f.read().split("\n")
@@ -258,8 +248,6 @@ def write_fort24(constituents: List[TidalConstituent], path) -> None:
         >>> write_fort24([c], p)
         >>> read_fort24(p)[0].phase.tolist()
         [10.0]
-
-    Tested by: tests/test_boundary_forcing.py::test_fort24_round_trip.
     """
     lines = []
     for c in constituents:

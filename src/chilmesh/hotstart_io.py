@@ -5,8 +5,7 @@ Layout source: ``adcirc/adcirc`` at commit
 ``src/hstart.F`` (``CASE(67,68)``) with ``readBinaryHAHotstart`` in
 ``src/harmonic_analysis.F90``; the write side is ``writeHotstart`` in
 ``src/write_output.F``; the NetCDF side is ``readNetCDFHotstart`` and
-``initNetCDFHotstart`` in ``src/netcdfio.F90``. No ADCIRC source is copied
-here.
+``initNetCDFHotstart`` in ``src/netcdfio.F90``.
 
 Binary form (IHOT 67/68)
 ------------------------
@@ -38,9 +37,8 @@ its record; a REAL(8) fills all 8. Records, in order:
 7. Optional means and variances block: NTSTEPS, then per node ELAV, ELVA
    (when NHAGE) and XVELAV, YVELAV, XVELVA, YVELVA (when NHAGV).
 
-What has been checked against real files (``scripts/check_adcirc_testsuite.py
---stage B4``, files from ``adcirc/adcirc-testsuite``): binary items 1-3, 5 and
-6 without the radiation stress block, and the NetCDF form including its
+Checked against real files from ``adcirc/adcirc-testsuite``: binary items 1-3,
+5 and 6 without the radiation stress block, and the NetCDF form including its
 radiation stress variables and harmonic analysis variables.
 
 Experimental, taken from the source only, with no real file to check against:
@@ -493,8 +491,6 @@ def read_hotstart(path: str | os.PathLike, mesh=None) -> HotStart:
         ((1, 2, 0), 120.0, 4, 3, 1)
         >>> hs.eta2.tolist(), hs.nodecode.tolist(), hs.radiation_stress
         ([0.2, 0.2, 0.2], [1, 1, 1], None)
-
-    Tested by: tests/test_hotstart_io.py.
     """
     with open(path, "rb") as f:
         magic = f.read(8)
