@@ -37,6 +37,7 @@ from scipy.spatial import cKDTree
 import warnings
 from typing import Callable, Optional, Tuple
 from . import CHILmesh
+from . import _date_line
 from ._vendor_admesh_truss import distmesh2d_warmstart
 
 
@@ -480,6 +481,7 @@ def optimize_with_admesh_truss_arrays(
         - Input triangles have non-positive signed area.
         - Boundary points fail the SDF-zero-set check (|sdf(p)| >= sdf_tolerance).
         - Input points fall outside the supplied/inferred bbox.
+        - Triangles cross the date line or lie at a pole.
     ImportError
         If ADMESH cannot be imported.
     RuntimeWarning (emitted, not raised)
@@ -488,6 +490,7 @@ def optimize_with_admesh_truss_arrays(
         - Interior point count below threshold (optimization may have minimal effect).
         - Interior points have sdf > 0 (outside domain).
     """
+    _date_line.refuse_arrays("smoothing", np.asarray(points), np.asarray(triangles))
     # T006-T008: Validate and normalize inputs
     boundary_indices, bbox = _validate_input(
         points, triangles, sdf, boundary_indices, bbox, sdf_tolerance
@@ -605,6 +608,8 @@ def optimize_with_admesh_truss(
             "high-level wrapper requires triangle-only CHILmesh; use "
             "the array form with manual filtering for mixed meshes"
         )
+
+    mesh._refuse_date_line("smoothing")
 
     # T019: Extract boundary indices (FR-002)
     boundary_edge_ids = mesh.boundary_edges()

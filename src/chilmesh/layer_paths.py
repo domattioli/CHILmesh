@@ -42,6 +42,8 @@ from typing import TYPE_CHECKING, Dict, List, Set, Tuple
 
 import numpy as np
 
+from . import _date_line
+
 if TYPE_CHECKING:  # pragma: no cover -- type-only import to avoid circularity
     from .CHILmesh import CHILmesh
 
@@ -75,7 +77,9 @@ def paths_on_outer_vertices(mesh: "CHILmesh", layer_idx: int) -> List[np.ndarray
     if not edge_layer_elems:
         return []
 
-    return _decompose_into_paths(adj, edge_layer_elems, mesh.points)
+    points = mesh.points
+    globe = _date_line.may_cross(points[:, 0]) and mesh._on_globe()
+    return _decompose_into_paths(adj, edge_layer_elems, points, globe)
 
 
 def _build_outer_vertex_subgraph(
@@ -158,6 +162,7 @@ def _decompose_into_paths(
     adj: Dict[int, List[Tuple[int, int]]],
     edge_layer_elems: Dict[int, Set[int]],
     points: np.ndarray,
+    globe: bool = False,
 ) -> List[np.ndarray]:
     """Greedy Eulerian-style decomposition of the outer-vertex subgraph.
 
@@ -176,7 +181,7 @@ def _decompose_into_paths(
         if seed is None:  # pragma: no cover -- guarded by while condition
             break
 
-        path = _walk(seed, adj, edge_layer_elems, visited, points)
+        path = _walk(seed, adj, edge_layer_elems, visited, points, globe)
         if len(path) <= 1:  # pragma: no cover -- pick_seed guarantees degree>0
             break
         paths.append(np.asarray(path, dtype=int))
@@ -227,6 +232,7 @@ def _walk(
     edge_layer_elems: Dict[int, Set[int]],
     visited: Set[int],
     points: np.ndarray,
+    globe: bool = False,
 ) -> List[int]:
     """Walk unvisited edges from ``start`` until closure or dead-end."""
     path: List[int] = [start]
@@ -239,7 +245,7 @@ def _walk(
         if not outgoing:
             break
         nbr, eid = _pick_next(cur, prev_v, prev_edge, outgoing,
-                               edge_layer_elems, points)
+                               edge_layer_elems, points, globe)
         visited.add(eid)
         path.append(nbr)
         prev_v = cur
@@ -250,6 +256,13 @@ def _walk(
     return path
 
 
+def _short_way(d: np.ndarray, globe: bool) -> np.ndarray:
+    """Vector ``d`` between two vertices, the short way across the date line."""
+    if globe and abs(d[0]) > _date_line.POLE_SPAN:
+        d[0] -= np.copysign(360.0, d[0])
+    return d
+
+
 def _pick_next(
     cur: int,
     prev_v: int | None,
@@ -257,6 +270,7 @@ def _pick_next(
     outgoing: List[Tuple[int, int]],
     edge_layer_elems: Dict[int, Set[int]],
     points: np.ndarray,
+    globe: bool = False,
 ) -> Tuple[int, int]:
     """Apply the two-tier heuristic to choose the next edge at ``cur``."""
     if len(outgoing) == 1 or prev_edge is None:
@@ -271,13 +285,13 @@ def _pick_next(
 
     # Heuristic 2: minimise turning angle |∠(prev_v → cur → nbr)|.
     p_cur = points[cur]
-    a = p_cur - points[prev_v]
+    a = _short_way(p_cur - points[prev_v], globe)
     a_norm = float(np.linalg.norm(a))
     if a_norm == 0.0:  # pragma: no cover -- degenerate coincident points
         return candidates[0]
 
     def turning(nbr: int) -> float:
-        b = points[nbr] - p_cur
+        b = _short_way(points[nbr] - p_cur, globe)
         b_norm = float(np.linalg.norm(b))
         if b_norm == 0.0:  # pragma: no cover -- degenerate coincident points
             return np.pi

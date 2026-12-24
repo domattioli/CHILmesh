@@ -25,6 +25,9 @@ class MutableMesh:
     Operations are performed in-place on the wrapped mesh. All operations
     maintain adjacency invariants and element orientation (CCW).
 
+    Edits work in the plane: each one raises ``ValueError`` on a mesh with
+    elements that cross the date line or lie at a pole.
+
     Mixed-element padding: Operations respect quad padding (elem_type==4 means
     quad; elem_type==3 or <4 means triangle or padded quad element).
     """
@@ -42,6 +45,10 @@ class MutableMesh:
         assert self.mesh.connectivity_list.shape[1] in [3, 4]
         assert self.mesh.points.shape[0] == n_verts
         assert self.mesh.points.shape[1] >= 2
+
+    def _refuse_date_line(self) -> None:
+        """Every edit measures raw x and y, so refuse a mesh that crosses the date line or a pole."""
+        self.mesh._refuse_date_line("editing")
 
     def split_triangle(
         self, elem_id: int, point: Opt[np.ndarray] = None
@@ -74,6 +81,7 @@ class MutableMesh:
         RuntimeError
             If point is outside element bounds
         """
+        self._refuse_date_line()
         if elem_id < 0 or elem_id >= self.mesh.n_elems:
             raise IndexError(f"Element {elem_id} out of range [0, {self.mesh.n_elems})")
 
@@ -140,6 +148,7 @@ class MutableMesh:
             If ``at`` is not in (0, 1), ``(u, v)`` is not an edge, the edge is
             on the boundary, or either incident element is not a triangle.
         """
+        self._refuse_date_line()
         if not (0.0 < at < 1.0):
             raise ValueError(f"at={at} must be in the open interval (0, 1)")
 
@@ -210,6 +219,7 @@ class MutableMesh:
             interior (two incident triangles), or the incident element is not a
             triangle.
         """
+        self._refuse_date_line()
         if not (0.0 < at < 1.0):
             raise ValueError(f"at={at} must be in the open interval (0, 1)")
 
@@ -307,6 +317,7 @@ class MutableMesh:
             If the two triangles form a concave quad, or the swap would
             violate another invariant
         """
+        self._refuse_date_line()
         if edge_id < 0 or edge_id >= self.mesh.n_edges:
             raise IndexError(f"Edge {edge_id} out of range [0, {self.mesh.n_edges})")
 
@@ -374,6 +385,7 @@ class MutableMesh:
             If merging an element with itself, if the elements are not
             adjacent, or if either element is not a triangle.
         """
+        self._refuse_date_line()
         if elem_a == elem_b:
             raise ValueError("Cannot merge element with itself")
 
@@ -428,6 +440,7 @@ class MutableMesh:
             If the cavity cannot be fan re-triangulated without producing a
             non-positive-area element.
         """
+        self._refuse_date_line()
         if vert_id < 0 or vert_id >= self.mesh.n_verts:
             raise IndexError(f"Vertex {vert_id} out of range [0, {self.mesh.n_verts})")
 
@@ -523,6 +536,7 @@ class MutableMesh:
             If the collapse would invert any incident element (signed-area sign
             flip); no mutation is applied in that case.
         """
+        self._refuse_date_line()
         if edge_id < 0 or edge_id >= self.mesh.n_edges:
             raise IndexError(f"Edge {edge_id} out of range [0, {self.mesh.n_edges})")
 
@@ -629,6 +643,7 @@ class MutableMesh:
         RuntimeError
             If the move would invert any incident element; no mutation applied.
         """
+        self._refuse_date_line()
         if vert_id < 0 or vert_id >= self.mesh.n_verts:
             raise IndexError(f"Vertex {vert_id} out of range [0, {self.mesh.n_verts})")
 
@@ -685,6 +700,7 @@ class MutableMesh:
         RuntimeError
             If a provided split point is outside its element; full rollback.
         """
+        self._refuse_date_line()
         elem_ids = np.asarray(elem_ids, dtype=int).ravel()
         snap = self._snapshot()
         new_ids_all: list = []
@@ -747,6 +763,7 @@ class MutableMesh:
         int
             Total number of edges swapped.
         """
+        self._refuse_date_line()
         n_swapped = 0
         for _ in range(max_passes):
             swapped_this_pass = 0
@@ -1409,6 +1426,7 @@ class MutableMesh:
             If no valid triangulation is found, for example when the point is
             in a concave quad. The mesh is unchanged in that case.
         """
+        self._refuse_date_line()
         point = np.asarray(point, dtype=float)[:2]
         elem_id = int(self.mesh.find_element(point))
         if elem_id == -1:

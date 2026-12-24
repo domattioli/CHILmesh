@@ -7,6 +7,9 @@ import numpy as np
 from matplotlib.path import Path
 from scipy.spatial import cKDTree
 
+from . import _date_line
+from .quality import broken_corners
+
 
 def _cross(a, b):
     return float(a[0] * b[1] - a[1] * b[0])
@@ -18,6 +21,7 @@ def _area(p):
 
 def _input(mesh_or_points, elements=None):
     if elements is None:
+        if hasattr(mesh_or_points, '_refuse_date_line'): mesh_or_points._refuse_date_line('scoring')
         points = np.asarray(mesh_or_points.points, dtype=float)[:, :2]
         rows = mesh_or_points.connectivity_list
         elements = [list(dict.fromkeys(map(int, row))) for row in rows]
@@ -28,6 +32,9 @@ def _input(mesh_or_points, elements=None):
         raise ValueError('points must be a finite (N, 2) array')
     if any(len(e) not in (3, 4) or len(set(e)) != len(e) or min(e) < 0 or max(e) >= len(points) for e in elements):
         raise ValueError('elements must contain three or four distinct valid vertex indices')
+    if elements:
+        # Coverage and overlap need the whole mesh in one plane.
+        _date_line.refuse_arrays('scoring', points, np.array([e if len(e) == 4 else e + e[:1] for e in elements]))
     return points, elements
 
 
@@ -148,6 +155,16 @@ class ScoreSheet:
 
 
 def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, tol=None):
+    """Score every element of a plane mesh, find its defects and measure its coverage.
+
+    A broken element (one that crosses itself, is inverted, has no area or
+    repeats a corner) gets ``edge_angle_quality``, ``scaled_jacobian`` and
+    ``stretch`` 0 and is listed under the defect ``inverted``. A valid concave
+    quad keeps its values and is listed under ``nonconvex``.
+
+    Raises ``ValueError`` for a mesh with elements that cross the date line or
+    lie at a pole.
+    """
     points, elements = _input(mesh_or_points, elements)
     polygons = [points[e] for e in elements]
     edges = [np.linalg.norm(p[(i+1)%len(p)]-p[i]) for p in polygons for i in range(len(p))]
@@ -156,11 +173,12 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     if region is not None:
         region = np.asarray(region, dtype=float)
         if region.ndim != 2 or region.shape[1] != 2 or len(region) < 3 or _area(region) <= 0: raise ValueError('region must be a CCW polygon')
+    broken = [bool(broken_corners(p[None])[0]) for p in polygons]
     measures = []; inverted = []; nonconvex = []; edge_count = Counter(); incident = defaultdict(list); neighbors = defaultdict(set)
     for eid, (e, p) in enumerate(zip(elements, polygons)):
         n = len(e); lengths = np.linalg.norm(np.roll(p,-1,axis=0)-p, axis=1); vectors = np.roll(p,-1,axis=0)-p
         signed = _area(p)
-        if signed <= 0: inverted.append(eid)
+        if signed <= 0 or broken[eid]: inverted.append(eid)
         angles = []; jac = []
         for k in range(n):
             a, b = vectors[k], -vectors[k-1]; denom = lengths[k]*lengths[k-1]
@@ -169,7 +187,7 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
             u,v = e[k],e[(k+1)%n]; edge_count[tuple(sorted((u,v)))] += 1; neighbors[u].add(v); neighbors[v].add(u); incident[u].append(eid)
         # Stimpson et al., The Verdict Geometric Quality Library, SAND2007-1751 (2007), triangle and quadrilateral metrics.
         scaled = float(np.clip(min(jac)*(2/math.sqrt(3) if n == 3 else 1), -1, 1))
-        if n == 4 and signed > 0 and scaled <= 0:
+        if n == 4 and not broken[eid] and scaled <= 0:
             nonconvex.append(eid)
         stretch = taper = quality = float('nan')
         if n == 4:
@@ -179,6 +197,10 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
             axis = min(np.linalg.norm(x1),np.linalg.norm(x2)); taper = np.linalg.norm(x12)/axis if axis else float('nan')
             # Folded or inverted quads have no positive edge-angle quality.
             quality = 0.0 if scaled <= 0 else (math.sqrt(stretch*min(angles)/max(angles)) if max(angles) else float('nan'))
+        if broken[eid]:
+            # Self-crossing, inverted, without area or with a repeated corner: no quality in any measure.
+            scaled = 0.0
+            if n == 4: quality = stretch = 0.0
         size = math.sqrt(abs(signed)); target = target_size(np.mean(p,axis=0)) if callable(target_size) else target_size
         if target is not None and (not np.isfinite(target) or target <= 0): raise ValueError('target size must be positive and finite')
         measures.append(dict(edge_angle_quality=quality, scaled_jacobian=scaled, stretch=stretch, taper=taper, min_angle=min(angles), max_angle=max(angles), angles=angles, size=size, size_ratio=size/target if target is not None else float('nan')))

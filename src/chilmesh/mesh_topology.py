@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Dict, Tuple, Optional
 import numpy as np
 
+from . import _date_line
 from ._compact_tables import as_index
 
 
@@ -196,6 +197,24 @@ def _polygon_signed_area(pts: np.ndarray) -> float:
     return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
 
 
+def _tri_pair_on_date_line(points: np.ndarray, tri_a, tri_b) -> bool:
+    """True when two adjacent triangles cross the date line.
+
+    Their shared edge decides, as for a mesh. When both are as wide as the map
+    it cannot, and then their corner order does: counter-clockwise only when the
+    longitudes are read across the line.
+    """
+    rows = np.array([[v for v in dict.fromkeys(map(int, t)) if v >= 0] for t in (tri_a, tri_b)])
+    x, y = points[rows, 0], points[rows, 1]
+    wide = _date_line.crosses(x, y)
+    if wide.all():
+        yes, no = _date_line._votes(points, rows, rows)
+        if yes != no:
+            return yes > no
+        return bool((_date_line._turn(_date_line.unwrap_x(x, y), y) > 0).all() and (_date_line._turn(x, y) < 0).all())
+    return bool(wide.any()) and _date_line.mesh_crosses(points, rows)
+
+
 def quad_from_tri_pair(points: np.ndarray, tri_a: np.ndarray, tri_b: np.ndarray) -> np.ndarray:
     """Pure (non-mutating) quad vertex ordering from two adjacent triangles.
 
@@ -230,7 +249,14 @@ def quad_from_tri_pair(points: np.ndarray, tri_a: np.ndarray, tri_b: np.ndarray)
     - Purity: input arrays are not modified; computation is side-effect-free.
     - Padding detection: trailing -1 or duplicate vertices are filtered.
     - Winding: result guaranteed CCW if input vertex coordinates are CCW-ordered.
+    - Triangles that cross the date line are measured across it. For two
+      triangles that both cross, that needs counter-clockwise input.
     """
+    return _quad_from_tri_pair(points, tri_a, tri_b, None)
+
+
+def _quad_from_tri_pair(points: np.ndarray, tri_a, tri_b, on_date_line) -> np.ndarray:
+    """``quad_from_tri_pair``; ``on_date_line`` is known for a whole mesh, None for a pair alone."""
     # Extract unique valid verts from each triangle (filter -1 and duplicates).
     verts_a = [int(v) for v in tri_a if int(v) >= 0]
     verts_a = sorted(set(verts_a))
@@ -263,7 +289,10 @@ def quad_from_tri_pair(points: np.ndarray, tri_a: np.ndarray, tri_b: np.ndarray)
     quad = np.array([apex_a, s0, apex_b, s1], dtype=np.int64)
 
     # Apply CCW winding correction.
-    signed_area = _polygon_signed_area(points[quad, :2])
+    points = np.asarray(points)
+    if on_date_line is None:
+        on_date_line = _tri_pair_on_date_line(points, tri_a, tri_b)
+    signed_area = _polygon_signed_area(_date_line.corner_xy(points, quad, lambda rows: on_date_line))
     if signed_area < 0:
         quad = np.array([apex_a, s1, apex_b, s0], dtype=np.int64)
 
@@ -299,9 +328,11 @@ def quads_from_tri_pairs(
     if pairs.ndim != 2 or pairs.shape[1] != 2:
         raise ValueError(f"pairs must have shape (n, 2); got {pairs.shape}")
 
+    points, conn = np.asarray(points), np.asarray(conn)
+    on_date_line = _date_line.mesh_crosses(points, conn)
     quads = []
     for elem_a, elem_b in pairs:
-        quad = quad_from_tri_pair(points, conn[elem_a, :], conn[elem_b, :])
+        quad = _quad_from_tri_pair(points, conn[elem_a, :], conn[elem_b, :], on_date_line)
         quads.append(quad)
 
     if len(quads) == 0:
