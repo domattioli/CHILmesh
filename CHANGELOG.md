@@ -4,122 +4,107 @@ All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0] - Unreleased
 
-### Changed
-- **Licence: Apache License 2.0.** It replaces the PolyForm Noncommercial License 1.0.0 and the separate no-AI-training terms (`LICENSE-AI.md`, `docs/AI-USAGE.md`), so commercial use is allowed. `chilmesh-cpp` 0.6.3 has the same licence. The original MATLAB code and the sources of the vendored ADMESH truss loop stay MIT; `NOTICE` and `LICENSES/` name them. Releases up to 1.9.0 keep the terms they came with.
-- `mesh.adjacencies["Vert2Edge"]`, `["Vert2Elem"]` and `["EdgeMap"]` keep their data in compact arrays, so building adjacency and layers needs less memory on large meshes (#380). The two vertex tables are still `dict` instances with `set` values, and in-place edits still last; the set of a vertex is built when it is first read. `values()`, `items()` or a loop over `table[v]` builds every set. `get_vertex_edges` and `get_vertex_elements` do not store sets. Pass `dict(table)` to C code that reads a dict directly. A table pickled by this version does not load in 1.9.0.
-- The C++ backend builds every adjacency table and the layer peel for any element table. It used to leave a mesh to Python when neighbours ran the same way along an edge, which happens at the date line, or when an edge had more than two elements. Results are the same as in Python, order and dtypes included. This needs `chilmesh-cpp` 0.6.3, and `chilmesh[cpp]` requires it; with an older one, Python does the work.
-- `chilmesh-cpp` 0.6.3: new functions `edge_tables` and `peel_tables`. `fast_init` and `full_init` raise `IndexError` or `ValueError` for a vertex id outside the mesh or a repeated id in an element; they used to write out of bounds. A closed surface has no layers, as in Python. The cost no longer grows with the square of the number of elements at one vertex.
-- The Python adjacency build and layer peel need less time and memory, with the same results.
+Code that ran on 1.9.0 can behave differently. Read the Breaking list before you upgrade.
+
+### Breaking
+
+Reading files:
+
+- `read_from_fort14`, `read_fort14_raw`, `read_from_2dm` and `load` raise for an element row with too few node ids, and for an id or count that is not an integer (#364). They used to pad the row or cut `1.9` to 1. fort.14 errors are `fort14_io.Fort14ParseError`, a `ValueError`; `.2dm` errors are `ValueError`. `strict=False` restores the old read of a fort.14 or `.2dm` file, with one warning. `3.0`, `1e0` and tokens after the declared node count are still accepted. A `.chil` archive with such a node id is refused as `fort14-parse`. A fractional IBTYPE or IBTYPEE reads as `None` with a `UserWarning`.
+- Boundary lists of fort.14, `.gr3` and `.chil` files raise for a negative count, a node row where a segment header must stand, a blank row or one that is not a number, and a list that ends before all the nodes it declares (#346, #364). With `strict=False`, `read_from_fort14` and `load` keep the complete segments before a bad row or an early end of a fort.14 file and warn; `read_fort14_raw` allows only the early end. A file without boundary lists loads without a warning, as before.
+- A fort.14 or `.gr3` node row without a depth raises when other rows have one. If no row has a depth, 0.0 is used as before, now with a warning.
+- `read_fort14_raw` raises for a duplicate node or element id, and for a blank line before the boundary lists. It used to drop data without a warning.
+- `read_fort13` and `read_adcirc_output` raise `Fort13ParseError` and `ValueError` for a node id or iteration number that is not an integer (#364).
+- `read_fort24` raises `ValueError` for a gap in the node numbers or a constituent without nodes, `read_owi` when snapshots have different numbers of value blocks, and `read_adcirc_output_nc` for a classic NetCDF file that is cut short. The missing data used to be wrong or zero.
+
+Meshes and scores:
+
+- `CHILmesh.element_quality` scores a quad on all four vertices, so quad scores change (#344). It used to score the triangle (v0, v1, v2). It now agrees with `chilmesh.element_quality`.
+- `chilmesh.element_quality`, `CHILmesh.element_quality`, `elem_quality` and `score_mesh` give 0 to an element that crosses itself, is clockwise, has no area or repeats a corner; `equiangle_skewness`, where 0 is best, gives 1. Pass counter-clockwise rows. Valid concave quads keep their value. `score_mesh` lists these elements under `inverted`.
+- `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh (#343). Skip negative values before you use them as an index.
+- Every triangle in a four-column table is stored as `[a, b, c, a]`, also when you pass `[a, b, c, -1]`, `[a, b, c, c]` or another repeated vertex. Some of these were read as quads or lost a vertex. A row with -1 among its first three entries raises `ValueError`.
+- `CHILmesh(connectivity, points)` and `change_points` no longer change your arrays. `mesh.connectivity_list` is a new array when a row had to be turned or padded, so read the rows from the mesh.
+
+Editing:
+
+- `MutableMesh.swap_edge` raises `RuntimeError` when the two triangles form a concave quad, and `ValueError` when one element is a quad. It used to make overlapping triangles or cut the quad.
+- `MutableMesh.collapse_edge` raises `ValueError` when both endpoints are on the boundary or one element is a quad. If one endpoint is on the boundary, that one survives, so use the id it returns.
+- `MutableMesh.insert_vertex` keeps every vertex and the area of the domain, so it makes other elements than before. A point on an existing vertex raises `ValueError`; a point for which no valid triangulation is found, for example in a concave quad, raises `RuntimeError`. Deleted rows hold -1, not 0.
+- Edits, smoothing, the truss optimizer, `score_mesh` and `draw_sheet` raise `ValueError` for a mesh in longitude and latitude with elements that cross the date line or lie at a pole. So does `plot_edges` for bare edges that could cross the line; use `plot_mesh`.
+
+Writing files:
+
+- The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers leave deleted elements out and give one `UserWarning`. They used to write them with node id 0, and the file did not load again. Later elements get new ids in the file.
+- The same writers raise `ValueError` for an element with more than four nodes; they used to cut it. For a NaN or infinite coordinate or depth, `write_fort14_raw` and all of these writers except `.msh` raise too; they used to write `nan`.
+- `write_to_gr3` does not repeat the first node of a closed island, as the SCHISM manual asks. `read_from_gr3` closes each island of three or more nodes again.
+- `write_owi` raises `ValueError` for a value wider than ten columns, such as pressure in Pa.
+
+Installing:
+
+- `scipy>=1.11` is required (was 1.10), and `chilmesh[cpp]` requires `chilmesh-cpp` 0.6.3.
 - `backend_info()["selected"]` is `"cpp"` or `"python"`, never `"rust"`: mesh construction does not use the Rust extension.
-- `read_from_fort14` and `CHILmesh.load` parse a regular fort.14 file as whole tables and need less time and memory. Values, errors and warnings are unchanged; a file with another layout is read row by row as before.
-- The KD-trees for spatial queries are built on first use, not when a mesh is made or read. Non-finite coordinates still raise at once. The first spatial query takes longer, and it uses the coordinates at that moment: an in-place edit of `mesh.points` made before it now counts. `build_spatial_indices=False` still skips the check as well.
-- The layer peel, in Python and in C++, reads only the rows next to the current layer. It used to scan the whole mesh for each layer. Building and validating the adjacency tables needs less time and memory. Layers and tables are unchanged. The `UserWarning` about a slow pure-Python layer peel is gone.
-- A triangle in a four-column table always repeats its first vertex, `[a, b, c, a]`. A table with only triangles kept `[a, b, c, c]`, and the edits of `MutableMesh` wrote that form.
-- `scipy>=1.11` is required (was 1.10). Older versions accept NaN coordinates in the spatial index.
-- `hausdorff_distance`, `score_mesh`, `paths_on_outer_vertices` and `MutableMesh.split_triangles` need less time or memory on large input. Results are unchanged.
-- `read_from_fort14` and `CHILmesh.load`, also of a `.chil` file, warn once when the file has barrier heights, coefficients or back nodes (ibtype 3, 4, 5, 13, 23, 24, 25, 64) or periodic pairs (94), which the mesh does not keep. `read_fort14_raw` reads them.
-- The fort.14 and `.gr3` readers warn when rows of numbers follow the boundary lists, such as ADCIRC's generic boundaries. No reader keeps them.
-- Boundary lists follow the same rules in `read_from_fort14`, `read_fort14_raw` and `read_from_gr3` (#346). A negative count, and a node row where a segment header must stand, raise. A list that ends before all the segments and nodes it declares raises too; `strict=False` loads a fort.14 file with the rows present and warns. A NETA or NVEL total that differs from the node rows warns; NVEL may count the back nodes or not. A missing total line after a count of 0 warns. Text after the lists is allowed, and a file without lists loads without a warning. So does a boundary row that is not a number, also in a `.chil` file; `strict=False` keeps the segments before it and warns.
-- A fort.14 or `.gr3` node row without a depth raises when other rows have one: ADCIRC and SCHISM would take the next node id as the depth. If no row has a depth, 0.0 is used as before, now with a warning.
-- The fort.14, `.2dm`, `.gr3` and `.chil` writers raise `ValueError` with the node number for a NaN or infinite coordinate or depth. They used to write `nan`.
-- `write_to_gr3` no longer repeats the first node of a closed island, as the SCHISM manual asks, and `read_from_gr3` gives back a closed ring for each island of three or more nodes.
-- The docs and this changelog no longer give timings, speed-up factors or memory figures. A figure holds only for the machine, version and mesh it was taken with; `docs/BENCHMARK.md` says how to measure. `docs/benchmarks/gpu_render.md` and `docs/gallery/benchmark.json` are gone.
-
-### Added
-- `CHILmesh.read_from_netcdf(filename, compute_layers=True, compute_adjacencies=None, *, mesh=None)` and `CHILmesh.load` for `.nc` read a mesh from a NetCDF file: a UGRID 1.0 2D topology with triangles and quads, or the mesh in an ADCIRC output file such as fort.63.nc, with its depth and boundary segments. Read only; needs the `netcdf` extra. Parts that are not kept give a `UserWarning`, and a file without one readable 2D mesh, or a file cut short, raises `ValueError`. ADCIRC variable names are from `src/netcdfio.F90` of `adcirc/adcirc` at commit `452678a`.
-- Opt-in field report for fort.14 writes (#311): `write_fort14(..., report=True)` and `CHILmesh.write_to_fort14(..., report=True)` set `mesh.last_fort14_write_report` to a `fort14_io.Fort14Report`. It lists a missing IBTYPEE or IBTYPE, a defaulted grid name or boundary block, and dropped file ids, barrier columns and nodestring segments. Default output and return values are unchanged. This completes #311; the read side shipped in 1.8.0.
-- `fast: bool = False` (keyword-only, last) on `CHILmesh.plot` and `chilplotting.plot` (#342). With `elem_color='none'`, `fast=True` draws the wireframe as a few compound paths (`PathPatch` artists in `ax.patches`) instead of one `LineCollection`; the same unique edges are drawn. Trade-offs: no `LineCollection.get_segments()` with one item per edge, one colour for all edges, no per-edge picking, and rasterised pixels can differ slightly from the default. The paths are split into chunks so Agg does not raise "Exceeded cell block limit"; rcParams are not touched. `fast=True` with a filled plot (`elem_color` other than `'none'`) raises `ValueError`. The default output is unchanged.
-- `read_hotstart(path, mesh=None) -> HotStart` in the new `chilmesh.hotstart_io` reads ADCIRC hot start files: binary `fort.67` / `fort.68` (IHOT 67/68) and NetCDF `fort.67.nc` / `fort.68.nc` (IHOT 367/368/567/568, needs the `netcdf` extra). Read only; there is no writer (#328).
-  - The binary layout is taken from `src/hstart.F` and `writeHotstart` in `src/write_output.F` of `adcirc/adcirc` at commit `452678a`: FileFmtVersion, IMHS, time, ITHS, NP_G, NE_G, NP_A, NE_A; then ETA1, ETA2, ETADisc, UU2, VV2, CH1 (IMHS 10 only), NODECODE, NOFF; then the wave radiation stress block where present, the output counters and the harmonic analysis block.
-  - A binary file must have exactly the size its header implies, or `ValueError`. An unknown FileFmtVersion or IMHS raises `ValueError`; a 3D IMHS raises `NotImplementedError`. With `mesh`, a node or element count that differs raises `ValueError` naming both counts.
-  - Checked against real files from `adcirc/adcirc-testsuite` by `scripts/check_adcirc_testsuite.py --stage B4` (new stage; five binary and three NetCDF files pinned by SHA-256, with NP, NE, time and iteration compared with each case): the binary form without the radiation stress block, the binary harmonic analysis block, and the NetCDF form including radiation stress and harmonic analysis variables.
-  - Experimental, read from the ADCIRC source with no real file to check against: the binary wave radiation stress block (none of the test suite's binary files has it), the binary means and variances block, the `ch1` array for IMHS 10, the NetCDF means and variances variables, and big-endian binary files.
-  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros. `read_adcirc_output_nc` has the same check now. The check counts the file header, so a cut of a few bytes at the end is found too.
-  - `HotStart` and `read_hotstart` are new top-level names.
-
-### Fixed
-- `read_fort14_raw` raises `Fort14ParseError` for a duplicate node or element id, and for a blank line between the elements and the boundary block. It used to drop the repeated element or the whole boundary block without a warning.
-- Triangles padded as `[a, b, c, c]` are written to fort.14 as triangles. They were written as quads with a repeated node, and `split_triangle` refused them.
-- The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers raise `ValueError` for an element with more than four nodes. They used to cut it to four.
-- The fort.14 read report says where the file ids are kept and whether the mesh rows keep the file order. Elements with ids 1..N in another order keep the file order, as before; `read_from_fort14` and `read_from_2dm` now keep their ids in `source_element_ids`. They used to drop them without a word.
-- `read_owi` raises `ValueError` when snapshots differ in the number of value blocks, for example in a wind file cut after a U block; the last U block was read as pressure. `write_owi` raises for a value wider than ten columns, such as pressure in Pa.
-- `read_fort24` raises `ValueError` for a gap in the node numbers or a constituent without nodes. A gap used to cut the constituent and add a false one.
-- `write_fort22_besttrack` writes a `StormRecord` that was built in code. It used to write a blank line. A record without all untyped columns raises `ValueError`.
-- `MeshAdapterForADMESH.get_element_angles_summary` ignores the padding slot of triangles in a mixed mesh and counts elements, not angles, as documented.
-- `smooth_mesh('sdf')` and `optimize_with_admesh_truss` interpolate the depths and keep the boundary segments. They set every depth to 0 and dropped the segments. Extra keywords of `smooth_mesh('sdf')` now reach the optimizer; they were ignored.
-- A mesh in longitude and latitude that crosses the date line gets right areas, angles, quality and centroids for the elements there, and point, radius and nearest queries work across it. Those elements were measured the long way round the globe, turned to the wrong orientation at load, and found for points far outside them. Smoothing such a mesh now raises `ValueError`; it moved vertices to wrong places. An element counts as crossing when its corners look like degrees and span more than 315 in x, and when it would overlap its neighbours in the plane; a very wide plane element does not. A mesh that has only such wide elements is read as plane. Mesh edits (`MutableMesh`), `score_mesh`, `draw_sheet` and the truss optimizer raise `ValueError`; `chilmesh.element_quality`, `quads_from_tri_pairs`, `quad_from_tri_pair`, `submesh` and `paths_on_outer_vertices` give the right result. Plots draw no element across the whole map; an element at the line runs on past the last longitude. `plot_edges` with bare edges raises `ValueError`, because only elements show where the line is.
-- Elements that enclose a pole, and wide ones that touch it, give one `UserWarning` when the mesh is made, with their ids. Their area, angles, quality and centroid in longitude and latitude were wrong without a word, and still are; the mesh loads, peels and can be searched. Edits, smoothing and `score_mesh` raise `ValueError`.
-- A four-column row `[a, b, c, -1]` is a triangle, as documented. It was a quad with area 0. `[a, a, b, c]` and every other row with one repeated vertex is a triangle too, and is stored as `[a, b, c, a]`; some of these lost a vertex. Deleted elements (all -1 or all 0) stay as they are. A row with -1 among its first three entries raises `ValueError`.
-- `CHILmesh(connectivity, points)` does not change the arrays it gets. It turned clockwise rows in the caller's own array, and a read-only array raised `ValueError`. `change_points` with two columns no longer writes into the caller's points.
-- `chilmesh.element_quality`, `CHILmesh.element_quality`, `CHILmesh.elem_quality` and `score_mesh` give 0 to an element that crosses itself, is inverted (clockwise), has no area or repeats a corner. A self-crossing quad had the aspect ratio of a square. `equiangle_skewness`, where 0 is best, gives 1. Valid concave quads keep their value. `score_mesh` lists every broken element under `inverted`.
-- `CHILmesh.from_admesh_domain` reads current Valence records, which have `path` and `format`. The old `filename` and `type` still work.
-- `NOTICE` and `REUSE.toml` name the source and the terms of the vendored truss loop.
-- With the C++ backend, an edge that two elements share in the same direction is listed once, as in Python. It was listed twice, so a global mesh got false boundary edges, and wrong layers, along the date line.
-- `copy.copy` of an `EdgeMap` is independent of the original.
-- `MutableMesh.swap_edge` raises `RuntimeError` when the two triangles form a concave quad, as documented. It used to swap them into two overlapping triangles without an error. `smooth_topology` skips such edges now; it could fold a valid mesh over itself. `swap_edge` also raises `ValueError` when one of the two elements is a quad; it used to cut the quad down to a triangle.
-- `MutableMesh.collapse_edge` no longer changes the shape of the domain. When one endpoint is on the boundary, that endpoint survives; before, the lower id always survived and part of the domain could disappear. It raises `ValueError` when both endpoints are on the boundary, or when one of the two elements is a quad.
-- `MutableMesh.insert_vertex` keeps every vertex and the area of the domain. It used to remove all elements around the point, which could drop up to three vertices or change the area. It removes only triangles whose circumcircle holds the point now, so a Delaunay mesh stays Delaunay. A point on an existing vertex raises `ValueError`.
-- New vertices from `insert_vertex`, `split_triangle`, `split_triangles`, `split_edge` and `split_boundary_edge` get an interpolated depth. They used to get the depth of vertex 0.
-- `MutableMesh.smooth_topology` scans all edges in each pass. It used to stop each pass after one swap, so `max_passes` limited the number of swaps.
-- Files written after `merge_elements`, `remove_vertex`, `collapse_edge` or `insert_vertex` load again. The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers wrote each deleted element with node id 0. They leave deleted elements out now and give one `UserWarning`; later elements get new ids in the file. `insert_vertex` marks a deleted element with `-1`, like the other edits; it used `0`.
-- `nearest_elements` and `find_elements_in_radius` no longer return deleted elements. `direct_smoother` works on a mesh with deleted elements and keeps vertices without an element in place; it used to raise.
-- `color_elements` and `check_coloring` work on a mesh with deleted rows, for example after `merge_elements`. They used to raise `KeyError(-1)`.
-- `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.
-- `read_from_gr3` builds the spatial indices once instead of twice (#345). The `.2dm` and `.msh` readers were checked and already build them once.
-- `write_to_msh` in the default version 4.1 writes the `$Entities` and `$EndNodes` lines. Gmsh opened the file without any element. Version 2.2 is unchanged. The docs say that z is the depth, positive down.
-- `write_fort14_raw` writes `back_nodes`, `heights` and `coeffs` of a `FlowBoundary` that was built in code. It used to write only the nodes. Fields that do not fit the nodes raise `ValueError`.
-- A fort.14 file that ends inside the node or element table raises `Fort14ParseError` with the line number. `read_from_fort14` used to raise a bare `IndexError`.
-- `read_from_2dm` and `write_to_2dm` keep an `NS` string with one node. They used to drop it.
-
-## [2.0.0] - 2026-12-21
-
-Correctness release. It was prepared as 1.10.0, which was never published. The number is 2.0.0 because code that ran on 1.9.0 can behave differently.
-
-**What can break**
-- Some malformed fort.14 and `.2dm` files that used to load now raise. `strict=False` restores the old read.
-- A fort.14 or `.gr3` file that ends before all its declared boundary nodes raises. For fort.14, `strict=False` loads it with a warning.
-- Quad scores from `element_quality` change.
-- `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh.
-- `MutableMesh.swap_edge` and `collapse_edge` refuse edits that would overlap elements or change the domain, and `collapse_edge` can keep the other endpoint.
-- `MutableMesh.insert_vertex` makes other elements than before: it keeps every vertex and the area of the domain, and a point on an existing vertex raises `ValueError`.
-- Broken elements, clockwise rows in `chilmesh.element_quality` included, score 0.
-- Edits, smoothing and `score_mesh` raise `ValueError` for a mesh with elements that cross the date line or lie at a pole.
-- `mesh.connectivity_list` is a new array when the constructor had to turn or pad a row; the input array keeps its rows.
-- Files written after a delete leave deleted elements out, so later elements get new ids in the file.
-- `read_fort14_raw`, `read_fort24` and `read_owi` refuse some damaged files that used to load with missing or wrong data.
-- `scipy>=1.11` is required.
-
-### Added
-- `strict: bool = True` (keyword-only, last) on `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` (forwarded for `.14`, `.fort14` and `.2dm`; `.chil` and `.gr3` are always strict). `strict=False` restores the old lossy read and emits one `fort14_io.LenientParseWarning` (new, a `UserWarning`; not exported from `chilmesh`) naming the first malformed value. A clean file read with `strict=False` warns nothing (#364).
-- `fort14_io.TruncatedBoundaryWarning` (new, a `UserWarning`). `read_from_fort14`, `load` and `read_fort14_raw` emit it with `strict=False` when the file ends inside the NOPE/NBOU block: fewer segments or node rows than a header declares. By default such a file raises. A missing total line after a count of 0 warns in both modes. The message names the file and the line where the file ends, and the mesh still loads with the rows present. A file with no NBOU block at all is unchanged (#364).
-- Fair benchmark harness runs unattended on a Codespace (#310, related). `run_fair_codespace.sh` runs `cgroups setup` (idempotent) before preflight and run, and gains a `--prepare` mode that does setup, then `prepare_fair_campaign`; `prepare_fair_campaign` refuses to run until the harness cgroup layout is ready, because `host_id` hashes the cgroup path. When `VALENCE_TOKEN` is unset (`gh codespace ssh` shells), prepare reads that one key from the Codespaces secrets file; it is never printed or written. New opt-in `--skip-netcdf` drops the `parse-netcdf` cells and the NetCDF conversion, and the selected operations are recorded in `evidence/prepared.json`. The wrapper appends the cgroup setup, preflight and `fair-run` exit codes to `<out>/run.log`. The workflow reads cores with `nproc --all`.
 
 ### Changed
-- `CHILmesh.element_quality` scores a quad on all four vertices (#344). It used to score the triangle (v0, v1, v2) and ignore the fourth vertex, so **quad scores change** for `aspect_ratio`, `min_angle` and `max_angle`. The method now agrees with the standalone `chilmesh.element_quality`: `aspect_ratio` is the lower value of triangles (v0, v1, v2) and (v0, v2, v3), and the angle metrics use the four corner angles. Triangle scores are unchanged.
-- `CHILmesh.elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the padded fourth slot of a triangle in a mixed mesh (#343). Code that indexes with these ids must skip negative values.
-- Files that loaded before now raise (#364). `read_from_fort14` and `load` raise `Fort14ParseError` (a `ValueError`) for an element row with fewer node ids than declared and for a node id that is not an integer. `read_fort14_raw` raises `Fort14ParseError` for a non-integer count or id. `read_from_2dm` raises `ValueError` for a short `E3T`/`E4Q` card, a non-integer node id, or a numeric non-integer token on an `NS` card. A `.chil` archive whose fort.14 has a non-integer element node id is refused as `fort14-parse`. Integer-valued forms (`3.0`, `1e0`) and tokens after the declared node count are still accepted, and the plain reader still accepts any node count per row (a uniform 5-node file loads). A fractional IBTYPE or IBTYPEE token reads as `None` with the existing `UserWarning`. `strict=False` is the way back.
-- Package metadata (#367): the `Development Status` classifier is `4 - Beta` (was `5 - Production/Stable`), because this release still lands correctness fixes. `pyproject.toml` names both authors, Dominik O. Mattioli and Ethan J. Kubatko, as `CITATION.cff`, `.zenodo.json` and `NOTICE` already do.
-- `chilmesh-cpp` 0.6.3 (0.6.2 was not published) (#367): wheels and sdist now carry `LICENSE` and `NOTICE` and name both authors.
-- Documentation and package metadata no longer make speed claims (#368). The citation title in `CITATION.cff`, `.zenodo.json` and the README BibTeX entry is now "CHILmesh: a 2D mesh library for triangular, quadrilateral, and mixed-element grids". The PyPI summary, the README, `docs/ARCHITECTURE.md`, `docs/DOWNSTREAM_MIGRATION_GUIDE.md`, the `CHILmesh` class docstring and the pure-Python layerization warning no longer carry timings or backend speed ratios. Behaviour is unchanged.
+- **Licence: Apache License 2.0.** It replaces the PolyForm Noncommercial License 1.0.0 and the separate no-AI-training terms, so commercial use is allowed. `chilmesh-cpp` 0.6.3 has the same licence. The original MATLAB code and the sources of the vendored ADMESH truss loop stay MIT; `NOTICE` and `LICENSES/` name them. Releases up to 1.9.0 keep the terms they came with.
+- `read_from_fort14` and `load`, also of a `.chil` file, warn when the file has barrier heights, coefficients or back nodes, or periodic pairs, which the mesh does not keep. `read_fort14_raw` reads them.
+- The fort.14 and `.gr3` readers warn when a NETA or NVEL total differs from the node rows, when the total line after a count of 0 is missing, and when rows of numbers follow the boundary lists, such as ADCIRC's generic boundaries. No reader keeps those rows.
+- Loading a mesh with elements that enclose a pole, or wide ones that touch it, gives one `UserWarning` with their ids. Their area, angles, quality and centroid in longitude and latitude are wrong, as before.
+- `adjacencies["Vert2Edge"]`, `["Vert2Elem"]` and `["EdgeMap"]` keep their data in compact arrays (#380). The two vertex tables are still `dict` instances with `set` values, and in-place edits still last. Pass `dict(table)` to C code that reads a dict directly. A table pickled by 2.0.0 does not load in 1.9.0.
+- The KD-trees for spatial queries are built on first use (#345), from the coordinates at that moment. Non-finite coordinates still raise when the mesh is made, unless `build_spatial_indices=False`.
+- Reading fort.14 files, building adjacency and layers, `hausdorff_distance`, `score_mesh`, `paths_on_outer_vertices` and `MutableMesh.split_triangles` need less time or memory on large input. Results are the same.
+- With `chilmesh-cpp` 0.6.3 the C++ backend builds the adjacency tables and layers of any element table, also when an edge has more than two elements. With an older one, Python does the work.
+- `chilmesh-cpp` 0.6.3 (0.6.2 was not published) has the new functions `edge_tables` and `peel_tables`. `fast_init` and `full_init` raise `IndexError` or `ValueError` for a vertex id outside the mesh or a repeated id in an element; they used to write out of bounds. A closed surface has no layers, as in Python. Wheels and sdist carry `LICENSE` and `NOTICE` (#367).
+- Package metadata names both authors, Dominik O. Mattioli and Ethan J. Kubatko, and the `Development Status` classifier is `4 - Beta` (was `5 - Production/Stable`) (#367). The citation title is "CHILmesh: a 2D mesh library for triangular, quadrilateral, and mixed-element grids" (#368).
+- The docs, package metadata and this changelog no longer give timings, speed-up factors or memory figures (#368). `docs/BENCHMARK.md` says how to measure.
+
+### Added
+- `strict: bool = True` (keyword-only) on `read_from_fort14`, `read_from_2dm`, `read_fort14_raw` and `load` (#364). `load` ignores it for `.chil`, `.gr3` and `.nc`, which are always strict. `fort14_io` has two new `UserWarning` classes: `LenientParseWarning` names the first malformed value, `TruncatedBoundaryWarning` the line where the boundary lists end early.
+- `CHILmesh.read_from_netcdf`, and `load` for `.nc`: read a UGRID 1.0 2D mesh of triangles and quads, or the mesh in an ADCIRC output file such as fort.63.nc, with depth and ADCIRC boundary segments. Read only; needs the `netcdf` extra. Parts that are not kept give a `UserWarning`; a file without one readable 2D mesh raises `ValueError`.
+- `read_hotstart(path, mesh=None) -> HotStart` (module `chilmesh.hotstart_io`): read ADCIRC hot start files, binary fort.67/fort.68 and NetCDF fort.67.nc/fort.68.nc, the latter with the `netcdf` extra (#328). Read only. A file of the wrong size, an unknown format version, or node or element counts that differ from `mesh` raise `ValueError`; 3D files raise `NotImplementedError`. Checked against files of the ADCIRC test suite. Experimental, with no real file to check against: the binary wave radiation stress block, the means and variances in both forms, `ch1` (IMHS 10) and big-endian files.
+- `report=True` on `write_fort14` and `CHILmesh.write_to_fort14` sets `mesh.last_fort14_write_report`, a list of fields that were missing, defaulted or dropped (#311).
+- `fast=True` on `CHILmesh.plot` and `chilplotting.plot` draws the wireframe (`elem_color='none'`) as a few `PathPatch` artists (#342). There is no `LineCollection`, so no per-edge colour or picking, and pixels can differ slightly. With a filled plot it raises `ValueError`.
 
 ### Fixed
-- `CHILmesh.plot(elem_ids=...)` on a mixed mesh no longer draws edge 0 when it is not an edge of the chosen elements (#343). Merging two triangles that share no edge is no longer mistaken for a merge across edge 0, and `MeshAdapterForMADMESHR.get_element_neighbors` returns the neighbours across every edge instead of the first edge only.
-- fort.14 and gr3 boundary rows with a comment that touches the number (`75!c`, `2 0!land`) are read (#346). `read_from_fort14`, `read_fort14_raw`, `read_from_gr3` and the `.chil` scan all drop the text from `!` on before splitting the row; `read_fort14_raw` keeps it in `node_extra`. Before, the segment and all later ones were dropped, or the reader raised. A gr3 land header without a flag (`285 ! land`) reads as flag 0.
-- The "Malformed boundary section" warning of `read_from_fort14` names the file, the line, the parse error and the segments it kept (#346). A blank or comment-only row inside the boundary section now warns too; it used to end the section silently. A gr3 boundary block that ends early emits `TruncatedBoundaryWarning`, and gr3 boundary errors name the line. A file with no boundary section stays silent.
-- `CHILmesh.read_from_2dm` ignores tokens after the negative id that ends an `NS` nodestring (#373). They used to be prepended to the next nodestring, or to fail the read as an unknown node id.
-- `CHILmesh.find_element` no longer reports a point as inside a non-convex quad when it lies outside, next to a reflex corner at the second or fourth vertex (#374). Results for convex quads are unchanged.
-- Silent corruption on malformed element rows (#364). `read_from_fort14` padded a short row (`2 4 1 3 4` became a triangle) and truncated a fractional node id (`1.9` read as 1); `read_fort14_raw` and `read_from_2dm` truncated fractional counts and ids the same way, and the `.chil` fort.14 scanner truncated element node ids, so `validate_chil` could pass an archive that `load` then refused. Errors name the line, the element and the counts or token.
-- `read_fort13` and `read_adcirc_output` truncated ids with `int(float(tok))`, so a node id `1.9` read as node 1 (#364). They now raise (`Fort13ParseError`, `ValueError`) naming the file and line, for a fort.13 data-row node id, an ASCII output record node id and a data-set iteration number that is not an integer. Integer-valued forms (`3.0`, `1e0`) are accepted and valid files read as before. Neither reader takes `strict`.
-- Removed `conda/meta.yaml` and `conda/README.md` (#367). The recipe was a stale 0.4.0 scaffold that was never submitted to conda-forge and declared `license: MIT`.
-- `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
-- `CHILmesh.find_element` (#365): a point inside a large element is no longer missed when more than 20 much smaller elements have nearer centroids. After the 20 nearest centroids it now searches exactly, using each element's reach (largest centroid-to-vertex distance), and returns -1 only when no live element contains the point. Tombstoned rows no longer crowd out live ones. Whenever 1.9.0 returned an element, the same element is returned.
-- `CHILmesh._point_in_triangle` (#365): the degenerate-triangle test is relative to the longest edge (`|2*area| <= 1e-12 * edge^2`) instead of an absolute `1e-10` on twice the area, so elements with legs below about 1e-5 (lon/lat metre-scale meshes) are located. Slivers are rejected at any size.
-- Spatial indices refresh after edits (#366): `change_points`, `smooth_mesh` (including `'sdf'`), `add_advancing_front_element`, `remove_boundary_loop` and `MutableMesh.swap_edge` mark the KD-trees and the cached `centroids` stale, and every spatial query (`find_element`, `find_elements_in_radius`, `nearest_vertices`, `nearest_elements`) rebuilds them first. The rebuild also drops the cached centroids after `smooth`, the `MutableMesh` operations and `rebuild_adjacencies`, which kept stale values. `find_element` after `remove_boundary_loop` no longer raises `IndexError`.
-- `CHILmesh(build_spatial_indices=False)` (#366): the first spatial query builds the trees instead of raising `AttributeError`. No tree exists before that query.
-- `MutableMesh.split_triangle` and `split_triangles` (#365): the degenerate-triangle guard is relative to the longest edge, so triangles with legs below about 1e-3 can be split. A collinear triangle and an outside point still raise `RuntimeError`.
-- `MutableMesh.swap_edge`, `collapse_edge`, `move_boundary_node` and `remove_vertex` (#365): the zero-area and zero-length guards (`1e-10` in the swap check, `1e-12` in the other three) are relative to the size of the element or quad (longest pairwise distance squared, `1e-12` on twice the area; `1e-10` on the swap's new diagonal length), so meshes with small coordinates (about 1e-3 and below) are no longer refused for valid edits. Degenerate edits (zero-length diagonal, collinear or coincident vertices) are still refused at every scale. At unit scale the area cutoff is slightly looser than before (an area above about `5e-13` instead of `1e-10` or `1e-12` passes).
+
+Reading and writing:
+
+- fort.14 and `.gr3` boundary rows with a comment that touches the number (`75!c`) are read (#346). A `.gr3` land header without a flag reads as flag 0.
+- A fort.14 file with bad counts in line 2, or one that ends inside the node or element table, raises `Fort14ParseError` with the line number. `read_from_fort14` used to raise a bare `IndexError` or `ValueError`.
+- `read_from_fort14` and `read_from_2dm` keep element ids that are 1..N in another order in `source_element_ids`. The rows keep the file order, as before.
+- `read_from_2dm` ignores tokens after the negative id that ends an `NS` nodestring (#373). `read_from_2dm` and `write_to_2dm` keep an `NS` string with one node.
+- `write_to_msh` in the default version 4.1 writes files that Gmsh opens with their elements.
+- `write_fort14_raw` writes `back_nodes`, `heights` and `coeffs` of a `FlowBoundary` built in code; it used to write only the nodes. Fields that do not fit the nodes raise `ValueError`.
+- `write_fort22_besttrack` writes a `StormRecord` built in code; it used to write a blank line. A record without all untyped columns raises `ValueError`.
+- `CHILmesh.from_admesh_domain` reads current Valence records, which have `path` and `format`. `filename` and `type` still work.
+
+Spatial queries:
+
+- `find_element` finds a point in a large element next to many small ones (#365), in elements with small coordinates such as metre-scale elements in degrees (#365), and in non-convex quads, where it could also report a point outside as inside (#374). A sliver triangle contains no point, at any size.
+- Spatial queries and `centroids` use the current mesh after an edit, a smoothing or `change_points` (#366). With `build_spatial_indices=False` the first query builds the trees; it used to raise `AttributeError` (#366).
+- `nearest_elements` and `find_elements_in_radius` no longer return deleted elements.
+
+Date line:
+
+- Elements that cross the date line in a mesh in longitude and latitude get right areas, angles, quality and centroids, spatial queries work across the line, and plots no longer draw them across the whole map. `chilmesh.element_quality`, `quad_from_tri_pair`, `quads_from_tri_pairs`, `submesh` and `paths_on_outer_vertices` are right there too. An element counts as crossing when its corners look like degrees, span more than 315 in x, and would overlap its neighbours in the plane. A mesh with only such wide elements is read as a plane mesh, with a `UserWarning`.
+- With the C++ backend, an edge that two elements share in the same direction is listed once, as in Python. It was listed twice, which gave false boundary edges and wrong layers along the date line.
+
+Edits, smoothing and helpers:
+
+- `MutableMesh.swap_edge` and `smooth_topology` on a mixed mesh no longer turn a swapped triangle into a quad (#378). `smooth_topology` scans all edges in each pass; it used to stop a pass after one swap.
+- `split_triangle`, `split_triangles`, `swap_edge`, `collapse_edge`, `move_boundary_node` and `remove_vertex` judge zero area and length relative to the element size, so valid edits on meshes with small coordinates are no longer refused (#365). At unit scale the limit is slightly looser than before.
+- New vertices from `insert_vertex` and the split methods get an interpolated depth, not the depth of vertex 0.
+- `smooth_mesh('sdf')` and `optimize_with_admesh_truss` interpolate the depths and keep the boundary segments; they set every depth to 0 and dropped the segments. `smooth_mesh('sdf')` passes extra keywords to the optimizer.
+- `direct_smoother`, `color_elements` and `check_coloring` work on a mesh with deleted elements; they used to raise.
+- `MeshAdapterForADMESH.get_element_angles_summary` ignores the padding of triangles in a mixed mesh and counts elements, not angles, as documented.
+- On a mixed mesh, `CHILmesh.plot(elem_ids=...)` no longer draws edge 0 when it is not an edge of the chosen elements, `merge_elements` no longer accepts two triangles that share no edge, and `MeshAdapterForMADMESHR.get_element_neighbors` returns the neighbours across every edge (#343).
+- `copy.copy` of an `EdgeMap` is independent of the original.
+
+### Removed
+- `LICENSE-AI.md` and `docs/AI-USAGE.md`, with the no-AI-training terms.
+- The `UserWarning` about a slow pure-Python layer peel.
+- `conda/`, a 0.4.0 recipe that was never submitted to conda-forge (#367), `docs/benchmarks/gpu_render.md` and `docs/gallery/benchmark.json`.
 
 ## [1.9.0] - 2026-12-12
 
@@ -129,10 +114,12 @@ Correctness release. It was prepared as 1.10.0, which was never published. The n
 - `CHILmesh.element_quality` is vectorised (#335): all three metrics take much less time on large meshes. Results match the previous loop to rtol 1e-12 (exact on the 0.0 branches); quads are still scored as the triangle (v0, v1, v2) (#344).
 - `write_fort14` / `write_to_fort14` format each 20,000-row chunk with one bulk `%` call instead of one `f.write` per row; output is byte-identical (float-dtype connectivity keeps the per-row path). Writing takes less time ([#338](https://github.com/domattioli/CHILmesh/issues/338)).
 - `CHILmesh.plot()` with `elem_color='none'` draws each shared edge once instead of once per adjacent element (#339). Same edge set, one `LineCollection`; plotting takes less time. Pixels are not identical: shared edges were double-drawn and now render lighter, and segments come in ascending edge id. `plot_edge` and its relatives are unchanged.
-
 - `_build_adjacencies`: 1-D integer edge key for `np.unique`, bulk dict and set construction; `_validate_adjacencies` indexes a list (#336). Output bit-identical.
 
-## [1.8.0] — 2026-12-10
+### Fixed
+- `CHILmesh.element_quality`: batched 2-vector dots now go through `np.matmul` (same BLAS `ddot` as the legacy per-element `np.dot`/`np.linalg.norm`), so results are bit-identical to the frozen legacy reference on x86 (#335, #353).
+
+## [1.8.0] - 2026-12-10
 
 ### Added
 - `chilmesh.fort15_io.edit_fort15(path, out, **fields)` (#289, [#331](https://github.com/domattioli/CHILmesh/pull/331)): replaces the value token of named leading scalars (`dtdp`, `g`, `nramp`, ... as found by the `deep=True` parse); every other byte is unchanged. Fields that change the line count raise `NotImplementedError`.
@@ -152,7 +139,7 @@ Correctness release. It was prepared as 1.10.0, which was never published. The n
 - Corner angles of zero-length edges now read 0 degrees where they used to read 90 (the old epsilon guard is gone). Quality metrics follow: `min_angle` of a quad with a repeated vertex drops from 45 to 0 degrees, and `max_angle` of a collapsed quad drops from 90 to 0 degrees.
 - `chilmesh-cpp` 0.6.1: ships the 1.7.0 licence text and the Python 3.11 floor. macOS arm64 wheels now build on `macos-15`, since the `macos-14` runner no longer starts.
 
-## [1.7.0] — 2026-11-14
+## [1.7.0] - 2026-11-14
 
 ### Fixed
 - fort.14 open-boundary `IBTYPEE` is kept on read and written back, so a read, write, re-read round trip compares equal. A missing `IBTYPEE` stays missing ([#309](https://github.com/domattioli/CHILmesh/issues/309)).
@@ -208,7 +195,7 @@ ADCIRC file I/O, element coloring and mesh partitioning ([#289](https://github.c
 ### Added
 - **Prebuilt C++ wheels: `pip install "chilmesh[cpp]"`** ([#256](https://github.com/domattioli/CHILmesh/issues/256)). The new `cpp` extra installs `chilmesh-cpp` 0.6.0, a binary wheel for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64 on CPython 3.10 to 3.14. No compiler is needed. `chilmesh` 1.5.x pairs with `chilmesh-cpp>=0.6,<0.7`. A post-publish CI job installs the wheel from PyPI on all three operating systems and runs the backend-equivalence suite against it.
 - **Experimental GPU renderer: `pip install "chilmesh[gpu]"`** ([#167](https://github.com/domattioli/CHILmesh/issues/167), Phase A). `chilplotting.render_image(..., backend="gpu")` and `GPUMeshView` draw a mesh and a per-element scalar through pygfx and wgpu. `chilplotting.plot_backend_info()` reports the choice, and `CHILMESH_PLOT_BACKEND=mpl|gpu` overrides it. matplotlib stays the default, and `import chilmesh` never imports the GPU stack. `scripts/benchmark_gpu_render.py` times it against matplotlib.
-- **Optional size function for the FEM and angle-based smoothers** ([#197](https://github.com/domattioli/CHILmesh/issues/197)). `smooth_mesh(method="fem" | "angle-based", size_fn=...)`, `direct_smoother(size_fn=...)` and `angle_based_smoother(size_fn=...)` accept a target element size, `size_fn(points (K, 2)) -> h (K,)`, the same convention as the truss smoother. With `size_fn=None` both smoothers return the same nodes as 1.4.1. In the benchmark ([`docs/benchmarks/size_smoothing.md`](docs/benchmarks/size_smoothing.md)) the size term lowers the mean size error on every mesh that moves, for example donut FEM 0.145 → 0.130 and Test_Case_2 angle-based 0.059 → 0.048, with no inverted elements. The quality cost is mixed: Test_Case_2 FEM minimum aspect ratio falls from 0.614 to 0.453, and Lake_Erie FEM minimum angle rises from 19.8° to 23.9°. FEM with a size function takes about 1.5 to 2 times as long as without one.
+- **Optional size function for the FEM and angle-based smoothers** ([#197](https://github.com/domattioli/CHILmesh/issues/197)). `smooth_mesh(method="fem" | "angle-based", size_fn=...)`, `direct_smoother(size_fn=...)` and `angle_based_smoother(size_fn=...)` accept a target element size, `size_fn(points (K, 2)) -> h (K,)`, the same convention as the truss smoother. With `size_fn=None` both smoothers return the same nodes as 1.4.1. In the benchmark ([`docs/benchmarks/size_smoothing.md`](docs/benchmarks/size_smoothing.md)) the size term lowers the mean size error on every mesh that moves, for example donut FEM 0.145 → 0.130 and Test_Case_2 angle-based 0.059 → 0.048, with no inverted elements. The quality cost is mixed: Test_Case_2 FEM minimum aspect ratio falls from 0.614 to 0.453, and Lake_Erie FEM minimum angle rises from 19.8° to 23.9°. FEM with a size function takes longer than without one.
 - **`boundaries_present` flag on `Fort14Raw` and on `Mesh`** ([#259](https://github.com/domattioli/CHILmesh/issues/259)). It is `True` only when the `fort.14` boundary section is in the file. An empty boundary section and a missing one are now different states.
 
 ### Fixed
@@ -317,7 +304,7 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
 
 ## [1.2.0] - 2026-05-24
 
-### ✨ Added
+### Added
 
 - **`MutableMesh.remove_vertex(vert_id)`**: remove an interior vertex and fan
   re-triangulate the resulting cavity. Rejects boundary vertices; deleted
@@ -358,7 +345,7 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
 
 ## [1.1.0] - 2026-05-23
 
-### ✨ Added
+### Added
 
 - **`MutableMesh.merge_elements`** now fuses two adjacent triangles into a real
   CCW quad (was a stub that only deleted one element). Element IDs stay stable;
@@ -371,7 +358,7 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
   via Octave) timing + `n_layers` parity harness behind the Performance and
   Validation tables.
 
-### 🛠 Changed
+### Changed
 
 - **Quad FEM stiffness** is now the Q4 bilinear Laplacian (translation-invariant,
   square-preserving) instead of a triangle-rotation decomposition that biased
@@ -380,7 +367,7 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
   11 meshes) and an Implementations section; Performance table gains a measured
   `v0.1.0 MATLAB` (Octave) column and refreshed Python figures.
 
-### 🐛 Fixed
+### Fixed
 
 - **C++ wheel was empty**: `chilmesh_cpp` shipped no compiled module because
   CMake had no `install()` rule, so `import chilmesh_cpp` resolved to an empty
@@ -389,7 +376,7 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
 - Captured the seven missing MATLAB reference layer counts for skeletonization
   parity. ([#128](https://github.com/domattioli/CHILmesh/issues/128))
 
-### 📋 Known issues
+### Known issues
 
 - Rust backend (`chilmesh_core`) skeletonization is incomplete (returns 2 layers
   regardless of mesh); excluded from validation until fixed. ([#163](https://github.com/domattioli/CHILmesh/issues/163))
@@ -398,10 +385,9 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
 
 ## [1.0.0] - 2026-05-22
 
-First **stable** release. CHILmesh is now the production backbone for ADMESH,
-an earlier internal prototype, and Valence.
+First stable release. ADMESH, an earlier internal prototype and Valence use it.
 
-### 🚀 Headline
+### Backends
 
 - **C++ half-edge backend bit-equivalent to Python.** A pybind11-based extension
   (`chilmesh_cpp`) ships alongside the Python implementation and is faster on
@@ -412,7 +398,7 @@ an earlier internal prototype, and Valence.
 - **Rust quad-edge backend (`chilmesh_core`)** also ships. Available through direct import; per-call Vert2Edge FFI
   overhead under investigation (#145).
 
-### ✨ v1.0.0 Added
+### v1.0.0 Added
 
 - **`from chilmesh import Mesh`**: preferred class name (alias of `CHILmesh`).
 - **`chilmesh.backend_info()`**: returns `{available, selected, versions}` dict
@@ -424,7 +410,7 @@ an earlier internal prototype, and Valence.
 - **`scripts/benchmark_all_backends.py`**: multi-backend WNAT_Hagen benchmark
   with JSON archival.
 
-### 🔧 v1.0.0 Fixed
+### v1.0.0 Fixed
 
 - **C++ skeletonization algorithm parity** with Python: each iteration now
   consumes both `OE` and `IE` rings (was: `OE` only, producing 2× too many
@@ -435,7 +421,7 @@ an earlier internal prototype, and Valence.
   in the per-layer dict (was: absent, breaking `paths_on_outer_vertices` and
   bridge adapters).
 
-### 🔨 v1.0.0 Changed
+### v1.0.0 Changed
 
 - **Version bump** 0.4.1 → 1.0.0. Public API now under semver, breaking
   changes require a 2.x bump.
@@ -449,7 +435,7 @@ an earlier internal prototype, and Valence.
   `pyproject.toml`) and Rust source (`*.rs`, `Cargo.toml`, `Cargo.lock`)
   so users on platforms without a pre-built wheel can compile locally.
 
-### 🗑 v1.0.0 Removed
+### v1.0.0 Removed
 
 - **`src/@CHILmesh/`**: legacy MATLAB class definition (no longer maintained;
   Python is the active successor).
@@ -457,19 +443,19 @@ an earlier internal prototype, and Valence.
   history; `.planning/` is the canonical location for ongoing planning).
 - **`scripts/cloud-setup.sh`**: pinned to a deprecated branch.
 
-### 📚 v1.0.0 Docs
+### v1.0.0 Docs
 
 - README overhauled: new **Why CHILmesh** and **Backends** sections;
   Performance table refreshed with v1.0.0 measured numbers; API Overview
   updated to use `Mesh` instead of `CHILmesh.CHILmesh`.
 
-### ⏳ Deferred to v1.1.0
+### Deferred to v1.1.0
 
 - Pre-built binary wheels (`cibuildwheel` for manylinux / macOS / Windows).
 - `Mesh.read_from_fort14(..., backend='cpp')` keyword: for now backends are
   used via direct `chilmesh_cpp` / `chilmesh_core` imports.
 
-### ✨ Public API additions since v0.4.1
+### Public API additions since v0.4.1
 
 - **`CHILmesh.submesh(elem_ids) -> CHILmesh`** (#138): a public sub-mesh
   factory that returns a new `CHILmesh` restricted to the given element
@@ -511,7 +497,7 @@ an earlier internal prototype, and Valence.
   plus a hand-checkable synthetic case in
   `tests/test_ccw_edges_around_vert.py`.
 
-### 🔧 Fixed
+### Fixed
 
 - **Windows portability of fort.14 / 2dm I/O** (#121, partial). The three
   `open()` sites in `chilmesh.CHILmesh` now pass explicit
@@ -528,7 +514,7 @@ an earlier internal prototype, and Valence.
   Linux, macOS, and Windows runners. `shell: bash` pinned (Git Bash on
   Windows). The `windows-latest` matrix add remains open under #121.
 
-### 🛠 Build & CI
+### Build & CI
 
 - `tests/conftest.py`: documented xdist safety of session-scope
   `_MESH_CACHE` (#122). pytest-xdist's process-per-worker model gives
@@ -545,10 +531,10 @@ an earlier internal prototype, and Valence.
 
 ## [0.4.1] - 2026-05-18 (Consumer-Readiness + Zenodo Patch)
 
-Patch release primarily for Zenodo first-archive and consumer-facing
-documentation polish. No public-API breaking changes.
+Patch release for the first Zenodo archive and for the documentation. No breaking
+changes to the public API.
 
-### ✨ Added
+### Added
 
 - `plot_quality_histogram(bins, cmap, auto_norm, ax)`: 1-D companion to
   `plot_quality`. Bars are coloured by colormap midpoint so the
@@ -565,7 +551,7 @@ documentation polish. No public-API breaking changes.
   block ready to fill once Zenodo mints DOIs.
 - `conda/meta.yaml` + `conda/README.md`: conda-forge recipe scaffold +
   submission workflow.
-- `.planning/ZENODO-SETUP.md`: five-minute one-time auth runbook plus
+- `.planning/ZENODO-SETUP.md`: one-time auth runbook plus
   per-release maintenance steps.
 - README Gallery: figures wrapped in centred `<p>` blocks with
   `<sub><em>` caption styling, figure numbers, and tighter
@@ -578,7 +564,7 @@ documentation polish. No public-API breaking changes.
 - README Installation: snippets for pip, [uv](https://docs.astral.sh/uv/),
   conda-forge (pending acceptance), and from-source.
 
-### 🛠 Build & CI
+### Build & CI
 
 - `pyproject.toml`: `pytest-xdist` added to `[dev]` extras.
 - `.github/workflows/python-package.yml`: PR-only fast matrix
@@ -586,11 +572,11 @@ documentation polish. No public-API breaking changes.
   runs full matrix (Ubuntu+macOS × py3.10/3.11/3.12). Pip cache via
   `actions/setup-python cache: pip`. Wheel build + twine + smoke install
   split into `build-and-smoke` job gated on
-  `github.event_name != 'pull_request'`. Expected PR cycle 10 min → 2 min.
+  `github.event_name != 'pull_request'`.
 - `scripts/generate_3row_admesh.py`: layer colorbar uses
   `BoundaryNorm` + integer ticks (was continuous 0–1).
 
-### 🧹 Internal
+### Internal
 
 - Repo-root cleanup: 5 audit/plan docs + `docs/introspections/`
   relocated to `.planning/`.
@@ -599,7 +585,7 @@ documentation polish. No public-API breaking changes.
 - `DomI/specs/consumers/CHILmesh/memory/constitution.md` consolidated as canonical
   governance; `.planning/constitution.md` retained as redirect stub.
 
-### 📚 Documentation
+### Documentation
 
 - "Mesh generation" wording removed from README tagline and
   `docs/API.md` overview: replaced with "processing, smoothing, and
@@ -612,7 +598,7 @@ documentation polish. No public-API breaking changes.
 - `CITATION.cff` keyword `mesh-generation` → `mesh-processing` /
   `mesh-smoothing`.
 
-### 🏷 Issue label hygiene
+### Issue label hygiene
 
 - Issues #101, #105 normalised onto the `priority:*` convention
   (was `low-priority` / `high-priority` legacy form).
@@ -624,11 +610,9 @@ documentation polish. No public-API breaking changes.
 
 ## [0.4.0] - 2026-05-18 (Spatial Indexing + Layer-Paths + CLI + Audit Polish)
 
-Builds on the v0.3.0 vectorisation foundation with first-class spatial
-queries, a shell-friendly CLI, an outer-vertex traversal port, and
-broad consumer-readiness polish.
+Adds spatial queries, a CLI and an outer-vertex traversal port.
 
-### ✨ Added
+### Added
 
 #### Command-line interface (issue #117)
 - `chilmesh` CLI with four subcommands wrapping the existing public API
@@ -657,7 +641,7 @@ broad consumer-readiness polish.
 #### Examples directory
 - `examples/01_quickstart.py`, `02_fort14_roundtrip.py`, `03_smoothing.py`, `04_spatial_queries.py`: runnable consumer scripts against the bundled fixtures; no external mesh files required
 
-### 🧪 Testing
+### Testing
 
 #### Test-suite holistic audit (#110, see `.planning/TEST-AUDIT.md`)
 - **F1**: `tests/test_angle_based_smoother.py` (21 tests) covering the Zhou-Shimada angle-based smoother; `CHILmesh.py` line coverage 73% → 89%
@@ -671,23 +655,23 @@ broad consumer-readiness polish.
 - **F14**: defensive-branch `# pragma: no cover` annotations on unreachable guards in `_skeletonize` and `pinch_points`; behavioural lock-in tests added for `pinch_points` semantics
 - Total: 582 tests passing / 13 skipped (was 439 / 9 in the original audit); `CHILmesh.py` line coverage 89% → 90%, total 88% → 89%
 
-### 📚 Documentation
+### Documentation
 
-- README trimmed 288 → 224 lines: install command now visible on first laptop screen; deep content (BENCHMARK, API) lives under `docs/`. All three showcase images preserved in a dedicated Gallery section
+- README trimmed 288 → 224 lines; install command moved up; deep content (BENCHMARK, API) lives under `docs/`. All three showcase images preserved in a dedicated Gallery section
 - README ToC added (#106); `Contributing` section resolves previously-stale ToC link
 - `examples/README.md` indexes the runnable scripts
 - `docs/API.md`: Visualization section added; `plot_boundary` / `plot_interior_edges` documented
 - `TESTING.md` added: pytest invocation patterns, fixture table, debugging tips
 - Constitution consolidated into `DomI/specs/consumers/CHILmesh/memory/constitution.md` (#107); `.planning/constitution.md` and `DomI/specs/consumers/CHILmesh/speckit-constitution.md` retained as redirect stubs
 
-### 🏛 Governance
+### Governance
 
 - CHILmesh Constitution v1.0 → v1.1: Decision Authority table, Breaking Changes policy, Release Process, Feature-Specific Principles (I/O, Mesh Smoothing with DOMsmooth fallback, Skeletonization), External Upstream DomI section
 
-### 🧹 Internal
+### Internal
 
 - `matplotlib >= 3.10` compat: `axis_chilmesh` aspect-ratio assertions accept both `'equal'` and numeric `1.0`
-- Repo-root cleanup: 5 audit/plan docs and `docs/introspections/` relocated into `.planning/` for a cleaner GitHub landing-page impression; no packaging change (sdist already pruned `.planning/`)
+- Repo-root cleanup: 5 audit/plan docs and `docs/introspections/` relocated into `.planning/`; no packaging change (sdist already pruned `.planning/`)
 - DomI sync contract: `.domi-pin` and `scripts/instructions_on_start.sh` enforce upstream-skill drift detection at session start (#81, #112, #113)
 - HOOKS-AUDIT.md inventoried hook surface and identified upstream-relevant gaps (#112)
 
@@ -697,7 +681,7 @@ broad consumer-readiness polish.
 
 Tag `v0.3.0` (commit `cf8f399`, PR #91) shipped the core-operation vectorisation pass and the reproducible benchmark harness.
 
-### ✨ Added
+### Added
 
 #### New public methods
 - `boundary_node_indices()`: returns unique boundary vertex indices (PR #86, closes README API gap)
@@ -707,7 +691,7 @@ Tag `v0.3.0` (commit `cf8f399`, PR #91) shipped the core-operation vectorisation
 #### Reproducible benchmarking
 - `scripts/benchmark_wnat_hagen.py`: measures init/quality/query performance on WNAT_Hagen reference mesh; markdown report + optional `--json` for CI archival (issue #55)
 
-### ⚡ Performance
+### Performance
 
 #### Core operation vectorization (issue #75)
 - `signed_area`: O(n²) loop → fully vectorised shoelace formula on `(n,3,2)` / `(n,4,2)` arrays
@@ -716,60 +700,54 @@ Tag `v0.3.0` (commit `cf8f399`, PR #91) shipped the core-operation vectorisation
 - `_plot_polys`: per-element Python loop → numpy fancy indexing fed to `PolyCollection`
 - `plot_point` centroid path: loop → vectorised `points[conn,:2].mean(axis=1)`
 
-### 🛠 Packaging
+### Packaging
 
 - `MANIFEST.in` added: PyPI sdist excludes `.claude/`, `.planning/`, `DomI/specs/consumers/CHILmesh/`, `specs/`, `tests/`, `scripts/`, `.github/`, `.domi-pin`. Wheel layout unchanged.
 
-### 📚 Documentation
+### Documentation
 
 - `docs/BENCHMARK.md`: appended May 2026 re-run section preserving original April 2026 baselines
 
 ## [0.2.1] - TBD (Bug Fix Release)
 
-### 🐛 Fixed
+### Fixed
 
 #### Skeletonization Layer Separation Invariant (#74)
 - Fixed layer separation invariant violations in `_skeletonize()` method
 - Replaced iterative-peel algorithm with MATLAB-equivalent BFS distance-based skeletonization
 - Layer counts now match original MATLAB `meshLayers` function output
 - Layer assignment is now correct: no elements from layer k share vertices with elements from layer m where |k-m| ≥ 2
-- Comprehensive regression tests added: `test_skeletonization_invariant.py`, `test_skeletonization_matlab_parity.py`
+- Regression tests added: `test_skeletonization_invariant.py`, `test_skeletonization_matlab_parity.py`
 - **Impact**: Layer counts may change for existing meshes (this is correct behavior; previous counts were wrong)
 - **Backward Compatibility**: API remains unchanged; layer data structure format unchanged
 
-### ✨ Added
+### Added
 
-#### Enhanced Test Coverage
+#### Test coverage
 - `test_skeletonization_invariant.py`: Layer separation invariant validation across all fixtures
 - `test_skeletonization_matlab_parity.py`: MATLAB reference layer count validation
 - `test_skeletonization_matlab_parity_external.py`: External Valence catalog parity validation
-- `test_smoothing.py`: Comprehensive FEM smoother tests for triangles, quads, and mixed-element meshes
+- `test_smoothing.py`: FEM smoother tests for triangles, quads, and mixed-element meshes
 
 ## [0.2.0] - 2026-04-27 (Modernization Release)
 
-This is a major performance and architecture modernization release. **All existing APIs remain backward compatible** (no code changes needed) while internal data structures are redesigned for speed on large meshes.
+The internal data structures change; the public API does not, so v0.1.1 code needs no changes.
 
-### 🎯 Breaking Changes (Internal Only)
+### Breaking Changes (Internal Only)
 
-**User-facing API: 100% backward compatible**
-- All v0.1.1 code works without modification
-- Public method signatures unchanged
-- Existing test suite passes as-is
-
-**Internal changes (if you accessed private structures):**
+If you accessed private structures:
 - `adjacencies['Vert2Edge']`: Changed from `List[List[int]]` to `Dict[int, Set[int]]`
 - `adjacencies['Vert2Elem']`: Changed from `List[List[int]]` to `Dict[int, Set[int]]`
-- ✅ Use public methods instead: `mesh.get_vertex_edges(v)`, `mesh.get_vertex_elements(v)`
+- Use public methods instead: `mesh.get_vertex_edges(v)`, `mesh.get_vertex_elements(v)`
 
 See [DOWNSTREAM_MIGRATION_GUIDE.md](docs/DOWNSTREAM_MIGRATION_GUIDE.md) for migration details.
 
-### ✨ Added
+### Added
 
 #### Phase 1: EdgeMap O(1) Lookup
 - Hash-based edge discovery: O(n log n) vs previous O(n²)
 - O(1) edge lookups throughout adjacency building
 - Canonical edge form prevents duplicates
-- Zero performance regression on small meshes
 
 #### Phase 2: Adjacency Modernization
 - `Dict[int, Set[int]]` adjacency structures
@@ -785,7 +763,7 @@ See [DOWNSTREAM_MIGRATION_GUIDE.md](docs/DOWNSTREAM_MIGRATION_GUIDE.md) for migr
 - `get_refinement_region(elem_ids)` - Identify refinement zones
 
 **MeshAdapterForADMESH** (adaptive mesh refinement)
-- `get_mesh_quality_report()` - Comprehensive quality metrics
+- `get_mesh_quality_report()` - Quality metrics
 - `get_element_angles_summary()` - Angle-based analysis
 
 **MeshAdapterForADMESHDomains** (domain decomposition)
@@ -809,53 +787,43 @@ pinches = mesh.pinch_points(width_threshold=0.3)
 ```
 
 #### Documentation & Release Infrastructure
-- `API.md` - Complete 25+ method reference with stability guarantees
-- `BENCHMARK.md` - Performance comparison v0.1.1 vs v0.2.0 with real-world impact
+- `API.md` - Reference of 25+ methods with stability guarantees
+- `BENCHMARK.md` - Performance comparison v0.1.1 vs v0.2.0
 - `DOWNSTREAM_MIGRATION_GUIDE.md` - Integration guide for an earlier internal prototype, ADMESH, Valence
 - `docs/CHILmesh_Access_Interface.md` - Stability guarantees and usage patterns
 - Stable API contract (CAI) through v1.0
 
-### 🚀 Performance
+### Performance
 
 - Building a mesh, quality analysis and adjacency queries take much less time on large meshes: edge discovery is O(n log n) instead of O(n²), and lookups are O(1).
 
-### 🧪 Test Coverage
+### Test Coverage
 
-- **239 existing tests** (all passing, zero regressions)
-- **26 new advancing-front tests** (comprehensive workflow validation)
-- **265 total tests**
+- 239 existing tests, all passing
+- 26 new advancing-front tests
+- 265 tests in total
 - Coverage: adjacencies, performance regression, bridge adapters, advancing-front, fort.14 roundtrip
 
-### 📚 Stability Guarantees
+### Stability Guarantees
 
 All methods in `API.md` guaranteed stable through v1.0:
-- ✅ Method signatures won't change
-- ✅ Return types won't change
-- ✅ Behavior won't change
-- ✅ Clear deprecation policy (major version + 2-week notice)
+- Method signatures, return types and behavior won't change
+- Deprecation policy: major version + 2-week notice
 
-### 🔧 Technical Implementation
+### Technical Implementation
 
 **Phase 1 (Issues #11–16):** EdgeMap O(1) lookup, 18 regression tests  
 **Phase 2 (Issues #17–23):** Adjacency modernization with validation  
 **Phase 3 (Issues #24–31):** Bridge adapters + 44 integration tests  
 **Phase 4 (Issues #32+):** Advancing-front API, documentation, release  
 
-### 🔄 Backward Compatibility
-
-✅ Drop-in replacement for v0.1.1  
-✅ No code changes needed for downstream projects  
-✅ All public APIs identical  
-⚠️ Internal structures changed (use public APIs)  
-🚀 Much faster on large meshes  
-
-### 📦 Dependencies
+### Dependencies
 
 No changes from v0.1.1:
 - Python 3.10+
 - numpy, scipy, matplotlib
 
-### 🏷️ Version Support
+### Version Support
 
 | Version | Status | Support |
 |---------|--------|---------|
@@ -866,10 +834,10 @@ No changes from v0.1.1:
 
 ## [0.1.1] - 2026-04-07
 
-This is an honest hotfix release. 0.1.0 shipped with three latent
+Hotfix release. 0.1.0 shipped with three latent
 data-corruption bugs and a README quickstart that no pip user could run.
 0.1.1 fixes the bugs, adds regression tests, and ships the example
-fixtures inside the wheel so the quickstart actually works.
+fixtures inside the wheel so the quickstart works.
 
 ### Added
 - `chilmesh.examples` module with `annulus()`, `donut()`, `block_o()`,
