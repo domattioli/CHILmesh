@@ -7,7 +7,7 @@ from typing import Callable, Iterator, Optional, Tuple
 
 import numpy as np
 
-__all__ = ["TextLines", "number_rows"]
+__all__ = ["TextLines", "each_row", "number_rows"]
 
 _ROWS = 1 << 16  # rows parsed at a time, so the temporary arrays stay small
 _BYTES = 1 << 24
@@ -90,12 +90,14 @@ class TextLines(Sequence):
 
     def _bytes(self, i: int, j: int) -> bytes:
         """The bytes of lines ``i`` to ``j``, line ends as in the file."""
-        a, b = int(self._at[i]), int(self._at[j])
-        if self._file is not None and not self._from <= a <= b <= self._from + len(self._data):
+        a, b = self._at[i].item() - self._from, self._at[j].item() - self._from
+        if self._file is not None and not 0 <= a <= b <= len(self._data):
             self._data = b""  # let go before the next piece is read
-            self._file.seek(a)
-            self._data, self._from = self._file.read(max(b - a, _BYTES)), a
-        return self._data[a - self._from:b - self._from]
+            self._from += a
+            self._file.seek(self._from)
+            self._data = self._file.read(max(b - a, _BYTES))
+            a, b = 0, b - a
+        return self._data[a:b]
 
     def text(self, i: int, n: int) -> str:
         """Lines ``i`` to ``i + n`` as one string."""
@@ -107,13 +109,33 @@ class TextLines(Sequence):
         n = len(self)
         if not -n <= k < n:
             raise IndexError("list index out of range")
-        return self.text(k % n, 1)
+        k %= n
+        line = self._bytes(k, k + 1)
+        return (line[:-2] + b"\n" if line.endswith(b"\r\n") else line).decode("utf-8")
 
     def chunks(self, i: int, n: int) -> Iterator[Tuple[bytes, np.ndarray]]:
         """Lines ``i`` to ``i + n`` as ``(bytes, line offsets)`` pieces; a line may end in CRLF."""
         for s in range(i, i + n, _ROWS):
             e = min(s + _ROWS, i + n)
             yield self._bytes(s, e), self._at[s:e + 1] - self._at[s]
+
+
+def each_row(lines, i: int, n: int) -> Iterator[str]:
+    """``lines[i]`` to ``lines[i + n - 1]`` in turn; the line end may be missing.
+
+    Raises ``IndexError`` as ``lines[k]`` does. Faster than ``lines[k]`` on a
+    :class:`TextLines`.
+    """
+    if not isinstance(lines, TextLines):
+        for k in range(i, i + n):
+            yield lines[k]
+        return
+    for s in range(i, i + n, _ROWS):
+        e = min(s + _ROWS, i + n, len(lines))
+        if s < e:
+            yield from lines.text(s, e - s).removesuffix("\n").split("\n")
+        if e < min(s + _ROWS, i + n):
+            raise IndexError("list index out of range")
 
 
 def _numbers(raw: bytes, k: int, first_id: int, count: int, dtype) -> Optional[np.ndarray]:

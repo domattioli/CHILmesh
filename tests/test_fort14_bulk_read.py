@@ -276,6 +276,21 @@ def test_text_lines_match_readlines(tmp_path, monkeypatch, data, piece):
         got[len(want)]
 
 
+@pytest.mark.parametrize("data", [b"", b"\n", b"a", b"a\r\n\r\nb", b"a\n\n\nb\nc\n"])
+@pytest.mark.parametrize("piece", [1, 2, 1 << 16])
+def test_each_row_equals_indexing(monkeypatch, data, piece):
+    t = sys.modules["chilmesh._text_lines"]
+    monkeypatch.setattr(t, "_ROWS", piece)
+    lines = live.TextLines(data)
+    for i in range(len(lines) + 1):
+        for n in range(len(lines) - i + 1):
+            want = [row.rstrip("\n") for row in lines[i:i + n]]
+            assert list(t.each_row(lines, i, n)) == want
+        for source in (lines, list(lines)):
+            with pytest.raises(IndexError, match="^list index out of range$"):
+                list(t.each_row(source, i, len(lines) - i + 1))
+
+
 def test_text_lines_refuse_bad_utf8():
     with pytest.raises(UnicodeDecodeError):
         live.TextLines(b"a\n\xff\n")

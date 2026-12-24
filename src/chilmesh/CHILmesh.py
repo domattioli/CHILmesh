@@ -7,7 +7,7 @@ import warnings
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._compact_tables import CompactSetDict, row_reader, smallest_int
 from ._deleted_rows import live_connectivity, live_mask
-from ._text_lines import TextLines, number_rows
+from ._text_lines import TextLines, each_row, number_rows
 from ._progress import track as _track
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
@@ -3747,8 +3747,8 @@ def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = 
         Rows are positional; node ids are reported through ``ids_out``.
     """
     pts = np.zeros((n_verts, 3))
-    for j in range(n_verts):
-        p = lines[i].split(); i += 1
+    for j, row in enumerate(each_row(lines, i, n_verts)):
+        p = row.split(); i += 1
         pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
         if ids_out is not None:
             ids_out.append(p[0])  # raw token; converted in one C-level pass
@@ -3805,8 +3805,8 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
     elem_ids: list = []
     has_tri = False
     has_quad = False
-    for j in range(n_elems):
-        p = lines[i].split(); i += 1
+    for row in each_row(lines, i, n_elems):
+        p = row.split(); i += 1
         elem_id = int(p[0])
         n_verts_elem = int(p[1])
         slc = p[2:2 + n_verts_elem]
