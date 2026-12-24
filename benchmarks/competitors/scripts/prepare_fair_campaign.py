@@ -123,6 +123,24 @@ def require_image_revision(environments, head):
                          "rebuild the image from a clean checkout")
 
 
+def replacement(replaces, rationale, campaign_id, n_meshes):
+    """make_manifest fields for a rerun of one whole mesh; empty for a first run.
+
+    The new series is named after its own campaign, so a rerun of a rerun also gets a new name.
+    """
+    if not replaces and not rationale:
+        return {}
+    old_campaign, _, old_series = (replaces or "").partition("/")
+    if not old_campaign or not old_series or not (rationale or "").strip():
+        raise SystemExit("a rerun needs both --replaces CAMPAIGN/SERIES and --rationale TEXT")
+    if n_meshes != 1:
+        raise SystemExit("a rerun replaces the series of one whole mesh; prepare each mesh on its own")
+    if old_campaign == campaign_id:
+        raise SystemExit("a rerun needs its own --campaign-id")
+    return dict(series_id=campaign_id, previous_campaign_id=old_campaign, previous_series_id=old_series,
+                replacement_rationale=rationale.strip())
+
+
 def _sha(path):
     with open(path, "rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -184,6 +202,8 @@ def command_for(tool, operation, python, mesh_path, output_path):
 
 def build(args, *, host=None, runtime=None, fetch=None, environments=None, runner=subprocess.run, now=None, environ=None):
     environ = os.environ if environ is None else environ
+    replaces, rationale = getattr(args, "replaces", None), getattr(args, "rationale", None)
+    replacement(replaces, rationale, args.campaign_id, 1)  # wrong input stops here, before any download
     out = Path(args.out_dir)
     host = host or machine.host_identity()
     runtime = runtime or campaign.runtime_identity()
@@ -227,7 +247,8 @@ def build(args, *, host=None, runtime=None, fetch=None, environments=None, runne
         args.campaign_id, meshes, operations, list(TOOLS), created_at=created,
         chilmesh_git_sha=head, host_id=host["host_id"],
         host_manifest=dict(host), runtime_manifest=runtime,  # full record: preflight compares it whole
-        environment_manifests=env_manifests)
+        environment_manifests=env_manifests,
+        **replacement(replaces, rationale, args.campaign_id, len(meshes)))
     conversions, converted = {}, {}
     for mesh in meshes:
         for reader in ([] if skip_netcdf else READERS):
@@ -278,6 +299,8 @@ def main(argv=None):
     ap.add_argument("--extra-note", default="")
     ap.add_argument("--skip-netcdf", action="store_true",
                     help="drop the parse-netcdf operation and the NetCDF conversion (default: all four operations)")
+    ap.add_argument("--replaces", metavar="CAMPAIGN/SERIES", help="rerun of one whole mesh: the series that this one replaces")
+    ap.add_argument("--rationale", help="why the old series is replaced; needed with --replaces")
     args = ap.parse_args(argv)
     args.mesh = args.mesh or list(DEFAULT_MESHES)
     if args.extra_mesh and not (args.extra_sha256 and re.fullmatch("[0-9a-f]{64}", args.extra_sha256)):
