@@ -4,6 +4,7 @@ Legacy wall/peak keys retain their v1 meaning. Fair sampled peaks stop at END;
 wait4 lifetime RSS remains a separately labelled diagnostic, never a fallback.
 """
 from __future__ import annotations
+import gc
 import hashlib
 import json
 import os
@@ -144,6 +145,11 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                        stdout_path=str(out_path), stderr_path=str(err_path))
     samples=[]; spawn=None; proc=None; fds=[]; state=ProtocolState(repeat_id) if repeat_id else None
     sel=selectors.DefaultSelector(); buffer=b''; limit=None; protocol_error=''; usage=None; before={}; after={}
+    from .machine import SnapshotReader
+    load_reader=getattr(load_observer,'reader',None)
+    if not isinstance(load_reader,SnapshotReader): load_reader=None
+    # A full collection visits every list of the meshes held here, which can take longer than a sample gap may last.
+    collecting=gc.isenabled();gc.disable()
     launch=time.perf_counter(); termination.update(launch_s=launch,launch_utc=utc_now())
     try:
         with out_path.open('xb') as out, err_path.open('xb') as err, result_path.open('x+b') as structured:
@@ -189,6 +195,11 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 before=cgroup_reader(proc.pid)
                 termination.update(cgroup=before.get('cgroup'),memory_events_before=before.get('memory_events'))
                 next_sample=time.perf_counter()+_POLL_S
+                def sample_when_due():
+                    nonlocal next_sample
+                    now=time.perf_counter()
+                    if now>=next_sample: sample();next_sample=now+_POLL_S
+                if load_reader is not None: load_reader.tick=sample_when_due  # the process scan takes milliseconds
                 def send(event):
                     msg=dict(protocol_version=1,repeat_id=repeat_id,event=event,monotonic_s=time.perf_counter(),
                              clock='perf_counter',clock_metadata=state.events[0]['clock_metadata'])
@@ -234,6 +245,7 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                     wait=min(.002,max(0,next_sample-time.perf_counter()))
                     if state and sel.get_map(): sel.select(wait)
                     else: time.sleep(wait)
+                if load_reader is not None: load_reader.tick=None
                 after=cgroup_reader(proc.pid, previous=before)
                 if limit or protocol_error:
                     _kill_group(proc,termination)
@@ -264,6 +276,8 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 elif proc.returncode: result['reason']=f'exit code {proc.returncode}'
                 else: result['status']='ok'
     finally:
+        if load_reader is not None: load_reader.tick=None
+        if collecting: gc.enable()
         if proc is not None and proc.returncode is None:
             _kill_group(proc,termination)
             try:

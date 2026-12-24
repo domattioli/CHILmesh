@@ -148,3 +148,32 @@ def test_summary_skips_not_comparable_and_names_the_reason(tmp_path):
             load=dict(reasons=[]), measurement=dict(operation_elapsed_s=1. + i, rss_whole_process_peak_bytes=2**30))))
     got = list(summary.lines(tmp_path, "k"))
     assert len(got) == 2 and "failed why | timeout" in got[0] and "2 t parse ok" in got[1] and "median_s 1.5" in got[1]
+
+
+def test_rss_is_sampled_during_a_slow_process_scan(tmp_path, monkeypatch):
+    """The load scan runs in the sampling loop; it must leave no gap, and no collection may start there."""
+    import gc
+    import sys
+    import time
+    from benchmarks.competitors import machine, measure
+
+    seen = []
+    scan = machine.read_process_cpu
+    monkeypatch.setattr(machine, "read_process_cpu", lambda *a: (time.sleep(.002), seen.append(gc.isenabled()), scan(*a))[2])
+    ticks = []
+    reader = machine.SnapshotReader()
+    real = machine.load_snapshot
+    monkeypatch.setattr(machine, "load_snapshot", lambda **k: (ticks.append(k["tick"]), real(**k))[1])
+    sampled = []
+
+    def sample(pid):
+        sampled.append(time.perf_counter())
+        return measure.read_rss_sample(pid)
+
+    result = measure.run_measured([sys.executable, "-c", "import time; time.sleep(.4)"], timeout_s=30, artifact_dir=tmp_path / "a",
+                                  load_observer=machine.LoadObserver(reader=reader), sample_reader=sample)
+    assert result["status"] == "ok" and seen and not any(seen)
+    assert gc.isenabled() and reader.tick is None
+    assert callable(ticks[0]) and ticks[-1] is None  # the last observation comes after the child is gone
+    scans = len(ticks)
+    assert len(sampled) > scans + 5  # far more samples than scans: the scans did not hold them up

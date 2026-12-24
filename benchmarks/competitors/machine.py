@@ -316,6 +316,8 @@ class SnapshotReader:
 
     buckets: {'child': path, 'harness': path, 'system': path}; read after the root, in that fixed order.
     """
+    tick=None  # called between two processes of the scan, so that the caller can keep its own schedule
+
     def __init__(self, *, work_path=REPO_ROOT, proc_root='/proc', host_probe=None, buckets=None):
         self.work_path,self.proc_root=work_path,Path(proc_root);self.io_device=None;self.io_evidence=None;self.buckets=buckets
         self.host_probe=host_probe or CachedHostProbe(proc_root=proc_root)
@@ -333,7 +335,7 @@ class SnapshotReader:
     def __call__(self):
         t0=time.perf_counter()
         host,scope=self.resolve()
-        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets)
+        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets,tick=self.tick)
         snap['io_device_evidence']=self.io_evidence
         snap['observation_span_s']=time.perf_counter()-t0
         return snap
@@ -374,7 +376,7 @@ def read_process_cpu(entry, tail, hz):
     except (OSError,ValueError,IndexError): return (int(tail[11])+int(tail[12]))/hz,'stat'
 
 
-def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None, buckets=None):
+def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None, buckets=None, tick=None):
     root=Path(proc_root);host=host_probe();missing=[]
     result=dict(monotonic_s=clock(),host_id=host['host_id'],allocation={k:host[k] for k in ('affinity','cpu_quota','cpuset','memory_limits')},
                 processes={},inventory_races=[],buckets={},counter_read_span_s=None,complete=True,missing=missing)
@@ -407,6 +409,7 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
     except OSError: entries=[];missing.append('process inventory unavailable')
     for entry in entries:
         if not entry.name.isdigit(): continue
+        if tick is not None: tick()
         try:
             stat=(entry/'stat').read_text();tail=stat[stat.rfind(')')+2:].split()
             io={k:int(v) for k,v in (line.split(':') for line in (entry/'io').read_text().splitlines())}
