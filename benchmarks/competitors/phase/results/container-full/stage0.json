@@ -1,0 +1,848 @@
+{
+ "core": 3,
+ "python": "/opt/phase/adcircpy/bin/python",
+ "E1": {
+  "uniform_10k|none": [
+   [
+    1906869075,
+    1851555281,
+    1867361443,
+    1875670319,
+    1923510056,
+    1846337265
+   ],
+   [
+    1553189666,
+    1383816574,
+    1327820555,
+    1432786467,
+    1514992170,
+    1257409603
+   ],
+   [
+    1334306363,
+    1276839016,
+    1245385068,
+    1202112891,
+    1244570090,
+    1204153793
+   ]
+  ],
+  "uniform_100k|none": [
+   [
+    1470769051,
+    1547682312,
+    1653137897,
+    1358748371,
+    1504749219,
+    1651082030
+   ],
+   [
+    1625383072,
+    1784297935,
+    1879336202,
+    1382300356,
+    1404504815,
+    1401502885
+   ],
+   [
+    1620806167,
+    1407969924,
+    1432372130,
+    1410816526,
+    1391991842,
+    1516522406
+   ]
+  ],
+  "uniform_10k|false": [
+   [
+    28057711,
+    24806752,
+    31773841,
+    27000273,
+    24905207,
+    27482410
+   ],
+   [
+    28145256,
+    24927505,
+    25323878,
+    25119953,
+    23991109,
+    26500831
+   ],
+   [
+    27705166,
+    25260464,
+    24315935,
+    24460351,
+    24221534,
+    24858413
+   ]
+  ],
+  "uniform_100k|false": [
+   [
+    211601870,
+    195111890,
+    205678787,
+    195161857,
+    194815207,
+    193648045
+   ],
+   [
+    312473165,
+    302297956,
+    304218319,
+    305827202,
+    305825331,
+    310428979
+   ],
+   [
+    295700185,
+    283485217,
+    288529156,
+    298386708,
+    304083874,
+    274941608
+   ]
+  ]
+ },
+ "E2": {
+  "uniform_100k|none": [
+   2124014534,
+   1448999696,
+   1420722920,
+   1739078031,
+   1736442680
+  ],
+  "uniform_100k|false": [
+   316426350,
+   210558057,
+   211642590,
+   267464624,
+   279516095
+  ]
+ },
+ "E3": [
+  [
+   [
+    "uniform_1k.14",
+    1361955694,
+    1351265453
+   ],
+   [
+    "uniform_10k.14",
+    1256992021,
+    1221857969
+   ],
+   [
+    "uniform_100k.14",
+    1621591331,
+    1307431529
+   ]
+  ],
+  [
+   [
+    "uniform_10k.14",
+    1753842560,
+    1713768903
+   ],
+   [
+    "uniform_100k.14",
+    1705137578,
+    1459855172
+   ],
+   [
+    "uniform_1k.14",
+    1413808973,
+    1402739078
+   ]
+  ],
+  [
+   [
+    "uniform_100k.14",
+    1715657904,
+    1442519662
+   ],
+   [
+    "uniform_1k.14",
+    1358316906,
+    1351534401
+   ],
+   [
+    "uniform_10k.14",
+    1441520280,
+    1417442332
+   ]
+  ]
+ ],
+ "E4": {
+  "open0": "         613691 function calls (613115 primitive calls) in 2.052 seconds\n\n   Ordered by: cumulative time\n   List reduced from 668 to 15 due to restriction <15>\n\n   ncalls  tottime  percall  cumtime  percall filename:lineno(function)\n        1    0.000    0.000    2.052    2.052 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/fort14.py:214(open)\n        1    0.000    0.000    2.041    2.041 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:253(read)\n        4    0.000    0.000    1.698    0.425 /home/user/CHILmesh/benchmarks/competitors/adapters/adcircpy_stage0.py:91(from_user_input)\n        4    0.000    0.000    1.698    0.425 /opt/phase/adcircpy/lib/python3.11/site-packages/pyproj/crs/crs.py:477(from_user_input)\n        4    1.698    0.424    1.698    0.424 /opt/phase/adcircpy/lib/python3.11/site-packages/pyproj/crs/crs.py:185(__init__)\n        1    0.012    0.012    0.341    0.341 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:14(read_fort14)\n        2    0.000    0.000    0.180    0.090 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/readers.py:868(read_csv)\n        2    0.000    0.000    0.179    0.090 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/readers.py:583(_read)\n        2    0.000    0.000    0.175    0.087 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1907(read)\n        2    0.154    0.077    0.163    0.081 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/c_parser_wrapper.py:222(read)\n       30    0.039    0.001    0.148    0.005 {method 'join' of 'str' objects}\n   198451    0.044    0.000    0.069    0.000 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:35(<genexpr>)\n   299580    0.039    0.000    0.042    0.000 {method 'readline' of '_io.TextIOWrapper' objects}\n    99857    0.023    0.000    0.040    0.000 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:21(<genexpr>)\n        4    0.000    0.000    0.012    0.003 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/core/frame.py:698(__init__)\n\n\n",
+  "open2": "         612678 function calls (612542 primitive calls) in 2.189 seconds\n\n   Ordered by: cumulative time\n   List reduced from 606 to 15 due to restriction <15>\n\n   ncalls  tottime  percall  cumtime  percall filename:lineno(function)\n        1    0.000    0.000    2.189    2.189 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/fort14.py:214(open)\n        1    0.000    0.000    2.179    2.179 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:253(read)\n        4    0.000    0.000    1.668    0.417 /home/user/CHILmesh/benchmarks/competitors/adapters/adcircpy_stage0.py:91(from_user_input)\n        4    0.000    0.000    1.668    0.417 /opt/phase/adcircpy/lib/python3.11/site-packages/pyproj/crs/crs.py:477(from_user_input)\n        4    1.667    0.417    1.668    0.417 /opt/phase/adcircpy/lib/python3.11/site-packages/pyproj/crs/crs.py:185(__init__)\n        1    0.017    0.017    0.510    0.510 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:14(read_fort14)\n        2    0.000    0.000    0.267    0.134 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/readers.py:868(read_csv)\n        2    0.001    0.000    0.267    0.133 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/readers.py:583(_read)\n        2    0.000    0.000    0.261    0.131 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1907(read)\n        2    0.236    0.118    0.248    0.124 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/io/parsers/c_parser_wrapper.py:222(read)\n        5    0.055    0.011    0.222    0.044 {method 'join' of 'str' objects}\n   198451    0.079    0.000    0.127    0.000 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:35(<genexpr>)\n   299580    0.062    0.000    0.065    0.000 {method 'readline' of '_io.TextIOWrapper' objects}\n    99857    0.024    0.000    0.040    0.000 /opt/phase/adcircpy/lib/python3.11/site-packages/adcircpy/mesh/parsers/grd.py:21(<genexpr>)\n        4    0.000    0.000    0.013    0.003 /opt/phase/adcircpy/lib/python3.11/site-packages/pandas/core/frame.py:698(__init__)\n\n\n"
+ },
+ "E5": [
+  {
+   "index": 0,
+   "open_ns": 2375949060,
+   "materialise_ns": 79000114,
+   "rematerialise_ns": 64254330,
+   "crs_total_ns": 1518697954
+  },
+  {
+   "index": 1,
+   "open_ns": 2333200106,
+   "materialise_ns": 86630147,
+   "rematerialise_ns": 82938216,
+   "crs_total_ns": 1674303333
+  },
+  {
+   "index": 2,
+   "open_ns": 2417424326,
+   "materialise_ns": 78391078,
+   "rematerialise_ns": 77414691,
+   "crs_total_ns": 1673143736
+  }
+ ],
+ "E5_crs_false": [
+  {
+   "index": 0,
+   "open_ns": 781502560,
+   "materialise_ns": 91863889,
+   "rematerialise_ns": 85896887
+  },
+  {
+   "index": 1,
+   "open_ns": 763320795,
+   "materialise_ns": 90798492,
+   "rematerialise_ns": 87032794
+  },
+  {
+   "index": 2,
+   "open_ns": 732932225,
+   "materialise_ns": 82843233,
+   "rematerialise_ns": 72491471
+  }
+ ],
+ "E6": {
+  "uniform_10k|none": {
+   "first": {
+    "syscalls": {
+     "pread64": 12733,
+     "pwrite64": 1684,
+     "read": 108,
+     "brk": 31,
+     "fstat": 25,
+     "access": 16,
+     "openat": 10,
+     "close": 10,
+     "getpid": 9,
+     "stat": 8,
+     "unlink": 8,
+     "newfstatat": 5,
+     "ioctl": 1,
+     "lseek": 1,
+     "mmap": 1,
+     "futex": 1
+    },
+    "total": 14651,
+    "read_bytes": 52944257,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_10k.14\"",
+     "\"/dev/urandom\"",
+     "\"/tmp/etilqs_af455c985c1c5aed\"",
+     "\"/tmp/etilqs_8d2b6652d55d31cb\"",
+     "\"/tmp/etilqs_15545ec7df1c3c7\"",
+     "\"/tmp/etilqs_ef9849945ce81eaf\"",
+     "\"/tmp/etilqs_12a3c22e31f128b0\"",
+     "\"/tmp/etilqs_fefd95280952d147\"",
+     "\"/tmp/etilqs_fca28b5568b186c6\"",
+     "\"/tmp/etilqs_d8a59e2b39275414\""
+    ],
+    "n_files_opened": 10
+   },
+   "second": {
+    "syscalls": {
+     "pread64": 12688,
+     "pwrite64": 1684,
+     "read": 107,
+     "brk": 41,
+     "fstat": 25,
+     "access": 16,
+     "openat": 9,
+     "close": 9,
+     "getpid": 8,
+     "stat": 8,
+     "unlink": 8,
+     "ioctl": 1,
+     "lseek": 1
+    },
+    "total": 14605,
+    "read_bytes": 52759893,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_10k.14\"",
+     "\"/tmp/etilqs_99c9b44b51deb9b\"",
+     "\"/tmp/etilqs_954e654aa32d73e5\"",
+     "\"/tmp/etilqs_a2ce5fc4313b0c8a\"",
+     "\"/tmp/etilqs_6980dc13901a26c1\"",
+     "\"/tmp/etilqs_6ec2b76adc453f5b\"",
+     "\"/tmp/etilqs_ba0d3d46d157d28b\"",
+     "\"/tmp/etilqs_40d923d48812bfef\"",
+     "\"/tmp/etilqs_35dfbecd3bc3213\""
+    ],
+    "n_files_opened": 9
+   },
+   "proc_io": [
+    {
+     "rchar": 52944357,
+     "wchar": 6881014,
+     "syscr": 12843,
+     "syscw": 1686,
+     "read_bytes": 0,
+     "write_bytes": 6914048,
+     "cancelled_write_bytes": 6881280
+    },
+    {
+     "rchar": 52760016,
+     "wchar": 6881014,
+     "syscr": 12797,
+     "syscw": 1686,
+     "read_bytes": 0,
+     "write_bytes": 6897664,
+     "cancelled_write_bytes": 6881280
+    }
+   ],
+   "open_ns_under_strace": [
+    1896811836,
+    2198169757
+   ]
+  },
+  "uniform_100k|none": {
+   "first": {
+    "syscalls": {
+     "pread64": 12733,
+     "pwrite64": 1684,
+     "read": 1180,
+     "brk": 41,
+     "mmap": 33,
+     "munmap": 30,
+     "fstat": 25,
+     "access": 16,
+     "mremap": 11,
+     "openat": 10,
+     "close": 10,
+     "getpid": 9,
+     "stat": 8,
+     "unlink": 8,
+     "newfstatat": 5,
+     "madvise": 3,
+     "ioctl": 1,
+     "lseek": 1,
+     "futex": 1
+    },
+    "total": 15809,
+    "read_bytes": 61723221,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_100k.14\"",
+     "\"/dev/urandom\"",
+     "\"/tmp/etilqs_261233a9404f79d6\"",
+     "\"/tmp/etilqs_759bc13f2081f0aa\"",
+     "\"/tmp/etilqs_d9d101ff1ade61f9\"",
+     "\"/tmp/etilqs_3daf550a287eec25\"",
+     "\"/tmp/etilqs_30097aa634a9c236\"",
+     "\"/tmp/etilqs_94ecd92edc36edfd\"",
+     "\"/tmp/etilqs_c8e064039818729\"",
+     "\"/tmp/etilqs_8110f0206744b01c\""
+    ],
+    "n_files_opened": 10
+   },
+   "second": {
+    "syscalls": {
+     "pread64": 12688,
+     "pwrite64": 1684,
+     "read": 1179,
+     "mmap": 30,
+     "brk": 29,
+     "munmap": 28,
+     "fstat": 25,
+     "access": 16,
+     "mremap": 10,
+     "openat": 9,
+     "close": 9,
+     "getpid": 8,
+     "stat": 8,
+     "unlink": 8,
+     "madvise": 3,
+     "ioctl": 1,
+     "lseek": 1
+    },
+    "total": 15736,
+    "read_bytes": 61538857,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_100k.14\"",
+     "\"/tmp/etilqs_ca2998ac4d4cfaca\"",
+     "\"/tmp/etilqs_730ae06fb5ea63f2\"",
+     "\"/tmp/etilqs_8e87b48c31c386a7\"",
+     "\"/tmp/etilqs_a5ec5683d7e54207\"",
+     "\"/tmp/etilqs_27e1440dd6806fca\"",
+     "\"/tmp/etilqs_b8ce1314980ae807\"",
+     "\"/tmp/etilqs_17b64cd2f1562085\"",
+     "\"/tmp/etilqs_796ea83b62d24360\""
+    ],
+    "n_files_opened": 9
+   },
+   "proc_io": [
+    {
+     "rchar": 61723321,
+     "wchar": 6881014,
+     "syscr": 13915,
+     "syscw": 1686,
+     "read_bytes": 0,
+     "write_bytes": 6905856,
+     "cancelled_write_bytes": 6881280
+    },
+    {
+     "rchar": 61538980,
+     "wchar": 6881014,
+     "syscr": 13869,
+     "syscw": 1686,
+     "read_bytes": 0,
+     "write_bytes": 6930432,
+     "cancelled_write_bytes": 6881280
+    }
+   ],
+   "open_ns_under_strace": [
+    1585585599,
+    1631448345
+   ]
+  },
+  "uniform_10k|false": {
+   "first": {
+    "syscalls": {
+     "read": 107,
+     "brk": 31,
+     "newfstatat": 5,
+     "openat": 1,
+     "fstat": 1,
+     "ioctl": 1,
+     "lseek": 1,
+     "mmap": 1,
+     "close": 1
+    },
+    "total": 149,
+    "read_bytes": 871813,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_10k.14\""
+    ],
+    "n_files_opened": 1
+   },
+   "second": {
+    "syscalls": {
+     "read": 107,
+     "brk": 2,
+     "openat": 1,
+     "fstat": 1,
+     "ioctl": 1,
+     "lseek": 1,
+     "close": 1
+    },
+    "total": 114,
+    "read_bytes": 871813,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_10k.14\""
+    ],
+    "n_files_opened": 1
+   },
+   "proc_io": [
+    {
+     "rchar": 871913,
+     "wchar": 38,
+     "syscr": 109,
+     "syscw": 2,
+     "read_bytes": 0,
+     "write_bytes": 0,
+     "cancelled_write_bytes": 0
+    },
+    {
+     "rchar": 871914,
+     "wchar": 38,
+     "syscr": 109,
+     "syscw": 2,
+     "read_bytes": 0,
+     "write_bytes": 0,
+     "cancelled_write_bytes": 0
+    }
+   ],
+   "open_ns_under_strace": [
+    46434591,
+    40963933
+   ]
+  },
+  "uniform_100k|false": {
+   "first": {
+    "syscalls": {
+     "read": 1179,
+     "brk": 41,
+     "mmap": 33,
+     "munmap": 30,
+     "mremap": 11,
+     "newfstatat": 5,
+     "madvise": 3,
+     "openat": 1,
+     "fstat": 1,
+     "ioctl": 1,
+     "lseek": 1,
+     "close": 1
+    },
+    "total": 1307,
+    "read_bytes": 9650777,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_100k.14\""
+    ],
+    "n_files_opened": 1
+   },
+   "second": {
+    "syscalls": {
+     "read": 1179,
+     "mmap": 32,
+     "munmap": 30,
+     "brk": 26,
+     "mremap": 11,
+     "madvise": 3,
+     "openat": 1,
+     "fstat": 1,
+     "ioctl": 1,
+     "lseek": 1,
+     "close": 1
+    },
+    "total": 1286,
+    "read_bytes": 9650777,
+    "files_opened": [
+     "\"/dev/shm/chilmesh-phase/uniform_100k.14\""
+    ],
+    "n_files_opened": 1
+   },
+   "proc_io": [
+    {
+     "rchar": 9650877,
+     "wchar": 38,
+     "syscr": 1181,
+     "syscw": 2,
+     "read_bytes": 0,
+     "write_bytes": 0,
+     "cancelled_write_bytes": 0
+    },
+    {
+     "rchar": 9650878,
+     "wchar": 38,
+     "syscr": 1181,
+     "syscw": 2,
+     "read_bytes": 0,
+     "write_bytes": 0,
+     "cancelled_write_bytes": 0
+    }
+   ],
+   "open_ns_under_strace": [
+    325811017,
+    323770546
+   ]
+  }
+ },
+ "E6_proc_io": {
+  "none": [
+   {
+    "io": {
+     "rchar": 61723321,
+     "wchar": 6880976,
+     "syscr": 13915,
+     "syscw": 1684,
+     "read_bytes": 0,
+     "write_bytes": 6918144,
+     "cancelled_write_bytes": 6881280
+    },
+    "rusage": {
+     "user_s": 1.432467,
+     "sys_s": 0.051877999999999994,
+     "minflt": 11037,
+     "majflt": 0,
+     "nvcsw": 0,
+     "nivcsw": 3
+    }
+   },
+   {
+    "io": {
+     "rchar": 61538980,
+     "wchar": 6880976,
+     "syscr": 13869,
+     "syscw": 1684,
+     "read_bytes": 0,
+     "write_bytes": 6893568,
+     "cancelled_write_bytes": 6881280
+    },
+    "rusage": {
+     "user_s": 1.5950219999999997,
+     "sys_s": 0.03489499999999998,
+     "minflt": 7276,
+     "majflt": 0,
+     "nvcsw": 0,
+     "nivcsw": 4
+    }
+   }
+  ],
+  "false": [
+   {
+    "io": {
+     "rchar": 9650877,
+     "wchar": 0,
+     "syscr": 1181,
+     "syscw": 0,
+     "read_bytes": 0,
+     "write_bytes": 0,
+     "cancelled_write_bytes": 0
+    },
+    "rusage": {
+     "user_s": 0.18202399999999996,
+     "sys_s": 0.028218999999999994,
+     "minflt": 10911,
+     "majflt": 0,
+     "nvcsw": 0,
+     "nivcsw": 3
+    }
+   },
+   {
+    "io": {
+     "rchar": 9650877,
+     "wchar": 0,
+     "syscr": 1181,
+     "syscw": 0,
+     "read_bytes": 0,
+     "write_bytes": 0,
+     "cancelled_write_bytes": 0
+    },
+    "rusage": {
+     "user_s": 0.1862950000000001,
+     "sys_s": 0.011852999999999975,
+     "minflt": 7491,
+     "majflt": 0,
+     "nvcsw": 0,
+     "nivcsw": 0
+    }
+   }
+  ]
+ },
+ "E7": {
+  "0|none": {
+   "open_ns": [
+    41697266,
+    37944934,
+    40945018
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  },
+  "0|false": {
+   "open_ns": [
+    30703622,
+    31299815,
+    29280675
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  },
+  "1|none": {
+   "open_ns": [
+    354511497,
+    317500426,
+    325254442
+   ],
+   "crs_calls": [
+    [
+     321677151
+    ],
+    [
+     288049987
+    ],
+    [
+     297108941
+    ]
+   ]
+  },
+  "1|false": {
+   "open_ns": [
+    31257748,
+    27126818,
+    26552225
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  },
+  "2|none": {
+   "open_ns": [
+    338834621,
+    353799089,
+    355350881
+   ],
+   "crs_calls": [
+    [
+     284940334,
+     25918487
+    ],
+    [
+     299193164,
+     27159981
+    ],
+    [
+     302680082,
+     25771035
+    ]
+   ]
+  },
+  "2|false": {
+   "open_ns": [
+    37209282,
+    34352564,
+    31453477
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  },
+  "4|none": {
+   "open_ns": [
+    942677886,
+    998922946,
+    1012867157
+   ],
+   "crs_calls": [
+    [
+     294911903,
+     26707968,
+     287263004,
+     302292809
+    ],
+    [
+     308712095,
+     28310537,
+     303366826,
+     329187332
+    ],
+    [
+     319077878,
+     28716009,
+     334693009,
+     301155081
+    ]
+   ]
+  },
+  "4|false": {
+   "open_ns": [
+    28775309,
+    29058730,
+    28368320
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  },
+  "8|none": {
+   "open_ns": [
+    1935986296,
+    2548781089,
+    2446290521
+   ],
+   "crs_calls": [
+    [
+     423550817,
+     27316636,
+     330022526,
+     321175250,
+     339350284,
+     33027438,
+     24918168,
+     390169093
+    ],
+    [
+     489864538,
+     42178034,
+     480156226,
+     480915322,
+     465697111,
+     41503786,
+     39003976,
+     467102150
+    ],
+    [
+     470023944,
+     40726339,
+     493137311,
+     464526106,
+     466363391,
+     36205931,
+     37088100,
+     396771499
+    ]
+   ]
+  },
+  "8|false": {
+   "open_ns": [
+    35565744,
+    32377821,
+    30716895
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  },
+  "epsg-first|none": {
+   "open_ns": [
+    46788250,
+    35064781,
+    36626702
+   ],
+   "crs_calls": [
+    [
+     5584017
+    ],
+    [
+     94912
+    ],
+    [
+     102491
+    ]
+   ]
+  },
+  "epsg-first|false": {
+   "open_ns": [
+    39177433,
+    34640564,
+    35762951
+   ],
+   "crs_calls": [
+    [],
+    [],
+    []
+   ]
+  }
+ },
+ "versions": {
+  "adcircpy": "1.2.7",
+  "pandas": "2.3.3",
+  "pyproj": "3.7.2",
+  "numpy": "2.4.6"
+ },
+ "import_ns": 1968542901
+}

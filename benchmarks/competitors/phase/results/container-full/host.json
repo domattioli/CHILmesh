@@ -1,0 +1,29 @@
+{
+ "affinity": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "clear_refs": true,
+ "core": 3,
+ "cpu_count": 4,
+ "kernel": "6.18.44-fc-v5705",
+ "loadavg": [
+  0.9921875,
+  0.60400390625,
+  0.26318359375
+ ],
+ "machine": "x86_64",
+ "python_adcircpy": "/opt/phase/adcircpy/bin/python",
+ "python_adcircpy-nocrs": "/opt/phase/adcircpy/bin/python",
+ "python_chilmesh-cpp": "/opt/phase/chilmesh/bin/python",
+ "python_chilmesh-legacy": "/opt/phase/chilmesh/bin/python",
+ "python_chilmesh-python": "/opt/phase/chilmesh/bin/python",
+ "reasons": [],
+ "staging_fs": "tmpfs",
+ "steal_start": [
+  91,
+  62
+ ]
+}
