@@ -296,13 +296,39 @@ def adcircpy_output(mesh):
     return out
 
 
+def ocsmesh_output(mesh):
+    """Extract rows from ocsmesh 3.2.0 (API checked in the pinned environment).
+
+    ``mesh.meshdata`` holds coordinates, values and zero-based triangles and quads in arrays, in file order, without
+    the file IDs. Like CHILmesh, the rows declare record_order='row-order' and only the controller maps them to IDs.
+    ``Mesh.open`` stores values = -depth, an exact sign flip, so depth is recovered bit for bit.
+    Triangles and quads are kept apart, so the file order of a mixed mesh is lost.
+    """
+    out = dict(n_nodes=None, n_elems=None)
+    try:
+        data = mesh.meshdata
+        tria, quad = (data.tria.tolist() if len(data.tria) else []), (data.quad.tolist() if len(data.quad) else [])
+        out.update(n_nodes=len(data.coords), n_elems=len(tria) + len(quad))
+        if tria and quad:
+            raise ValueError('ocsmesh does not keep the file order of a mesh with triangles and quads')
+        value = data.values.reshape(len(data.coords), -1)
+        if value.shape[1] != 1:
+            raise ValueError('expected one value per node')
+        out.update(coordinates=[[x, y, -v] for (x, y), (v,) in zip(data.coords.tolist(), value.tolist())],
+                   connectivity=tria or quad, connectivity_indexing='row-offset', record_order='row-order',
+                   node_ids=None, element_ids=None, mapping_provenance=None)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        out.update(verification_state='incomplete', reason=f'original-ID/content mapping unavailable: {exc}')
+    return out
+
+
 def run_adapter(tool, operation, *, materialize=lambda value: value, extract):
     """Metadata before READY; materialize inside region; hashes after END ACK."""
     version = importlib.metadata.version(tool)
     protocol = protocol_from_environment()
     def verify(output):
         content = extract(output)
-        return dict(tool=tool, version=version, input_format='fort.14' if tool == 'adcircpy' else 'NetCDF',
+        return dict(tool=tool, version=version, input_format='fort.14' if tool in ('adcircpy', 'ocsmesh') else 'NetCDF',
                     materialization=True, output=content, n_nodes=content.get('n_nodes'), n_elems=content.get('n_elems'))
     if protocol is not None:
         protocol.ready()

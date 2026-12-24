@@ -35,8 +35,8 @@ OPERATIONS = ("parse", "parse-netcdf", ("adjacency-cpp", "cpp"), ("adjacency-pyt
 NETCDF_OPERATION = "parse-netcdf"
 TOKEN_VAR = "VALENCE_TOKEN"
 CODESPACES_SECRETS = Path("/workspaces/.codespaces/shared/user-secrets-envs.json")
-TOOLS = ("chilmesh", "adcircpy", "thalassa", "xarray")
-TOOL_DISTRIBUTION = {"chilmesh": "chilmesh", "adcircpy": "adcircpy", "thalassa": "thalassa", "xarray": "xarray"}
+TOOLS = ("chilmesh", "adcircpy", "ocsmesh", "thalassa", "xarray")
+TOOL_DISTRIBUTION = {tool: tool for tool in TOOLS}
 READERS = ("xarray", "thalassa")
 DEFAULT_MESHES = ("ShinnecockInlet_coarse.14", "EasternPacific_ENPAC2003.14", "STOFS2DGlobal_v2.1.14")
 RIGHTS_MARKER = "no ruling, internal only"
@@ -175,7 +175,7 @@ def environment_manifest(tool, locks_dir, environments, *, runner=subprocess.run
 def command_for(tool, operation, python, mesh_path, output_path):
     if tool == "chilmesh":
         return [python, "-m", "benchmarks.competitors.w2.measures", operation, "--mesh", mesh_path, "--fair", "--output", output_path]
-    script = ADAPTERS / {"adcircpy": "adcircpy_read.py", "thalassa": "thalassa_read.py", "xarray": "xarray_read.py"}[tool]
+    script = ADAPTERS / f"{tool}_read.py"
     return [python, str(script), "--mesh", mesh_path, "--fair"]
 
 
