@@ -1,4 +1,5 @@
 """The campaign gate and the early stop, on synthetic records; no benchmark run."""
+import contextlib
 import copy
 import hashlib
 import shutil
@@ -8,7 +9,7 @@ import pytest
 
 from _fair_saved import persist
 from _grids import FAIR_FORT14
-from benchmarks.competitors import campaign, cli, gate, records
+from benchmarks.competitors import campaign, cli, gate, machine, records
 from benchmarks.competitors.scripts import prepare_fair_campaign as prep
 from benchmarks.competitors.w2.tools import operation_contract
 from test_prepare_fair_campaign import HEAD, _host, _locks, _runtime
@@ -216,6 +217,12 @@ def test_rerun_covers_one_whole_mesh():
         prep.replacement("c1/original", "why", "c2", 2)
 
 
+@pytest.fixture
+def no_host_lock(monkeypatch):
+    """The early stop does not depend on the lock between campaigns, and Windows has no fcntl for it."""
+    monkeypatch.setattr(machine, "host_lock", lambda path: contextlib.nullcontext())
+
+
 def _run_schedule(tmp_path, name, parts, change=None):
     """The real controller loop with prepared rows instead of processes; returns the saved rows and the launches."""
     manifest, rows, _ = copy.deepcopy(parts)
@@ -238,7 +245,7 @@ def _invalid(row):
     row["measurement_validity"]["load"] = dict(valid=False, reason="contaminated")
 
 
-def test_bad_first_run_on_the_second_mesh_ends_only_that_mesh(tmp_path, campaign_parts):
+def test_bad_first_run_on_the_second_mesh_ends_only_that_mesh(tmp_path, campaign_parts, no_host_lock):
     parts = campaign_parts()
     first, launched = _run_schedule(tmp_path, "first", parts)
     assert len(launched) == len(parts[0]["schedule"]) and not any(r["outcome"] == "not-run" for r in first)
@@ -249,7 +256,7 @@ def test_bad_first_run_on_the_second_mesh_ends_only_that_mesh(tmp_path, campaign
     assert len(records.read_record_hashes(tmp_path / "second" / "evidence" / "record-hashes.json")) == len(second)
 
 
-def test_competitor_limit_does_not_stop_the_mesh(tmp_path, campaign_parts):
+def test_competitor_limit_does_not_stop_the_mesh(tmp_path, campaign_parts, no_host_lock):
     parts = campaign_parts()
     _limit(next(r for r in parts[1] if r["tool"] == "adcircpy" and r["outcome"] == "ok"))
     rows, launched = _run_schedule(tmp_path, "run", parts)
