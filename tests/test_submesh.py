@@ -180,7 +180,7 @@ class TestSubmeshMixedMesh:
     """
 
     def test_sentinel_not_included_in_vertex_remap(self):
-        """submesh() on a padded-triangle row must preserve -1 as -1."""
+        """submesh() of a triangle padded with -1 keeps the triangle and no other vertex."""
         from chilmesh import CHILmesh
 
         # 4 vertices forming 2 triangles expressed in 4-column mixed format.
@@ -195,7 +195,7 @@ class TestSubmeshMixedMesh:
 
         # sub must have exactly 3 vertices (v0, v1, v2), NOT 4 (not pulling in last pt)
         assert sub.n_verts == 3, f"expected 3 verts, got {sub.n_verts}"
-        # -1 sentinel must be preserved in sub_conn
-        assert -1 in sub.connectivity_list, "-1 sentinel lost in submesh connectivity"
+        # The constructor stores the triangle as [a, b, c, a]
+        assert sub.connectivity_list.tolist() == [[0, 1, 2, 0]]
         # n_elems must be 1
         assert sub.n_elems == 1

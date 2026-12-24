@@ -86,12 +86,9 @@ def _degenerate_mesh():
 
 @pytest.mark.parametrize("metric", METRICS)
 def test_degenerate(metric):
-    m = _degenerate_mesh()
-    new = _check(m, metric)
-    if metric == "aspect_ratio":
-        assert new[0] == 0.0 and new[1] == 0.0 and new[3] == 0.0
-    if metric != "aspect_ratio":
-        assert np.isfinite(new).all()
+    new = _degenerate_mesh().element_quality(metric)
+    assert new[0] == new[1] == new[3] == 0.0  # no area, a repeated corner, a deleted row
+    assert new[2] > 0.0
 
 
 @pytest.mark.parametrize("metric", METRICS)

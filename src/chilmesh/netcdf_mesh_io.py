@@ -343,7 +343,7 @@ def read_netcdf_mesh(filename, compute_layers: bool = True, compute_adjacencies:
     """
     import warnings
 
-    from .CHILmesh import CHILmesh
+    from .CHILmesh import CHILmesh, _OwnTable
 
     nc4 = _import_netcdf4()
     path = os.fspath(filename)
@@ -360,7 +360,7 @@ def read_netcdf_mesh(filename, compute_layers: bool = True, compute_adjacencies:
     for note in notes:
         warnings.warn(note, UserWarning, stacklevel=_stacklevel)
 
-    out = CHILmesh(connectivity=conn, points=points, grid_name=grid_name, compute_layers=False,
+    out = CHILmesh(connectivity=_OwnTable(conn), points=points, grid_name=grid_name, compute_layers=False,
                    compute_adjacencies=False, build_spatial_indices=False)  # built once below
     out.boundary_segments = segments
     out.boundaries_present = present

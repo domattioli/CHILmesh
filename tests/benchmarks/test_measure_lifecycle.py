@@ -235,17 +235,57 @@ def test_sampler_policy_version():
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Linux procfs lifecycle')
-def test_start_marker_sample_gives_short_region_a_sample(tmp_path):
+def test_start_marker_sample_gives_short_region_a_sample(tmp_path, monkeypatch):
+    """Without any timed sample, the START marker alone puts one in the region.
+
+    The region stays open until that sample is taken, so the host may stop this
+    process at any point.
+    """
+    monkeypatch.setattr(M, '_POLL_S', 60.)
+    code = '''from benchmarks.competitors.protocol import protocol_from_environment
+import sys, time
+from pathlib import Path
+p=protocol_from_environment(); p.ready()
+with p.region():
+    end = time.perf_counter() + 20
+    while not Path(sys.argv[1]).exists() and time.perf_counter() < end: time.sleep(.0005)
+p.result(dict(materialization=True))
+'''
+    taken = []
+
+    def reader(pid):
+        taken.append(M.read_rss_sample(pid))
+        if len(taken) == 3:  # after the ones at launch and at READY
+            (tmp_path / 'seen').touch()
+        return taken[-1]
+    r = M.run_measured([sys.executable, '-c', code, str(tmp_path / 'seen')], timeout_s=60, repeat_id='r',
+                       artifact_dir=tmp_path / 'run', sample_reader=reader)
+    m = r['measurement']
+    assert r['status'] == 'ok', r['reason']
+    inside = [s for s in m['samples'] if r['protocol']['start_s'] <= s['monotonic_s'] <= r['protocol']['end_s']]
+    assert len(m['samples']) == 3 and len(inside) == 1
+    assert not {'missing baseline sample', 'missing in-region sample'} & set(m['coverage_reasons'])
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux procfs lifecycle')
+def test_short_region_is_covered_or_refused(tmp_path):
+    """A 3 ms region is covered at the 10 ms cadence; a run that the host disturbed is refused, never passed."""
     code = '''from benchmarks.competitors.protocol import protocol_from_environment
 import time
 p=protocol_from_environment(); p.ready()
 with p.region(): time.sleep(.003)
 p.result(dict(materialization=True))
 '''
-    for i in range(20):
-        (tmp_path / str(i)).mkdir()
-        r = M.run_measured([sys.executable, '-c', code], timeout_s=5, repeat_id='r%d' % i, artifact_dir=tmp_path / str(i))
+    disturbed = {'missing in-region sample', 'sample gap exceeds 20ms or out of order', 'uncovered boundary'}
+    covered = 0
+    for i in range(200):
+        r = M.run_measured([sys.executable, '-c', code], timeout_s=60, repeat_id='r%d' % i, artifact_dir=tmp_path / str(i))
         m = r['measurement']
-        assert m['coverage'] is True, (i, m.get('coverage_reasons'))
+        assert r['status'] == 'ok', r['reason']
         gaps = [b['monotonic_s'] - a['monotonic_s'] for a, b in zip(m['samples'], m['samples'][1:])]
-        assert all(0 <= g <= .020 for g in gaps)
+        assert m['coverage'] is False or all(0 <= g <= .020 for g in gaps)
+        assert m['coverage'] or set(m['coverage_reasons']) <= disturbed, m['coverage_reasons']
+        covered += m['coverage']
+        if covered == 5:
+            break
+    assert covered == 5

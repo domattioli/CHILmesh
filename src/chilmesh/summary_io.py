@@ -47,7 +47,9 @@ def summary(path_or_mesh, *, deep: bool = False) -> dict:
 
         When deep=True or for mesh objects:
         - element_type: "Triangular", "Quadrilateral", or "Mixed-Element"
-        - bbox: dict with keys min_x, min_y, max_x, max_y
+        - bbox: dict with keys min_x, min_y, max_x, max_y, the range of the
+          stored coordinates. For a mesh across the date line that is nearly
+          -180 to 180, also when the mesh itself is narrow.
 
         For fort.14 files only:
         - grid_name: mesh title line

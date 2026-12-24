@@ -119,3 +119,38 @@ class TestADMESHMetadata:
         assert metadata["element_type"] == "Triangular"
         assert metadata["node_count"] == mesh.n_verts
         assert metadata["element_count"] == mesh.n_elems
+
+
+class TestCurrentValenceRecord:
+    """Valence's ``Mesh``: a bare ``filename``, the local ``path``, and ``format`` in place of ``type``."""
+
+    @pytest.mark.parametrize("fmt", ["ADCIRC", "ADCIRC_GRD", None])
+    def test_path_and_format(self, fmt, recwarn):
+        fixture_path = chilmesh.examples.fixture_path("quad_2x2.fort.14")
+        record = SimpleNamespace(id="x@v1", filename="quad_2x2.fort.14", path=fixture_path, format=fmt)
+        assert chilmesh.CHILmesh.from_admesh_domain(record).n_elems == 4
+        assert not [w for w in recwarn if "Unrecognised" in str(w.message)]
+
+    def test_path_without_filename(self):
+        record = SimpleNamespace(path=str(chilmesh.examples.fixture_path("quad_2x2.fort.14")), format="ADCIRC")
+        assert chilmesh.CHILmesh.from_admesh_domain(record).n_elems == 4
+
+    def test_format_2dm(self, tmp_path):
+        (tmp_path / "a.2dm").write_text("MESH2D\nE3T 1 1 2 3 1\nND 1 0 0 0\nND 2 1 0 0\nND 3 0 1 0\n")
+        record = SimpleNamespace(filename="a.2dm", path=tmp_path / "a.2dm", format="SMS_2DM")
+        assert chilmesh.CHILmesh.from_admesh_domain(record).n_elems == 1
+
+    def test_type_wins_over_format(self, tmp_path):
+        (tmp_path / "a").write_text("MESH2D\nE3T 1 1 2 3 1\nND 1 0 0 0\nND 2 1 0 0\nND 3 0 1 0\n")
+        record = SimpleNamespace(filename=str(tmp_path / "a"), type="2dm", format="ADCIRC")
+        assert chilmesh.CHILmesh.from_admesh_domain(record).n_elems == 1
+
+    def test_not_downloaded(self):
+        record = SimpleNamespace(filename="x.14", path=None, format="ADCIRC")
+        with pytest.raises(FileNotFoundError, match=r"load\(\)"):
+            chilmesh.CHILmesh.from_admesh_domain(record)
+
+    def test_arrays_win_over_path(self):
+        import numpy as np
+        record = SimpleNamespace(connectivity=np.array([[0, 1, 2]]), points=np.eye(3)[:, :2], path="/nowhere")
+        assert chilmesh.CHILmesh.from_admesh_domain(record).n_elems == 1
