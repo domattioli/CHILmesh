@@ -1,22 +1,6 @@
 # `.chil` Format: Codebase Integration Investigation (#201)
 
-CHILmesh already holds about 90% of what a `.chil` writer needs for the geometry payload. The remaining 10% is metadata (CRS, domain boundary, hash) that #154's adversarial review assigns to the registry. A `.chil` adapter fits into the existing `CHILmesh.save`/`CHILmesh.load` suffix dispatch.
-
-This document maps where the proposed `.chil` mesh container (designed in #154, verdict **RESHAPE**) would slot into CHILmesh's I/O surface. It also lists what is built and what the object model lacks.
-
-> **Scope (per #201):** brainstorm only. Authoring or saving `.chil` files into the repo beyond examples is out of scope. This document maps the integration surface and the gaps. It does not implement a reader or writer.
-
-**Contents**
-
-1. Current I/O surface
-2. Object model the I/O must serialize
-3. Gaps for `.chil` v1
-4. Where `.chil` would integrate
-5. Recommendation
-6. Frontmatter and split payload
-7. Borrowing from `admesh/admesh`
-
----
+This is the 2026-06 study that came before the `.chil` format, for #201 and the design in #154 (verdict **RESHAPE**). The shipped format is in [`CHIL_FORMAT.md`](CHIL_FORMAT.md).
 
 ## 1. Current I/O surface
 
@@ -33,10 +17,6 @@ This document maps where the proposed `.chil` mesh container (designed in #154, 
 `CHILmesh.save(filename)` and `CHILmesh.load(filename)` branch on file suffix (`CHILmesh.py:2346`, `:2354`). A `.chil` adapter is a third suffix branch. It is not a new public API shape.
 
 The adapter pattern has precedent: `gmsh_io.py` is a standalone module that the class delegates to.
-
-### Principle VI doc-drift
-
-Constitution Principle VI says 2dm "write support future". `_write_2dm` already ships (private). Either promote it to a public `write_to_2dm` or correct the constitution text. This is flagged separately and is not part of this investigation.
 
 ---
 
@@ -98,17 +78,11 @@ Integration is **localized**, once the RESHAPE blockers clear (the answer to #20
 2. **Defer the Identity/CRS/Domain-Boundary half to Valence.** The registry, hashing and curation already live there. #154 D6/D9/D15 put the heavy deps (shapely/pyproj/numpy) on the registry side. CHILmesh's minimal base install should not absorb them.
 3. **Build the fort.13 reader/writer.** It is the highest-value independent prerequisite. It is useful on its own (ADCIRC nodal attributes) regardless of `.chil`.
 
-Net: CHILmesh's I/O is **already 90% of the way** to being a `.chil` producer for the geometry payload. The missing 10% is the part that #154's adversarial review places upstream in the registry.
-
 ---
 
 ## 6. Frontmatter and split payload
 
 The `.chil` manifest can act as frontmatter, so LLMs never read the bulk arrays.
-
-> Operator ask (#201, 2026-06-14): *"use a context-management technique like
-> frontmatter so we don't have LLM models reading and writing the mesh data
-> (which can be huge) themselves, let the .py files do it."*
 
 ### Problem
 
@@ -137,16 +111,11 @@ One piece is missing: a single `summarize(mesh) -> dict` / `chilmesh summary <fi
 2. Emit that dict as the `.chil` `manifest.json` frontmatter when the `write_chil` export adapter (§5.1) lands.
 3. Add an agent guardrail: a local development hook (not part of the package). It refuses a raw `cat`/`head`/`tail` of `*.14`/`*.grd`/`*.2dm`/`*.13`/`*.msh`/`*.npy`/`*.npz`/`fort.NNN` files over 64 KB. It points to `chilmesh summary <file>` instead.
 
-Net: the format already points this way (manifest-first). Formalizing `summarize()` and the read-only-frontmatter agent contract is the cheap win. It is useful immediately for mesh inspection in routine sessions, independent of `.chil`.
-
 ---
 
 ## 7. Borrowing from `admesh/admesh`
 
 CHILmesh can borrow one idea from `admesh/admesh` and no source code.
-
-> Operator ask (#201, 2026-06-14): *"can we borrow any smart data structures,
-> I/O, anything from https://github.com/admesh/admesh"*
 
 `admesh/admesh` (Anthony Martin's ADMesh; **unrelated** to `domattioli/ADMESH`) is a C library for **repairing STL triangle-soup** for 3-D printing.
 
@@ -170,8 +139,6 @@ admesh is `float`-precision, 3-D and **tri-only**. It repairs surfaces and has n
 ### Recommendation
 
 Borrow **one idea** and copy no source. File a *future* `request: research` note for a tolerance-based **mesh-heal pass** (unconnected-edge stitch + hole-fill). Do this **iff** a dirty-input ingest path appears (STL/CAD or untrusted `.2dm`).
-
-CHILmesh already has the hash-edge connectivity that admesh is known for (`EdgeMap`). The borrowed idea needs no code, no dependency and no license entanglement.
 
 ---
 

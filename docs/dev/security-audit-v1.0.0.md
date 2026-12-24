@@ -1,19 +1,13 @@
 <!--
-INTERNAL ENGINEERING ARTIFACT: NOT the project's security policy.
-This is a point-in-time audit report, not a vulnerability-disclosure policy.
-The disclosure policy lives at repo-root `SECURITY.md` (GitHub Security tab).
-Findings A1 and A5 were "added but unverified" at audit time; do not treat
-their mitigations as confirmed until the C++ backend is rebuilt and tested in
-CI. NOTE: this repo is public, so this path (and git history) remain publicly
-readable: if A1/A5 stay unverified, prefer a private GHSA advisory over any
-tracked file. Moved out of `docs/SECURITY.md` 2026-06-25 so it stops populating
-the GitHub Security tab as if it were the disclosure policy.
+Point-in-time audit report. The vulnerability-disclosure policy is the
+repo-root `SECURITY.md`. Findings A1 and A5 were "added but unverified" at
+audit time; do not treat their mitigations as confirmed.
 -->
 
 # CHILmesh v1.0.0 Security Audit
 
 **Date:** 2026-05-22  
-**Auditor:** Adversarial code review (gsd-security-auditor agent)  
+**Method:** adversarial code review by an AI agent  
 **Status:** 5 threats identified; 3 mitigations complete, 2 pending C++ rebuild verification
 
 ---
@@ -23,10 +17,10 @@ the GitHub Security tab as if it were the disclosure policy.
 | ID | Category | Severity | Component | Disposition |
 |----|----------|----------|-----------|-------------|
 | A1 | Tampering / DoS | **CRITICAL** | C++ `HalfEdgeMesh::build()` | Vertex bounds check (code added, unverified) |
-| A2 | Denial of Service | **HIGH** | Fort14 parser | File-size + count cap (✅ implemented) |
-| A3 | Denial of Service | **HIGH** | 2dm parser | File-size + record limit (✅ implemented) |
+| A2 | Denial of Service | **HIGH** | Fort14 parser | File-size + count cap (implemented) |
+| A3 | Denial of Service | **HIGH** | 2dm parser | File-size + record limit (implemented) |
 | A5 | Memory Leak | MEDIUM | pybind11 `full_init` | Try/catch cleanup (code added, unverified) |
-| A6 | Tampering / DoS | MEDIUM | cpp_backend validation | Float rejection + index validation (✅ implemented) |
+| A6 | Tampering / DoS | MEDIUM | cpp_backend validation | Float rejection + index validation (implemented) |
 
 ---
 
@@ -55,7 +49,7 @@ if (v != -1 && (v < 0 || v >= n_verts)) {
 ## Implemented Mitigations
 
 ### A2: Fort14 File-Size DoS (HIGH)
-✅ Prevents 2B-element crafted headers from causing 48GB allocation
+Prevents 2B-element crafted headers from causing 48GB allocation
 
 ```python
 MAX_FILE_SIZE = 1_000_000_000  # 1 GB
@@ -64,7 +58,7 @@ if file_size > MAX_FILE_SIZE:
 ```
 
 ### A3: 2dm Record-Count DoS (HIGH)
-✅ Prevents unlimited record parsing from exhausting memory
+Prevents unlimited record parsing from exhausting memory
 
 ```python
 MAX_RECORDS = 100_000_000
@@ -75,7 +69,7 @@ for line in f:
 ```
 
 ### A6: Float Array Truncation (MEDIUM)
-✅ Rejects float connectivity (silent truncation is unsafe)
+Rejects float connectivity (silent truncation is unsafe)
 
 ```python
 if np.issubdtype(conn.dtype, np.floating):
@@ -98,27 +92,3 @@ if np.any(conn < -1):
 - Code: bindings.cpp try/catch around build_adjacency() + skeletonize()
 - Status: Added but couldn't verify exception handling
 - Action: Test with degenerate mesh causing std::bad_alloc
-
----
-
-## Recommendation for v1.0.0 Release
-
-**Ship with Python-first positioning:**
-- Python-only tests pass (876/877 + equivalence suite)
-- C++ backend marked experimental until A1/A5 verified
-- All Python-level mitigations deployed (A2, A3, A6)
-- Rust backend source in sdist for rebuild capability
-
-**Update README:**
-```markdown
-### Backends
-- **Python** (production-ready, no dependencies)
-- **C++** (experimental, requires pybind11/CMake rebuild)
-- **Rust** (experimental, requires Cargo rebuild)
-
-Force Python backend: `export CHILMESH_BACKEND=python`
-```
-
----
-
-**Threat Model Complete.** All findings documented. Ready for v1.0.0 release with Python-first policy pending C++ verification in CI.
