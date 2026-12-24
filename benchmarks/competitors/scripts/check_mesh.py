@@ -3,9 +3,9 @@
 mesh:     get the mesh file and require enough memory and disk for its campaign.
 prepared: require that a prepared campaign can run every cell that it schedules. Then do one untimed run
           of each tool under the limits of the mesh class, and compare its output with the reference as
-          the timed runs do. CHILmesh must use the C++ backend for both the edge numbering and the layer
+          the timed runs do. CHILmesh must use the named backend for both the edge numbering and the layer
           peel: when C++ declines a mesh, CHILmesh answers from Python, so every timed adjacency-cpp run
-          would be invalid.
+          would be invalid. C++ and Python must give the same edges and layers.
 
 Usage (after ``cgroups setup``, with the base interpreter):
     python -m benchmarks.competitors.scripts.check_mesh mesh --out-dir D --name STOFS2DGlobal_v2.1.14
@@ -34,7 +34,7 @@ from benchmarks.competitors.w2 import tools
 
 RESULT_PER_INPUT = 1.25  # bytes of one raw result.json per byte of fort.14
 FIXED_PER_INPUT = 6  # mesh, reference files with their sort scratch, two NetCDF files
-TRIAL_CELLS = (("chilmesh", "adjacency-cpp"), ("adcircpy", "parse"), ("ocsmesh", "parse"))
+TRIAL_CELLS = (("chilmesh", "adjacency-cpp"), ("chilmesh", "adjacency-python"), ("adcircpy", "parse"), ("ocsmesh", "parse"))
 
 
 def mesh_class(name):
@@ -49,11 +49,11 @@ def disk_needed(size, name):
     return int(size * (FIXED_PER_INPUT + raw * 1.5))
 
 
-def backend_reasons(result):
+def backend_reasons(result, wanted):
     actual = (result.get("adapter_result") or {}).get("actual_backend") or {}
     wrong = [f"{part} ran on {actual.get(part) or 'an unreported backend'}" for part in ("adjacency", "peel")
-             if actual.get(part) != "cpp"]
-    return ["the C++ backend declined this mesh: " + ", ".join(wrong)] if wrong else []
+             if actual.get(part) != wanted]
+    return [f"the {wanted} backend did not do this mesh: " + ", ".join(wrong)] if wrong else []
 
 
 def limit_reasons(name, path, out_dir, *, ram=None, free=None):
@@ -70,39 +70,44 @@ def limit_reasons(name, path, out_dir, *, ram=None, free=None):
 
 
 def trial(name, tool, operation, command, reference, out_dir, *, runner=run_measured):
-    """Reasons why one untimed run of this cell would not count, and a summary line."""
+    """Reasons why one untimed run of this cell would not count, a summary line, and the hash of its edges and layers."""
     limits, label = campaign.LIMITS[mesh_class(name)], f"{tool} {operation}"
     with tempfile.TemporaryDirectory(dir=out_dir, prefix="check-") as work:
         env = {**os.environ, **campaign.THREAD_ENV, "PYTHONPATH": str(machine.REPO_ROOT)}
         env.pop("VALENCE_TOKEN", None)
         if tool == "chilmesh":
-            env["CHILMESH_BACKEND"] = "cpp"
+            env["CHILMESH_BACKEND"] = operation.rpartition("-")[2]
         result = runner(command, timeout_s=limits["wall_s"], rss_limit_bytes=limits["rss_bytes"], env=env,
                         cwd=str(machine.REPO_ROOT), repeat_id="early-check", artifact_dir=Path(work) / "raw")
     if result["status"] != "ok":
         tail = (result.get("stderr_tail") or "").strip().splitlines()[-1:]
-        return [f"{label} cannot do one untimed run: " + "; ".join([result.get("reason") or "failed", *tail])], ""
+        return [f"{label} cannot do one untimed run: " + "; ".join([result.get("reason") or "failed", *tail])], "", None
     got = result.get("adapter_result") or {}
     proof = verify_output(got.get("output") or {}, reference)
-    reasons = [f"{label} output: {reason}" for reason in proof["reasons"]]
+    reasons, topology = [f"{label} output: {reason}" for reason in proof["reasons"]], None
     if operation.startswith("adjacency-"):
-        reasons += backend_reasons(result)
+        reasons += backend_reasons(result, env["CHILMESH_BACKEND"])
         work = got.get("operation_output") or {}
+        topology = work.get("topology_sha256")
         if work.get("verification_state") != "verified":
             reasons.append(f"{label}: {work.get('reason') or 'edges and layers not checked'}")
     peak = result.get("peak_rss_bytes") or 0
     return reasons, (f"{label}: nodes {proof['n_nodes']} elements {proof['n_elems']} process wall {result.get('wall_s') or 0:.0f} s "
-                     f"of {limits['wall_s']} s, peak memory {peak / 2**30:.1f} GiB of {limits['rss_bytes'] / 2**30:.0f} GiB")
+                     f"of {limits['wall_s']} s, peak memory {peak / 2**30:.1f} GiB of {limits['rss_bytes'] / 2**30:.0f} GiB"), topology
 
 
 def trials(manifest, prepared, out_dir, *, runner=run_measured):
     """One untimed run per mesh and tool; yields (reasons, summary line)."""
     for mesh in manifest["meshes"]:
+        seen = set()
         for cell in TRIAL_CELLS:
             commands = [prepared["commands"].get(e["repeat_id"]) for e in manifest["schedule"]
                         if (e["mesh"], e["tool"], e["operation"]) == (mesh, *cell)]
             if commands and commands[0]:
-                reasons, detail = trial(mesh, *cell, commands[0], prepared["references"][mesh], out_dir, runner=runner)
+                reasons, detail, topology = trial(mesh, *cell, commands[0], prepared["references"][mesh], out_dir, runner=runner)
+                if topology and seen - {topology}:
+                    reasons.append("C++ and Python give different edges or layers")
+                seen |= {topology} - {None}
                 yield [f"{mesh}: {reason}" for reason in reasons], f"{mesh} {detail}" if detail else ""
 
 
