@@ -139,7 +139,7 @@ Error classes and options: [`docs/API.md`](docs/API.md).
 
 ## 5. Examples and CLI
 
-Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)), or use the CLI: `chilmesh info|summary|convert|smooth|plot` (`python -m chilmesh` is equivalent; every subcommand takes `--help`).
+Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)), or use the CLI: `chilmesh info|summary|validate|convert|smooth|plot` (`python -m chilmesh` is equivalent; every subcommand takes `--help`).
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 

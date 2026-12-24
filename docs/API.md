@@ -419,7 +419,7 @@ A breaking change to a method marked Stable needs a major version bump, a 2-week
 | `Fort14ParseError`, `Gr3ParseError` "expected the header of ..." | A boundary segment declares the wrong number of nodes, so a node row stands where a header must stand (#346) | Correct the count of the segment before that line |
 | `ValueError` "node N has a coordinate or depth that is NaN or infinite" | A fort.14, `.2dm`, `.gr3` or `.chil` write; ADCIRC and SCHISM cannot use the file. No file is written | Set the value in `mesh.points` |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
-| `IOError` | File not found | Verify file path exists |
+| `FileNotFoundError` | File not found | Verify file path exists |
 
 ---
 
@@ -547,5 +547,5 @@ Four fixtures ship with the package: `chilmesh.examples.{annulus, donut, block_o
 
 ## Roadmap
 
-- Next: a faster CPU renderer and a full-lifecycle benchmark on the global STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
+- Next: a full-lifecycle benchmark on the global STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
 - Research: a medial-axis `skeletonize()` ([#223](https://github.com/domattioli/CHILmesh/issues/223)); size-controlled mesh cartograms ([#219](https://github.com/domattioli/CHILmesh/issues/219)).

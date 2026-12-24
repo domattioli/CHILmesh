@@ -1,6 +1,6 @@
 # CHILmesh Access Interface (CAI)
 
-The CAI is the stable public API of CHILmesh for downstream projects such as ADMESH and Valence. Every method listed here keeps its signatures, return types, and semantics through v1.0. A breaking change needs a major version bump and a minimum 2-week advance notice.
+The CAI is the stable public API of CHILmesh for downstream projects such as ADMESH and Valence. Every method listed here keeps its signatures, return types, and semantics within a major version. A breaking change needs a major version bump and a minimum 2-week advance notice.
 
 CAI version 1.0, effective from CHILmesh 0.2.0.
 
@@ -162,7 +162,7 @@ def admesh_metadata(self) -> Dict[str, Any]:
 
 ## 6. Stability guarantees
 
-### Guaranteed stable (until v2.0)
+### Guaranteed stable (within a major version)
 
 - All method signatures listed above
 - Return types (numpy arrays, Sets, and Dicts keep their structure)
@@ -179,8 +179,7 @@ def admesh_metadata(self) -> Dict[str, Any]:
 
 ### Breaking change policy
 
-- Before v1.0: breaking changes only in minor versions (0.3.0, 0.4.0).
-- From v1.0+: breaking changes only in major versions (2.0.0).
+- Breaking changes come only in major versions, such as 2.0.0.
 - Notice: minimum 2 weeks, given in a GitHub issue tagged `breaking-change`.
 - Transition: the old API stays deprecated for at least 2 releases before removal.
 

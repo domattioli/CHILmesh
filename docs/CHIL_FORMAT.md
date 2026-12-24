@@ -1,6 +1,6 @@
 # The `.chil` container format
 
-The `.chil` format and the `chilmesh.chil_io` module are **experimental**. The current layout is `format_version = 0`. CHILmesh 1.8.x reads `format_version = 0` archives written by 1.8.x; later minor releases may require migration.
+The `.chil` format and the `chilmesh.chil_io` module are **experimental**. The current layout is `format_version = 0`. CHILmesh 1.8 and newer read and write it; a later release may require migration.
 
 ## What a `.chil` is
 

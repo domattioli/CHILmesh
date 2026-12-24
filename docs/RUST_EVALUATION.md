@@ -80,17 +80,17 @@ No. A functionality is a candidate only if it meets three conditions:
 | angle-based smoother | Python, numpy-vectorized | moderate | numpy batch ops are already near-C; Rust gain marginal | **No** |
 | ADMESH warm-start truss | Python, numpy-vectorized | at scale | force loop is vectorized; any win is marginal and better placed in the existing C++ backend | **Marginal; prefer C++** |
 | fort.14/.13/.15 + gmsh I/O | Python | no (I/O-bound) | parse time is rarely the bottleneck; Rust I/O exists in the crate but shows no measured win | **No** |
-| spatial indexing (point-location / NN; planned Phase 5) | not implemented | would be | greenfield, so no incumbent to beat; a *fair* Rust candidate on merit | **Only open niche, but see below** |
+| spatial indexing (point-location / NN) | Python with `scipy.spatial.cKDTree` | moderate | the tree is already compiled | **No** |
 | topology mutations (split/swap/merge/collapse, #94) | Python | moderate | quad-edge `splice` gives O(1) local edits (the feasibility doc's strongest argument); the crate has `add_element`/`remove_element` stubs | **Compiled backend could help; but C++ half-edge is the vehicle** |
 
-The only open niches are spatial indexing and topology-mutation `splice`. Even there, the sensible vehicle is the existing C++ half-edge backend, which is ahead on the shared core, bit-identical, and in CI.
+The only open niche is topology-mutation `splice`. Even there, the sensible vehicle is the existing C++ half-edge backend, which is ahead on the shared core, bit-identical, and in CI.
 
 ### 5.1 Default backend and opt-in: can Rust replace Python as the default?
 
 No. Points for and against:
 
 - Both compiled backends are opt-in. A plain `pip install chilmesh` from PyPI ships pure Python only ([#229](https://github.com/domattioli/CHILmesh/issues/229)). C++ has prebuilt wheels (`pip install "chilmesh[cpp]"`). Rust needs a Rust toolchain (`maturin build …`).
-- Auto-selection already prefers Rust over Python when Rust is built. `backend_info()` (`src/chilmesh/__init__.py`) picks the fastest *available* backend in the order C++ → Rust → Python, and it honors `CHILMESH_BACKEND`. A user who has not opted into C++ already gets Rust *if the Rust extension is present*. That user gets pure Python only because the wheel ships nothing compiled.
+- `backend_info()` lists Rust when it is built, but never selects it: mesh construction uses C++ or Python.
 - A compiled default needs prebuilt wheels, and those should carry the faster backend, which is C++.
 - Rust has one distribution advantage: maturin builds an `abi3` wheel, so a *single* wheel per platform works across Python 3.8+. The pybind11 C++ extension needs a wheel per Python version. That does not outweigh a slower hot path.
 

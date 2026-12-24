@@ -4,7 +4,7 @@ Run:
 
     python examples/04_spatial_queries.py
 
-Demonstrates the Phase 5 spatial-indexing API: locate the element
+Demonstrates the spatial-indexing API: locate the element
 containing an arbitrary point, list elements within a radius, and find
 the k nearest vertices to a query point.
 """

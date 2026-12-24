@@ -74,9 +74,9 @@ Most tests are parametrized over five bundled fixtures: `annulus`, `donut`,
 - **Do not create ephemeral branches.** Check out `development`
   (`git checkout development`) before you start.
 - **Never push directly to `main`.** All changes flow through a PR:
-  `development → main` (rolling PR #194).
+  `development → main`.
 - Open a PR on `development`, pass CI, merge to `main` only via PR squash-merge
-  or rebase-merge. Delete the branch after merge.
+  or rebase-merge.
 
 ## Commit discipline
 

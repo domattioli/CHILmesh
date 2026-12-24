@@ -104,7 +104,7 @@ mesh = Mesh.read_from_fort14("ocean.14")
 
 ### Optional C++ backend
 
-Initialization can opt into the bundled C++ half-edge extension. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`, 76 parametrized cases).
+Initialization can use the C++ half-edge extension, a separate package: `pip install "chilmesh[cpp]"`. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`).
 
 ```python
 import chilmesh
@@ -113,7 +113,7 @@ chilmesh.backend_info()
 # {'available': ['cpp', 'python'], 'selected': 'cpp', 'versions': {...}}
 ```
 
-Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `cpp`, or `rust`). When it is unset, CHILmesh selects the first available backend (order: C++ → Rust → Python).
+Set the `CHILMESH_BACKEND` environment variable to force a backend (`python` or `cpp`). When it is unset, CHILmesh uses C++ when it is installed, else Python. Mesh construction never uses the Rust extension.
 
 The Rust backend is frozen: it stays output-equivalent but gets no further development. Use C++ as the compiled backend. See [`RUST_EVALUATION.md`](RUST_EVALUATION.md).
 
@@ -247,7 +247,7 @@ connectivity_info = adapter.get_mesh_connectivity_info()
 
 ### Error: "AttributeError: CHILmesh has no attribute 'get_vertex_edges'"
 
-**Cause:** You use CHILmesh < 1.0.0.
+**Cause:** You use an old CHILmesh version.
 
 **Fix:**
 ```bash
@@ -256,7 +256,7 @@ pip install --upgrade 'chilmesh>=1.0.0'
 
 ### Error: "ModuleNotFoundError: No module named 'chilmesh.bridge'"
 
-**Cause:** You use CHILmesh < 1.0.0, or Python cannot find the bridge module.
+**Cause:** You use an old CHILmesh version, or Python cannot find the bridge module.
 
 **Fix:**
 ```bash

@@ -102,8 +102,6 @@ for edge_id in edges:
 | `edge2elem(e)` | O(1) | Direct array indexing |
 | `get_vertex_edges(v)` | O(1) + O(k) copy | k = incident edges |
 | `get_vertex_elements(v)` | O(1) + O(k) copy | k = incident elements |
-| `_build_vert2edge()` | O(n_edges) | Linear |
-| `_build_vert2elem()` | O(n_elems * avg_elem_size) | Linear |
 | `_validate_adjacencies()` | O(n_verts + n_edges) | Full check |
 
 ## Debugging

@@ -87,7 +87,6 @@ prune .github
 prune tests
 global-exclude .gitattributes
 global-exclude .gitignore
-exclude docs/LEXICON_PROPOSAL.md
 global-exclude CODEX.md
 global-exclude COPILOT.md
 global-exclude copilot-instructions.md

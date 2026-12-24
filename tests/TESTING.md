@@ -140,7 +140,7 @@ The `build-and-smoke` job runs ubuntu-only and uses a `$RUNNER_TEMP`-based venv 
 - `actions/setup-python` uses `check-latest: true` so a cached interpreter is replaced when GitHub publishes a newer patch release for the requested minor. The pip cache still hits because `cache-dependency-path: pyproject.toml`.
 - `MPLCONFIGDIR` is set to a per-run `$RUNNER_TEMP` subdir on every job. matplotlib's first-run font-cache build dominates macOS wall-clock; routing it to tmp keeps the cost predictable and prevents `$HOME` writes on shared runners.
 
-Platform support claim: "All tests pass on Python 3.11 / 3.13 × Ubuntu / macOS / Windows."
+CI covers Python 3.11 and 3.13 on Ubuntu, and 3.13 on macOS and Windows.
 
 ## Troubleshooting
 

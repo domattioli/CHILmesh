@@ -36,7 +36,9 @@ We acknowledge each report and agree a fix and disclosure timeline with you.
   by malformed mesh input (e.g. invalid vertex coordinates, degenerate elements,
   topological violations) are treated as security concerns.
 - **Mesh file parsing.** CHILmesh parses untrusted mesh files (`fort.14`, `.2dm` and others).
-  Parser robustness (size and record caps, dtype and index validation) is in scope.
+  Parser robustness is in scope: a count that the file does not back up, a vertex id
+  outside the mesh, and values that are not integers must raise, not crash or fill the memory.
+  The readers set no limit on the file size; `.chil` archives have limits (`docs/CHIL_FORMAT.md`).
 - **Compiled backends.** To run only the pure-Python backend, set `CHILMESH_BACKEND=python`.
 - **Secrets.** No tokens, API keys, or production credentials are committed to the
   repository. All write surfaces (CI, deployment, PyPI publishing) read secrets
