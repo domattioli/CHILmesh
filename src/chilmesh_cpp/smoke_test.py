@@ -6,7 +6,8 @@ one-liner is fragile (#256).
 
 Runs ``full_init`` on a 2-triangle unit square and asserts the topology
 invariants: 4 verts, 2 elems, 5 unique edges (4 boundary + 1 shared diagonal),
-adjacency built, at least one peel layer, edge2vert shape (5, 2).
+adjacency built, at least one peel layer, edge2vert shape (5, 2). Then checks
+that ``edge_tables`` and ``peel_tables``, which chilmesh calls, agree with it.
 """
 import numpy as np
 
@@ -21,5 +22,11 @@ assert m.n_edges == 5, m.n_edges
 assert m.adjacency_built, "adjacency not built"
 assert m.n_layers >= 1, m.n_layers
 assert np.asarray(m.edge2vert).shape == (5, 2), np.asarray(m.edge2vert).shape
+
+tables = chilmesh_cpp.edge_tables(conn, 4)
+assert np.array_equal(tables["Edge2Vert"], m.edge2vert), tables["Edge2Vert"]
+layers = chilmesh_cpp.peel_tables(conn, tables["Edge2Vert"], tables["Elem2Edge"],
+                                  tables["Edge2Elem"], *tables["Vert2Edge"])
+assert [len(v) for v in layers["OE"]] == [2], layers
 print("chilmesh_cpp full_init smoke OK:", m.n_verts, "v", m.n_elems, "e",
       m.n_edges, "edges", m.n_layers, "layers")

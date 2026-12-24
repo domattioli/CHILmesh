@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "chilmesh-cpp"
-version = "0.6.2"
+version = "0.6.3"
 description = "C++ half-edge backend for CHILmesh"
 authors = [{name = "Dominik O. Mattioli"}, {name = "Ethan J. Kubatko"}]
 requires-python = ">=3.11"

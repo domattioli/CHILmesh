@@ -5,7 +5,7 @@ from pathlib import Path
 import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
-from ._compact_tables import CompactSetDict, row_reader, smallest_int
+from ._compact_tables import CompactSetDict, group_order, row_reader, smallest_int
 from ._deleted_rows import live_connectivity, live_mask
 from ._text_lines import TextLines, each_row, number_rows
 from ._progress import track as _track
@@ -22,13 +22,13 @@ from copy import deepcopy
 
 __all__ = ['CHILmesh', 'write_fort14']
 
-_ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
 _BLOCK = 1 << 18  # elements oriented at a time
 _FIND_ELEMENT_K = 20          # nearest-centroid fast path of find_element
 _BARY_TOL = 1e-10             # barycentric slack, dimensionless
 _DEGENERATE_TOL = 1e-12       # |2*area| <= tol * (longest edge)^2 means a triangle contains nothing
 _REACH_PAD = 1e-6             # relative inflation of the reach radii in find_element's second pass
 _REACH_BIN_FACTOR = 4.0       # geometric width of one element-size class
+_AREA_BLOCK = 1 << 16         # elements per step of signed_area on triangles
 
 def _unique_in_order(row: np.ndarray) -> list:
     """Vertex IDs of one connectivity row without padding repeats, order kept."""
@@ -123,7 +123,10 @@ class CHILmesh(CHILmeshPlotMixin):
             edges = mesh.get_vertex_edges(5)
             elems = mesh.get_vertex_elements(5)
     """
-    
+
+    # (offsets, edge ids) by vertex, set only from the table build to the end of the first peel.
+    _vert_edges: Any = None
+
     @property
     def grid_name(self):
         """Grid name property."""
@@ -339,7 +342,6 @@ class CHILmesh(CHILmeshPlotMixin):
         self.layers: Dict[str, List] = {"OE": [], "IE": [], "OV": [], "IV": [], "bEdgeIDs": []}
         self._peel_backend: Opt[str] = None  # "cpp" or "python" after a peel
         self._adjacency_backend: Opt[str] = None  # edge numbering source, same values
-        self._cpp_init: Any = None  # CppMesh shared by adjacency + peel during init
         self.type: Opt[str] = None
 
         # If no inputs are provided, create a random Delaunay triangulation
@@ -408,16 +410,9 @@ class CHILmesh(CHILmeshPlotMixin):
             else:
                 self.type = "Mixed-Element"
 
-            # One C++ build (when C++ is selected) serves both the adjacency
-            # edge numbering and the peel; it is dropped after init.
-            self._cpp_init = (self._cpp_full_init()
-                              if compute_adjacencies and compute_layers else None)
-            try:
-                self._init_adjacency_and_layers(
-                    compute_adjacencies, compute_layers, validate,
-                    seed_boundary_kinds, seed_ibtypes)
-            finally:
-                self._cpp_init = None
+            self._init_adjacency_and_layers(
+                compute_adjacencies, compute_layers, validate,
+                seed_boundary_kinds, seed_ibtypes)
 
             # Spatial indices, unless caller opts out (#204): built when first used
             if build_spatial_indices:
@@ -430,10 +425,15 @@ class CHILmesh(CHILmeshPlotMixin):
         if compute_adjacencies:
             self._build_adjacencies( validate=validate )
         if compute_layers:
-            self._peel(
-                seed_boundary_kinds=seed_boundary_kinds,
-                seed_ibtypes=seed_ibtypes,
-            )
+            # The tables are new here, so the peel can use the edges of each vertex too.
+            self._vert_edges = self.adjacencies["Vert2Edge"].arrays()
+            try:
+                self._peel(
+                    seed_boundary_kinds=seed_boundary_kinds,
+                    seed_ibtypes=seed_ibtypes,
+                )
+            finally:
+                del self._vert_edges
 
     def _ensure_ccw_orientation( self ) -> None:
         """Ensure counter-clockwise orientation of every element.
@@ -514,14 +514,18 @@ class CHILmesh(CHILmeshPlotMixin):
         elem_ids = np.asarray(elem_ids, dtype=np.intp)
 
         if self.connectivity_list.shape[1] == 3:
-            # Pure triangular mesh — single vectorised path
-            verts = self.connectivity_list[elem_ids]          # (n, 3)
-            x, y = self.points[:, 0][verts], self.points[:, 1][verts]
-            return 0.5 * (
-                x[:, 0] * (y[:, 1] - y[:, 2])
-                + x[:, 1] * (y[:, 2] - y[:, 0])
-                + x[:, 2] * (y[:, 0] - y[:, 1])
-            )
+            # Pure triangular mesh. In blocks, so that the corners of a large mesh
+            # are not all held at once.
+            areas = np.empty(len(elem_ids))
+            px, py = self.points[:, 0], self.points[:, 1]
+            if len(elem_ids) > len(px):
+                px, py = px.copy(), py.copy()  # contiguous: faster to index
+            for i in range(0, len(elem_ids), _AREA_BLOCK):
+                a, b, c = self.connectivity_list[elem_ids[i:i + _AREA_BLOCK]].T
+                ya, yb, yc = py[a], py[b], py[c]
+                areas[i:i + _AREA_BLOCK] = 0.5 * (
+                    px[a] * (yb - yc) + px[b] * (yc - ya) + px[c] * (ya - yb))
+            return areas
 
         # 4-column connectivity: separate padded triangles from quads
         rows = self.connectivity_list[elem_ids]               # (n, 4)
@@ -600,33 +604,6 @@ class CHILmesh(CHILmeshPlotMixin):
 
         return tri_elems, quad_elems
     
-    @staticmethod
-    def _edges_from_cpp(cpp: Any, used: Opt[np.ndarray], n_cols: int,
-                        lo: np.ndarray, hi: np.ndarray) -> Opt[Tuple[np.ndarray, np.ndarray]]:
-        """Edge table and the edge id of each element side from a ``CppMesh``.
-
-        ``lo`` and ``hi`` are the sorted vertex ids of the sides, element by
-        element; ``used`` holds their places in the flat table (None = all).
-        Returns ``(edge2vert, inverse)`` in the exact form the NumPy path in
-        ``_build_adjacencies`` produces (canonical ``(min, max)`` rows,
-        first-encounter numbering), or ``None`` when the C++ tables do not
-        reproduce it, so the caller falls back to NumPy.
-        """
-        e2v = np.sort(np.asarray(cpp.edge2vert, dtype=np.int64), axis=1)
-        e2e = np.asarray(cpp.elem2edge)
-        n_edges = e2v.shape[0]
-        if n_edges == 0 or len(lo) == 0 or e2e.ndim != 2 or e2e.shape[1] != n_cols:
-            return None
-        inverse = e2e.ravel() if used is None else e2e.ravel()[used]
-        if len(inverse) != len(lo) or inverse.min() < 0 or inverse.max() >= n_edges:
-            return None
-        if not (np.array_equal(e2v[inverse, 0], lo) and np.array_equal(e2v[inverse, 1], hi)):
-            return None
-        run_max = np.maximum.accumulate(inverse)
-        if inverse[0] != 0 or run_max[-1] != n_edges - 1 or np.any(np.diff(run_max) > 1):
-            return None
-        return e2v, inverse
-
     def _build_adjacencies( self, validate: bool = True ) -> None:
         """Build adjacency lists for the mesh (vectorized)."""
         from .mesh_topology import EdgeMap
@@ -643,14 +620,49 @@ class CHILmesh(CHILmeshPlotMixin):
             self.connectivity_list[tri_elems, 3] = self.connectivity_list[tri_elems, 0]
 
         conn = self.connectivity_list
-        n_elems, n_cols = conn.shape[0], conn.shape[1]
         n_verts = self.n_verts
+        tables = self._cpp_tables(conn, n_verts)
+        self._adjacency_backend = "python" if tables is None else "cpp"
+        if tables is None:
+            tables = self._numpy_tables(conn, n_verts)
+        self.n_edges = len(tables["Edge2Vert"])
+        self.adjacencies = {
+            "Elem2Vert": conn,
+            "Edge2Vert": tables["Edge2Vert"],
+            "EdgeMap": EdgeMap._from_arrays(*tables["EdgeMap"]),
+            "Elem2Edge": tables["Elem2Edge"].astype(int, copy=False),  # -1 = padded slot (#343)
+            "Vert2Edge": CompactSetDict.from_arrays(*tables["Vert2Edge"]),
+            "Vert2Elem": CompactSetDict.from_arrays(*tables["Vert2Elem"]),
+            "Edge2Elem": tables["Edge2Elem"].astype(int, copy=False),
+        }
+        if validate:
+            self._validate_adjacencies()
 
-        # Element sides in element-major, slot-minor order (same traversal order
-        # as the legacy Python loop) so first-encounter edge IDs remain consistent
-        # with the C++ backend. Arrays are dropped early: they set the peak memory.
-        v0 = conn.ravel(order='C').astype(np.int64)
-        v1 = np.roll(conn, -1, axis=1).ravel(order='C').astype(np.int64)
+    @staticmethod
+    def _cpp_tables(conn: np.ndarray, n_verts: int) -> Opt[Dict[str, Any]]:
+        """The tables of ``_numpy_tables`` from the C++ backend, or None.
+
+        None means that C++ is not the selected backend (``chilmesh.backend_info()``,
+        ``CHILMESH_BACKEND``), that the installed ``chilmesh_cpp`` has no
+        ``edge_tables``, or that a vertex id is not below ``n_verts``.
+        """
+        from . import backend_info
+        if backend_info()["selected"] != "cpp":
+            return None
+        from .backends import cpp_backend
+        return cpp_backend.edge_tables(conn, n_verts)
+
+    @staticmethod
+    def _numpy_tables(conn: np.ndarray, n_verts: int) -> Dict[str, Any]:
+        """Edge and vertex tables of ``conn``, with edges numbered as the sides first meet them.
+
+        Arrays are dropped early: they set the peak memory.
+        """
+        n_elems, n_cols = conn.shape
+        # Element sides in element-major, slot-minor order. A negative id or two
+        # equal ids is not a side.
+        v0 = smallest_int(conn.ravel())
+        v1 = smallest_int(np.roll(conn, -1, axis=1).ravel())
         valid = (v0 >= 0) & (v1 >= 0) & (v0 != v1)
         used = None if valid.all() else np.flatnonzero(valid)  # None: every slot is a side
         if used is not None:
@@ -658,77 +670,61 @@ class CHILmesh(CHILmeshPlotMixin):
         del valid
         lo, hi = np.minimum(v0, v1), np.maximum(v0, v1)
         del v0, v1
+        n_sides = len(lo)
 
-        cpp = getattr(self, "_cpp_init", None)
-        cpp_edges = self._edges_from_cpp(cpp, used, n_cols, lo, hi) if cpp is not None else None
-        self._adjacency_backend = "cpp" if cpp_edges is not None else "python"
-        if cpp_edges is not None:
-            # C++ half-edge numbering is first-encounter, same as below (#301).
-            unique_edges, inverse = cpp_edges
-        elif len(lo) and n_verts * n_verts < _ADJ_KEY_LIMIT and int(hi.max()) < n_verts:
-            # 1-D key lo*n+hi: equal keys are the same edge (#336).
-            key = lo * n_verts + hi
-            order = np.argsort(key, kind='stable')
-            key = key[order]
-            starts = np.concatenate([[True], key[1:] != key[:-1]])
-            del key
-            first = order[starts]  # first side of each edge, because the sort is stable
-            is_first = np.zeros(len(lo), dtype=bool)
-            is_first[first] = True
-            unique_edges = np.column_stack([lo[is_first], hi[is_first]])
-            edge_id = (np.cumsum(is_first) - 1)[first]
-            inverse = np.empty(len(lo), dtype=np.int64)
-            inverse[order] = np.repeat(edge_id, np.diff(np.append(np.flatnonzero(starts), len(lo))))
-            del order, starts, first, is_first, edge_id
+        # Sort the sides by (lo, hi); equal pairs are one edge and keep their order.
+        order = group_order(hi, n_verts)[1]
+        order = order[group_order(lo[order], n_verts)[1]]
+        starts = np.ones(n_sides, dtype=bool)
+        a = lo[order]
+        same = a[1:] == a[:-1]
+        a = hi[order]
+        same &= a[1:] == a[:-1]
+        np.logical_not(same, out=starts[1:])
+        del a, same
+        first = order[starts]  # first side of each edge
+        is_first = np.zeros(n_sides, dtype=bool)
+        is_first[first] = True
+        edge2vert = np.column_stack([lo[is_first], hi[is_first]]).astype(np.int64)
+        # The edges in (lo, hi) order, and the edge of each side.
+        edge_id = (np.cumsum(is_first) - 1)[first]
+        del is_first, first, lo, hi
+        n_edges = len(edge2vert)
+        inverse = np.empty(n_sides, dtype=int)
+        inverse[order] = np.repeat(edge_id, np.diff(np.append(np.flatnonzero(starts), n_sides)))
+        del order, starts, edge_id
+
+        if used is None:
+            elem2edge = inverse.reshape(n_elems, n_cols)
         else:
-            unique_lex, first_occur, inverse_lex = np.unique(
-                np.column_stack([lo, hi]), axis=0, return_index=True, return_inverse=True
-            )
-            # Restore first-encounter ordering so edge IDs match the C++ backend.
-            insert_order = np.argsort(first_occur, kind='stable')
-            unique_edges = unique_lex[insert_order]
-            lex_to_ins = np.empty(len(insert_order), dtype=np.int64)
-            lex_to_ins[insert_order] = np.arange(len(insert_order), dtype=np.int64)
-            inverse = lex_to_ins[inverse_lex.reshape(-1)]
-        del lo, hi
-
-        n_edges = len(unique_edges)
-        self.n_edges = n_edges
-        edge2vert = unique_edges
-
-        elem2edge = np.full((n_elems, n_cols), -1, dtype=int)  # -1 = padded slot (#343)
-        elem2edge.ravel()[slice(None) if used is None else used] = inverse
+            elem2edge = np.full((n_elems, n_cols), -1, dtype=int)
+            elem2edge.ravel()[used] = inverse
 
         # First element of each edge, then the last other one. A later write wins.
         edge2elem = np.full((n_edges, 2), -1, dtype=int)
-        elem = np.repeat(np.arange(n_elems), n_cols) if used is None else used // n_cols
+        elem = smallest_int(np.arange(n_elems))
+        elem = np.repeat(elem, n_cols) if used is None else elem[used // n_cols]
         edge2elem[inverse[::-1], 0] = elem[::-1]
         other = np.flatnonzero(edge2elem[inverse, 0] != elem)
         edge2elem[inverse[other], 1] = elem[other]
         del inverse, elem, other, used
 
-        edge_map = EdgeMap._from_edge2vert(unique_edges, n_verts)
-        vert2edge = CompactSetDict.from_pairs(
-            np.concatenate([unique_edges[:, 0], unique_edges[:, 1]]),
-            np.tile(np.arange(n_edges, dtype=np.int64), 2),
-            n_verts,
-        )
-
+        ptr, ids = group_order(edge2vert[:, 0], n_verts)
+        edge_map = ptr, smallest_int(edge2vert[ids, 1]), ids
+        ends = np.concatenate([smallest_int(edge2vert[:, 0]), smallest_int(edge2vert[:, 1])])
+        ptr, ids = group_order(ends, n_verts)
+        del ends
+        ids %= max(n_edges, 1)
+        vert2edge = ptr, ids
         flat_v = conn.ravel()
-        place = np.flatnonzero(flat_v >= 0)
-        vert2elem = CompactSetDict.from_pairs(flat_v[place], place // n_cols, n_verts)
-
-        self.adjacencies = {
-            "Elem2Vert": conn,
-            "Edge2Vert": edge2vert,
-            "EdgeMap": edge_map,
-            "Elem2Edge": elem2edge,
-            "Vert2Edge": vert2edge,
-            "Vert2Elem": vert2elem,
-            "Edge2Elem": edge2elem,
-        }
-        if validate:
-            self._validate_adjacencies()
+        if flat_v.min(initial=0) >= 0:
+            vert2elem = group_order(flat_v, n_verts, width=n_cols)
+        else:
+            place = np.flatnonzero(flat_v >= 0)
+            ptr, ids = group_order(flat_v[place], n_verts)
+            vert2elem = ptr, smallest_int(place[ids] // n_cols)
+        return {"Edge2Vert": edge2vert, "Elem2Edge": elem2edge, "Edge2Elem": edge2elem,
+                "EdgeMap": edge_map, "Vert2Edge": vert2edge, "Vert2Elem": vert2elem}
 
     def _validate_adjacencies(self) -> None:
         """
@@ -1340,85 +1336,58 @@ class CHILmesh(CHILmeshPlotMixin):
             )
         return np.unique(np.concatenate([seg["nodes"] for seg in matching]))
 
-    def _cpp_full_init(self) -> Any:
-        """Build the C++ half-edge mesh (adjacency + peel) when C++ is selected.
+    def _edges_by_vertex(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Offsets and edge ids by vertex; a last row holds ends that are no vertex (-1)."""
+        n = len(self.points)
+        ends = self.adjacencies["Edge2Vert"].ravel()
+        ptr, ids = group_order(np.where(ends < 0, n, ends), n + 1)
+        ids //= 2
+        return ptr, ids
 
-        Returns the ``CppMesh`` from ``chilmesh_cpp.full_init``, or ``None``
-        when C++ is not the selected backend (``chilmesh.backend_info()``,
-        ``CHILMESH_BACKEND``) or the mesh is outside what the half-edge build
-        accepts. The C++ build assumes a valid 2-manifold: in-range vertex
-        ids, no repeated vertex inside an element, at most two elements per
-        edge. Anything else stays on the Python path.
+    def _elem2edge_for_peel(self) -> Opt[np.ndarray]:
+        """``Elem2Edge`` when it lists every edge under the elements of ``Edge2Elem``, else None.
+
+        A caller can replace the tables. The peel finds the next frontier through this
+        one, so a table that misses an edge would lose a part of a layer.
         """
-        if not self.n_elems or not self.n_verts:
+        elem2edge = self.adjacencies.get("Elem2Edge")
+        if self._vert_edges is not None:
+            return elem2edge  # just built
+        edge2elem = self.adjacencies["Edge2Elem"]
+        n_edges = len(edge2elem)
+        if elem2edge is None or elem2edge.shape != self.connectivity_list.shape or not n_edges:
             return None
-        from . import backend_info
-        if backend_info()["selected"] != "cpp":
+        if elem2edge.max(initial=-1) >= n_edges or edge2elem[:, 0].min() < 0 or edge2elem.max() >= len(elem2edge):
             return None
-        from .backends import cpp_backend
-
-        conn = np.array(self.connectivity_list, dtype=np.int32)
-        if conn.ndim != 2 or conn.shape[1] not in (3, 4):
-            return None
-        if conn.shape[1] == 4:
-            tri_elems, _ = self._elem_type()
-            conn[tri_elems, 3] = -1  # C++ marks a triangle row with -1 padding
-        if conn[:, :3].min() < 0 or conn.max() >= self.n_verts:
-            return None
-        srt = np.sort(conn, axis=1)
-        if np.any((srt[:, 1:] == srt[:, :-1]) & (srt[:, 1:] >= 0)):
-            return None
-        # Edge use count from 1-D int64 keys: a key seen 3+ times is non-manifold.
-        v0 = conn.astype(np.int64)
-        v1 = np.roll(v0, -1, axis=1)
-        if conn.shape[1] == 4:
-            pad = v0[:, 3] < 0
-            v1[pad, 2] = v0[pad, 0]  # triangle row closes on slot 2
-        ok = (v0 >= 0) & (v1 >= 0)
-        keys = np.minimum(v0, v1)
-        keys *= self.n_verts
-        keys += np.maximum(v0, v1, out=v1)
-        keys = keys[ok]
-        del srt, v0, v1, ok
-        keys.sort()
-        if keys.size > 2 and np.any(keys[2:] == keys[:-2]):
-            return None
-        n_edges = 1 + int(np.count_nonzero(keys[1:] != keys[:-1]))
-        del keys
-        cpp = cpp_backend.full_init(self.points, conn)
-        # Overlapping elements that run along an edge in the same direction get
-        # that edge twice in C++; the Python tables hold it once.
-        return cpp if cpp.n_edges == n_edges else None
+        for k in (0, 1):
+            edges = np.flatnonzero(edge2elem[:, k] >= 0)
+            if not (elem2edge[edge2elem[edges, k]] == edges[:, None]).any(axis=1).all():
+                return None
+        return elem2edge
 
     def _peel_cpp(self) -> bool:
         """Run the layer peel on the C++ backend when it is selected.
 
-        Returns ``True`` when ``self.layers`` and ``self.n_layers`` were filled
-        from ``chilmesh_cpp.full_init`` (reusing the mesh built during
-        ``_initialize_mesh`` when present). Returns ``False`` (caller runs the
-        Python peel) when ``_cpp_full_init`` declines, or when the C++ edge
-        numbering differs from ``self.adjacencies["Edge2Vert"]``, so
-        ``bEdgeIDs`` always index the Python edge table. Layer arrays are
-        sorted int64, the same form the Python peel produces.
+        Returns ``True`` when ``self.layers`` and ``self.n_layers`` were filled, with the
+        layers the Python peel gives (sorted int64 arrays). Returns ``False`` (caller runs
+        the Python peel) when C++ is not selected, when the installed ``chilmesh_cpp`` has
+        no ``peel_tables``, or when a caller replaced the adjacency tables with ones that
+        do not fit together.
         """
         self._peel_backend = "python"
-        if "Edge2Vert" not in self.adjacencies:
+        from . import backend_info
+        if "Edge2Vert" not in self.adjacencies or backend_info()["selected"] != "cpp":
             return False
-        cpp = getattr(self, "_cpp_init", None)
-        if cpp is None:
-            cpp = self._cpp_full_init()
-        if cpp is None:
+        elem2edge = self._elem2edge_for_peel()
+        if elem2edge is None:
             return False
-
-        py_e2v = self.adjacencies["Edge2Vert"]
-        cpp_e2v = np.sort(np.asarray(cpp.edge2vert, dtype=np.int64), axis=1)
-        if cpp_e2v.shape != py_e2v.shape or not np.array_equal(cpp_e2v, py_e2v):
+        from .backends import cpp_backend
+        ptr, ids = self._vert_edges or self._edges_by_vertex()
+        layers = cpp_backend.peel_tables(
+            self.connectivity_list, self.adjacencies["Edge2Vert"], elem2edge,
+            self.adjacencies["Edge2Elem"], ptr[:len(self.points) + 1], ids[:ptr[len(self.points)]])
+        if layers is None:
             return False
-
-        layers = {"OE": [], "IE": [], "OV": [], "IV": [], "bEdgeIDs": []}
-        for layer in cpp.layers:
-            for key in layers:
-                layers[key].append(np.sort(np.asarray(layer[key], dtype=np.int64)))
         self.layers = layers
         self.n_layers = len(layers["OE"])
         self._peel_backend = "cpp"
@@ -1474,13 +1443,12 @@ class CHILmesh(CHILmeshPlotMixin):
 
         edge2vert = self.adjacencies["Edge2Vert"]
         edge2elem = self.adjacencies["Edge2Elem"]
-        elem2edge = self.adjacencies["Elem2Edge"]
+        elem2edge = self._elem2edge_for_peel()
         # Each layer reads only the rows next to its frontier, so the cost of the
-        # whole peel follows the mesh size, not layers x mesh size.
+        # whole peel follows the mesh size, not layers x mesh size. take() reads rows
+        # faster than an index array does.
         n_edges = len(edge2vert)
-        ends = edge2vert.ravel()
-        order = smallest_int(np.argsort(ends, kind="stable") // 2)  # edge ids grouped by vertex
-        first_edge = np.concatenate([[0], np.cumsum(np.bincount(ends, minlength=len(self.points)))])
+        first_edge, order = self._vert_edges or self._edges_by_vertex()
         # The extra last slot reads -1, which marks "no element", as consumed.
         consumed = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
         consumed[-1] = True
@@ -1514,13 +1482,13 @@ class CHILmesh(CHILmeshPlotMixin):
                     f"element set, indicating a malformed or non-manifold mesh."
                 )
             # Step 2: OV = vertices on boundary edges that no earlier layer took
-            ov_raw = edge2vert[iLbEdgeIDs].ravel()
+            ov_raw = edge2vert.take(iLbEdgeIDs, axis=0).ravel()
             iLOV = _sorted_unique(ov_raw[~vert_consumed[ov_raw]])
             self.layers["OV"].append(iLOV)
             self.layers["bEdgeIDs"].append(iLbEdgeIDs)
 
             # Steps 3 and 4: OE = active elements adjacent to those boundary edges
-            oe_raw = edge2elem[iLbEdgeIDs].ravel()
+            oe_raw = edge2elem.take(iLbEdgeIDs, axis=0).ravel()
             iLOE = _sorted_unique(oe_raw[~consumed[oe_raw]])
             self.layers["OE"].append(iLOE)
             consumed[iLOE] = True
@@ -1530,7 +1498,7 @@ class CHILmesh(CHILmeshPlotMixin):
             start = first_edge[iLOV]
             count = first_edge[iLOV + 1] - start
             shift = np.repeat(start - (np.cumsum(count) - count), count)
-            ie_raw = edge2elem[order[shift + np.arange(len(shift))]].ravel()
+            ie_raw = edge2elem.take(order[shift + np.arange(len(shift))], axis=0).ravel()
             iLIE = _sorted_unique(ie_raw[~consumed[ie_raw]])
             self.layers["IE"].append(iLIE)
             consumed[iLIE] = True
@@ -1538,7 +1506,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
             # Step 8: IV = vertices of (OE ∪ IE) connectivity, minus OV
             layer_elems = np.concatenate((iLOE, iLIE))
-            lv = _sorted_unique(self.connectivity_list[layer_elems])
+            lv = _sorted_unique(self.connectivity_list.take(layer_elems, axis=0))
             is_ov[iLOV] = True
             iLIV = lv[(lv >= 0) & ~is_ov[lv]]
             is_ov[iLOV] = False
@@ -1550,12 +1518,14 @@ class CHILmesh(CHILmeshPlotMixin):
             # Step 1 of the next layer: edges with one active element left. Only
             # edges of consumed elements can have become one, except after layer 0,
             # when a seed filter can leave boundary edges behind.
-            if iL == 1 and seed_nodes is not None:
+            if elem2edge is None or (iL == 1 and seed_nodes is not None):
                 near = np.arange(n_edges)
             else:
-                near = elem2edge[layer_elems].ravel()
-                near = _sorted_unique(near[near >= 0])
-            iLbEdgeIDs = near[(~consumed[edge2elem[near]]).sum(axis=1) == 1]
+                near = elem2edge.take(layer_elems, axis=0).ravel()
+                near = near[near >= 0]
+            beside = edge2elem.take(near, axis=0)
+            # -1 reads as consumed, so the flags differ when one element is left.
+            iLbEdgeIDs = _sorted_unique(near[consumed[beside[:, 0]] != consumed[beside[:, 1]]])
 
         self.n_layers = iL
 

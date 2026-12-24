@@ -32,9 +32,25 @@ def smallest_int(a: np.ndarray) -> np.ndarray:
     return a.astype(np.int32 if fits else np.int64)
 
 
-def offsets(sorted_keys: np.ndarray, n: int) -> np.ndarray:
-    """Row offsets (length ``n + 1``) of ascending keys in ``[0, n)``."""
-    return smallest_int(np.concatenate([[0], np.cumsum(np.bincount(sorted_keys, minlength=n))]))
+def group_order(keys: np.ndarray, n: int, width: int = 1) -> "tuple[np.ndarray, np.ndarray]":
+    """Group the places of ``keys`` (ints in ``[0, n)``) by key, in order within a key.
+
+    Returns ``(indptr, places)``: key ``k`` has ``places[indptr[k]:indptr[k + 1]]``, so
+    ``places`` equals a stable argsort, floor-divided by ``width``. This is a counting
+    sort: the keys are the columns of a sparse matrix with ``width`` entries in each row,
+    and SciPy lists it by column.
+    """
+    from scipy.sparse import csr_matrix
+
+    m = len(keys)
+    if m == 0:
+        return np.zeros(n + 1, dtype=np.int32), np.zeros(0, dtype=np.int32)
+    n = max(n, int(keys.max()) + 1)  # ids past the table keep their rows
+    index = np.int32 if max(m, n) < np.iinfo(np.int32).max else np.int64
+    starts = np.arange(0, m + 1, width, dtype=index)
+    rows = csr_matrix((np.ones(m, dtype=np.int8), keys.astype(index, copy=False), starts), shape=(m // width, n))
+    columns = rows.tocsc()
+    return smallest_int(columns.indptr), smallest_int(columns.indices)
 
 
 class _CompactKeys(KeysView):
@@ -67,11 +83,20 @@ class CompactSetDict(dict):
     @classmethod
     def from_pairs(cls, keys: np.ndarray, values: np.ndarray, n: int) -> "CompactSetDict":
         """Group ``values`` by ``keys`` (ints in ``[0, n)``), keeping their order per key."""
-        order = np.argsort(keys, kind="stable")
-        table = cls(offsets(keys, n), smallest_int(values[order]))
-        if n:
+        indptr, order = group_order(keys, n)
+        return cls.from_arrays(indptr, smallest_int(values[order]))
+
+    @classmethod
+    def from_arrays(cls, indptr: np.ndarray, values: np.ndarray) -> "CompactSetDict":
+        """Table over ready offsets and rows. The arrays are not copied."""
+        table = cls(indptr, values)
+        if len(indptr) > 1:
             table[0]  # json writes "{}" for a dict whose own storage is empty
         return table
+
+    def arrays(self) -> "Optional[tuple[np.ndarray, np.ndarray]]":
+        """Offsets and rows as built, or None after a whole-table call; do not edit them."""
+        return None if self._indptr is None else (self._indptr, self._values)
 
     # -- storage -----------------------------------------------------------------
     @property

@@ -5,14 +5,12 @@ import types
 
 import pytest
 
-import chilmesh
 from benchmarks.competitors import protocol
 from benchmarks.competitors.reference import build_reference
 from benchmarks.competitors.w2 import measures, run
+from chilmesh.backends import cpp_backend
 
 QUAD = "q\n2 4\n1 0 0 1\n2 1 0 1\n3 1 1 1\n4 0 1 1\n1 3 1 2 3\n2 3 1 3 4\n0\n0\n0\n0\n"
-# Three elements share edge 1-2, which the C++ build declines.
-NON_MANIFOLD = "n\n3 5\n1 0 0 1\n2 1 0 1\n3 0 1 1\n4 1 1 1\n5 0.5 2 1\n1 3 1 2 3\n2 3 1 2 4\n3 3 1 2 5\n0\n0\n0\n0\n"
 
 
 def _worker(monkeypatch, tmp_path, operation, backend, text):
@@ -42,7 +40,7 @@ def _judge(tmp_path, operation, result, text=QUAD):
 
 
 def _has_cpp():
-    return "cpp" in chilmesh.backend_info()["available"]
+    return hasattr(cpp_backend._cpp, "edge_tables")  # an older package leaves the tables to Python
 
 
 def test_python_cell_reports_python(monkeypatch, tmp_path):
@@ -64,10 +62,11 @@ def test_cpp_cell_reports_cpp(monkeypatch, tmp_path):
 
 
 def test_cpp_cell_that_fell_back_is_invalid(monkeypatch, tmp_path):
-    """Without the package, and with it on a mesh it declines, Python does the work."""
-    text = NON_MANIFOLD if _has_cpp() else QUAD
-    result = _worker(monkeypatch, tmp_path, "adjacency-cpp", "cpp", text)
-    assert _judge(tmp_path, "adjacency-cpp", result, text) == (
+    """Without the package, and with one too old to build the tables, Python does the work."""
+    if _has_cpp():
+        monkeypatch.setattr(cpp_backend, "_cpp", types.SimpleNamespace(__version__="0.6.1"))
+    result = _worker(monkeypatch, tmp_path, "adjacency-cpp", "cpp", QUAD)
+    assert _judge(tmp_path, "adjacency-cpp", result) == (
         "invalid", "adjacency ran on python, not on cpp; peel ran on python, not on cpp")
 
 

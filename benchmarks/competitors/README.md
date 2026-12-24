@@ -7,8 +7,8 @@ Two workflows run:
 
 - **W2**: mesh read, mesh construction with adjacencies and layers (C++ vs Python backend), point location and render.
   The metrics `adj_cpp_s` and `adj_python_s` time construction with adjacencies and layers. The C++
-  backend supplies the edge numbering and the layer peel; the remaining adjacency tables are built in Python on every backend.
-  When the C++ build declines a mesh, CHILmesh falls back to Python. A fair `adjacency-cpp` or `adjacency-python` record is
+  backend builds all adjacency tables and the layer peel. CHILmesh falls back to Python when the installed `chilmesh-cpp` is
+  older than 0.6.3, or when a vertex id is outside the mesh. A fair `adjacency-cpp` or `adjacency-python` record is
   therefore valid only if the worker reports that both parts ran on the requested backend.
 - **W1**: pre-run mesh QA and repair. Track 1 freezes topology and pins the boundary. Track 2 allows a full clean.
 
