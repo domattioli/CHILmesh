@@ -50,6 +50,8 @@ import warnings
 from importlib.util import find_spec
 from typing import Optional, Sequence, Tuple
 
+from . import _date_line
+
 __all__ = [
     # render backend selection (GPU backend is opt-in; matplotlib is the default)
     "plot_backend_info",
@@ -180,6 +182,27 @@ def configure_axes(points: np.ndarray, ax: Optional[plt.Axes] = None,
     return ax
 
 
+def _widen(ax: plt.Axes, xy: np.ndarray) -> None:
+    """Let the x limits reach elements that ``draw_xy`` moved past the last longitude."""
+    if xy.size and (east := np.nanmax(xy[..., 0], initial=-np.inf)) > ax.get_xlim()[1]:
+        ax.set_xlim(right=east + (east - ax.get_xlim()[0]) * 0.01)
+
+
+def _mesh_axes(points: np.ndarray, connectivity: np.ndarray, ax: plt.Axes, globe: bool) -> plt.Axes:
+    """``configure_axes`` with room for the elements that cross the date line."""
+    configure_axes(points, ax=ax)
+    if globe:
+        _widen(ax, _date_line.draw_xy(points, connectivity, True))
+    return ax
+
+
+def _globe(mesh) -> bool:
+    """True when elements of the mesh cross the date line or lie at a pole."""
+    if hasattr(mesh, "_on_globe"):
+        return mesh._on_globe()
+    return _date_line.on_globe(np.asarray(mesh.points), np.asarray(mesh.connectivity_list))
+
+
 def _is_padded_or_degenerate(rows: np.ndarray) -> np.ndarray:
     """Boolean mask: 4-col rows that are really triangles (a repeated vertex)."""
     return (
@@ -200,9 +223,18 @@ def build_polygons(points: np.ndarray, connectivity: np.ndarray,
     Gathers are vectorised; only mixed meshes fall back to a Python list build
     (still O(1) matplotlib draw calls downstream). Polygons are returned in
     input row order, so ``polys[i]`` is element ``i`` (or ``elem_ids[i]``).
+
+    An element that crosses the date line runs on past the last longitude, not
+    back across the whole map. An element that encloses a pole has no outline
+    in longitude and latitude; its corners are NaN and nothing is drawn.
     """
     points = np.asarray(points)
     connectivity = np.asarray(connectivity)
+    return _polygons(points, connectivity, elem_ids, _date_line.on_globe(points, connectivity))
+
+
+def _polygons(points: np.ndarray, connectivity: np.ndarray, elem_ids, globe: bool) -> list:
+    """``build_polygons`` when it is known whether elements cross the date line or lie at a pole."""
     if elem_ids is None:
         rows = connectivity
     else:
@@ -213,21 +245,21 @@ def build_polygons(points: np.ndarray, connectivity: np.ndarray,
 
     n_cols = rows.shape[1]
     if n_cols == 3:
-        return list(points[rows, :2])
+        return list(_date_line.draw_xy(points, rows, globe))
 
     tri_mask = _is_padded_or_degenerate(rows)
     quad_mask = ~tri_mask
     if not quad_mask.any():
-        return list(points[rows[:, :3], :2])
+        return list(_date_line.draw_xy(points, rows[:, :3], globe))
     if not tri_mask.any():
-        return list(points[rows, :2])
+        return list(_date_line.draw_xy(points, rows, globe))
 
     # Mixed: scatter triangles and quads back to their input row positions so
     # polygon i always belongs to element i (values align in plot_filled).
     polys = [None] * len(rows)
-    for i, poly in zip(np.flatnonzero(tri_mask), points[rows[tri_mask, :3], :2]):
+    for i, poly in zip(np.flatnonzero(tri_mask), _date_line.draw_xy(points, rows[tri_mask, :3], globe)):
         polys[i] = poly
-    for i, poly in zip(np.flatnonzero(quad_mask), points[rows[quad_mask], :2]):
+    for i, poly in zip(np.flatnonzero(quad_mask), _date_line.draw_xy(points, rows[quad_mask], globe)):
         polys[i] = poly
     return polys
 
@@ -268,15 +300,31 @@ def _new_ax(ax: Optional[plt.Axes], figsize=(8, 6)) -> Tuple[plt.Figure, plt.Axe
 def plot_edges(points: np.ndarray, edge_verts: np.ndarray, *, color="g",
                linewidth: float = 2.5, linestyle: str = "-",
                ax: Optional[plt.Axes] = None) -> Tuple[plt.Figure, plt.Axes]:
-    """Draw edges given an ``(m, 2)`` array of endpoint vertex indices."""
-    fig, ax = _new_ax(ax)
+    """Draw edges given an ``(m, 2)`` array of endpoint vertex indices.
+
+    Edges alone do not show whether a very wide one crosses the date line, so
+    such an edge raises ``ValueError``: use :func:`plot_mesh`, which sees the
+    elements, or :func:`plot_edge` with a mesh.
+    """
     points = np.asarray(points)
     edge_verts = np.asarray(edge_verts)
+    if len(edge_verts):
+        wide = int(_date_line.crosses(points[edge_verts, 0], points[edge_verts, 1]).sum())
+        if wide:
+            raise ValueError(
+                f"plot_edges works in the plane, and {wide} edges could cross the date line (longitudes jump by 360 "
+                "degrees). Use plot_mesh(points, connectivity) or a mesh, where the elements decide.")
+    return _plot_segments(points, edge_verts, False, color=color, linewidth=linewidth, linestyle=linestyle, ax=ax)
+
+
+def _plot_segments(points: np.ndarray, edge_verts: np.ndarray, globe: bool, *, color="g",
+                   linewidth: float = 2.5, linestyle: str = "-",
+                   ax: Optional[plt.Axes] = None) -> Tuple[plt.Figure, plt.Axes]:
+    """``plot_edges`` when it is known whether edges cross the date line."""
+    fig, ax = _new_ax(ax)
     if len(edge_verts) == 0:
         return fig, ax
-    p1 = points[edge_verts[:, 0], :2]
-    p2 = points[edge_verts[:, 1], :2]
-    segments = np.stack([p1, p2], axis=1)  # (m, 2, 2)
+    segments = _date_line.draw_xy(points, edge_verts, globe)  # (m, 2, 2)
     lc = LineCollection(segments, colors=color, linewidths=linewidth,
                         linestyles=linestyle)
     ax.add_collection(lc)
@@ -291,12 +339,13 @@ def plot_mesh(points: np.ndarray, connectivity: np.ndarray, *,
     """Draw a mesh wireframe (edges only) from raw arrays — no adjacency needed."""
     points = np.asarray(points)
     connectivity = np.asarray(connectivity)
+    globe = _date_line.on_globe(points, connectivity)
+    fig, ax = _new_ax(ax)
+    _mesh_axes(points, connectivity, ax, globe)
     if elem_ids is not None:
         connectivity = connectivity[np.atleast_1d(np.asarray(elem_ids))]
-    fig, ax = _new_ax(ax)
-    configure_axes(points, ax=ax)
-    plot_edges(points, unique_edges(connectivity), color=edge_color,
-               linewidth=linewidth, linestyle=linestyle, ax=ax)
+    _plot_segments(points, unique_edges(connectivity), globe, color=edge_color,
+                   linewidth=linewidth, linestyle=linestyle, ax=ax)
     return fig, ax
 
 
@@ -307,7 +356,7 @@ def plot_filled(points: np.ndarray, connectivity: np.ndarray, *,
                 edgecolor="k", linewidth: float = 1.0, linestyle: str = "-",
                 alpha: float = 1.0, colorbar: bool = False,
                 clabel: Optional[str] = None,
-                ax: Optional[plt.Axes] = None) -> Tuple[plt.Figure, plt.Axes]:
+                ax: Optional[plt.Axes] = None, _on_globe: Optional[bool] = None) -> Tuple[plt.Figure, plt.Axes]:
     """Fill mesh elements as polygons.
 
     With ``values`` (one scalar per drawn element) the polygons are coloured by
@@ -315,8 +364,11 @@ def plot_filled(points: np.ndarray, connectivity: np.ndarray, *,
     size field, …). Without ``values`` every polygon uses ``facecolor``.
     """
     fig, ax = _new_ax(ax)
-    configure_axes(points, ax=ax)
-    polys = build_polygons(points, connectivity, elem_ids)
+    points, connectivity = np.asarray(points), np.asarray(connectivity)
+    if _on_globe is None:
+        _on_globe = _date_line.on_globe(points, connectivity)
+    _mesh_axes(points, connectivity, ax, _on_globe)
+    polys = _polygons(points, connectivity, elem_ids, _on_globe)
     if not polys:
         return fig, ax
 
@@ -396,7 +448,7 @@ def plot_quality_histogram(quality: np.ndarray, *, bins: int = 100,
 
 def axis_chilmesh(mesh, ax: Optional[plt.Axes] = None) -> plt.Axes:
     """Configure axes with equal aspect and mesh-fitted limits."""
-    return configure_axes(mesh.points, ax=ax)
+    return _mesh_axes(mesh.points, mesh.connectivity_list, plt.gca() if ax is None else ax, _globe(mesh))
 
 
 # Edges per compound path on the ``fast=True`` wireframe. Agg rasterises a
@@ -409,7 +461,7 @@ _FAST_WIREFRAME_CHUNK = 10_000
 def _plot_edges_compound(points: np.ndarray, edge_verts: np.ndarray, *,
                          color="k", linewidth: float = 1.0,
                          linestyle: str = "-",
-                         ax: Optional[plt.Axes] = None
+                         ax: Optional[plt.Axes] = None, globe: bool = False
                          ) -> Tuple[plt.Figure, plt.Axes]:
     """Draw edges as compound paths, ``_FAST_WIREFRAME_CHUNK`` edges each."""
     fig, ax = _new_ax(ax)
@@ -418,7 +470,7 @@ def _plot_edges_compound(points: np.ndarray, edge_verts: np.ndarray, *,
     chunk = max(1, int(_FAST_WIREFRAME_CHUNK))
     for start in range(0, len(edge_verts), chunk):
         ev = edge_verts[start:start + chunk]
-        verts = points[ev.ravel(), :2]  # (2m, 2): p1, p2, p1, p2, ...
+        verts = _date_line.draw_xy(points, ev, globe).reshape(-1, 2)  # (2m, 2): p1, p2, p1, p2, ...
         codes = np.full(len(verts), _MplPath.LINETO, dtype=_MplPath.code_type)
         codes[0::2] = _MplPath.MOVETO
         ax.add_patch(PathPatch(_MplPath(verts, codes), fill=False,
@@ -467,7 +519,7 @@ def plot(mesh, elem_ids=None, elem_color="none", edge_color="k",
         edges = np.unique(edges[edges >= 0])  # -1 pads a triangle's 4th slot
         _plot_edges_compound(mesh.points, mesh.edge2vert(edges),
                              color=edge_color, linewidth=linewidth,
-                             linestyle=linestyle, ax=ax)
+                             linestyle=linestyle, ax=ax, globe=_globe(mesh))
     elif elem_color == "none":
         edges = mesh.elem2edge(elem_ids).flatten()
         edges = np.unique(edges[edges >= 0])  # draw each shared edge once
@@ -486,8 +538,8 @@ def plot_edge(mesh, edge_ids=None, color="g", linewidth=2.5, linestyle="-",
         edge_ids = np.arange(mesh.n_edges)
     if ax is None:
         ax = axis_chilmesh(mesh)
-    return plot_edges(mesh.points, mesh.edge2vert(edge_ids), color=color,
-                      linewidth=linewidth, linestyle=linestyle, ax=ax)
+    return _plot_segments(mesh.points, mesh.edge2vert(edge_ids), _globe(mesh), color=color,
+                          linewidth=linewidth, linestyle=linestyle, ax=ax)
 
 
 def plot_boundary(mesh, color="r", linewidth=2.5, linestyle="-",
@@ -545,15 +597,13 @@ def plot_point(mesh, ids=None, point_type: str = "vertex", color: str = "r",
     elif pt in {"edge", "midpoint"}:
         if ids is None:
             ids = np.arange(mesh.n_edges)
-        edges = mesh.edge2vert(ids)
-        x = np.mean(mesh.points[edges, 0], axis=1)
-        y = np.mean(mesh.points[edges, 1], axis=1)
+        x, y = _date_line.draw_xy(mesh.points, mesh.edge2vert(ids), _globe(mesh)).mean(axis=1).T
     elif pt in {"element", "centroid"}:
         if ids is None:
             ids = np.arange(mesh.n_elems)
         ids = np.atleast_1d(np.asarray(ids))
         conn = mesh.connectivity_list[ids]
-        coords = mesh.points[conn, :2]
+        coords = _date_line.draw_xy(mesh.points, conn, _globe(mesh))
         x = coords[:, :, 0].mean(axis=1)
         y = coords[:, :, 1].mean(axis=1)
     else:
@@ -572,6 +622,11 @@ def plot_label(mesh, ids=None, label: str = "all", ax=None
     else:
         fig = ax.figure
 
+    globe = _globe(mesh)
+
+    def middle(verts) -> tuple:
+        return tuple(_date_line.draw_xy(mesh.points, np.atleast_2d(verts), globe)[0].mean(axis=0))
+
     if label in {"vertex", "point", "all"}:
         vert_ids = ids if ids is not None else np.arange(mesh.n_verts)
         for i in vert_ids:
@@ -580,17 +635,18 @@ def plot_label(mesh, ids=None, label: str = "all", ax=None
     if label in {"edge", "all"}:
         edge_ids = ids if ids is not None else np.arange(mesh.n_edges)
         for i in edge_ids:
-            ev = mesh.edge2vert([i])
-            x = np.mean(mesh.points[ev, 0])
-            y = np.mean(mesh.points[ev, 1])
+            x, y = middle(mesh.edge2vert([i]))
             ax.text(x, y, f"E{i}", color="green", ha="center", fontsize=7)
     if label in {"element", "centroid", "all"}:
         elem_ids = ids if ids is not None else np.arange(mesh.n_elems)
         for i in elem_ids:
             verts = mesh.connectivity_list[i]
             verts = verts[verts >= 0]
-            x = np.mean(mesh.points[verts, 0])
-            y = np.mean(mesh.points[verts, 1])
+            if not len(verts):
+                continue
+            x, y = middle(verts)
+            if np.isnan(x):
+                continue  # encloses a pole: not drawn either
             ax.text(x, y, f"El{i}", color="blue", ha="center", fontsize=7)
     return fig, ax
 
@@ -677,7 +733,7 @@ def _fill_mesh(mesh, elem_ids, facecolor, edgecolor="k", linewidth=1.0,
     elem_ids = np.atleast_1d(np.asarray(elem_ids))
     if len(elem_ids) == 0:
         return
-    polys = build_polygons(mesh.points, mesh.connectivity_list, elem_ids)
+    polys = _polygons(mesh.points, mesh.connectivity_list, elem_ids, _globe(mesh))
     if not polys:
         return
     pc = PolyCollection(polys, facecolors=facecolor, edgecolors=edgecolor,
@@ -723,4 +779,4 @@ def plot_field(mesh, values, *, ax: Optional[plt.Axes] = None, cmap: str = "viri
     hi = (float(finite.max()) if finite.size else 1.0) if vmax is None else vmax
     return plot_filled(np.asarray(mesh.points), conn, values=elem_vals, cmap=cmap,
                        vmin=lo, vmax=hi, edgecolor=edgecolor, colorbar=colorbar,
-                       clabel=clabel, ax=ax)
+                       clabel=clabel, ax=ax, _on_globe=_globe(mesh))
