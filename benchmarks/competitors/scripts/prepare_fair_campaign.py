@@ -95,6 +95,31 @@ def _enter_harness_or_exit(scope, *, enter=None, status=None):
                          "host_id hashes the cgroup path")
 
 
+def _refuse_foreign_disk(paths, scope, *, reader=None):
+    """Stop before any download when an input would be on a disk that the load check does not count."""
+    reader = reader or machine.SnapshotReader()
+    reader.resolve()
+    reasons = machine.foreign_disk_reasons(paths, reader.io_device, scope=scope)
+    if reasons:
+        raise SystemExit("; ".join(reasons))
+
+
+def require_image_revision(environments, head):
+    """The measured CHILmesh is the one installed at image build; it must be this checkout's commit."""
+    built, dirty = environments.get("chilmesh_revision"), environments.get("chilmesh_tree_dirty")
+    if not re.fullmatch("[0-9a-f]{40,64}", head or ""):
+        raise SystemExit(f"cannot read the commit of the repo folder (git says {head!r})")
+    if not built or dirty is None:
+        raise SystemExit("environments.json does not record the CHILmesh commit that was installed; "
+                         "rebuild the environments with docker/fair_envs.sh")
+    if built != head:
+        raise SystemExit(f"installed CHILmesh was built from {built}, but the repo folder is at {head}; "
+                         "rebuild the image from this commit")
+    if dirty:
+        raise SystemExit(f"installed CHILmesh was built from uncommitted changes on top of {built}; "
+                         "rebuild the image from a clean checkout")
+
+
 def _sha(path):
     with open(path, "rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -131,8 +156,11 @@ def environment_manifest(tool, locks_dir, environments, *, runner=subprocess.run
     direct = [dist] + (["netCDF4"] if tool in READERS and "netCDF4" in pins else [])
     executable = f"{root}/{tool}/bin/python"
     native = native_pins(executable, runner)
+    source = f"{dist}=={pins.get(dist)}"
+    if tool == "chilmesh" and environments.get("chilmesh_revision"):
+        source += f"@{environments['chilmesh_revision']}"
     env = dict(tool_distribution=dist, environment_id=f"{tool}-{entry['lock_sha256'][:12]}", lock_path=str(lock),
-               lock_sha256=_sha(lock), executable=executable, source_revision=f"{dist}=={pins.get(dist)}",
+               lock_sha256=_sha(lock), executable=executable, source_revision=source,
                version=pins.get(dist), distributions=pins, direct_dependencies=direct,
                transitive_dependencies=sorted(set(pins) - set(direct)), native=native,
                compatible=bool(entry.get("compatible")))
@@ -157,6 +185,8 @@ def build(args, *, host=None, runtime=None, fetch=None, environments=None, runne
     host = host or machine.host_identity()
     runtime = runtime or campaign.runtime_identity()
     environments = environments if environments is not None else json.loads((Path(args.locks_dir) / "environments.json").read_text())
+    head = machine.chilmesh_git_sha()
+    require_image_revision(environments, head)
     env_manifests = [environment_manifest(t, args.locks_dir, environments, runner=runner) for t in TOOLS]
     by_tool = {e["tool_distribution"]: e for e in env_manifests}
     meta = json.loads(Path(args.valence_meta).read_text()) if args.valence_meta else {}
@@ -192,7 +222,7 @@ def build(args, *, host=None, runtime=None, fetch=None, environments=None, runne
     operations = select_operations(skip_netcdf)
     manifest = campaign.make_manifest(
         args.campaign_id, meshes, operations, list(TOOLS), created_at=created,
-        chilmesh_git_sha=machine.chilmesh_git_sha(), host_id=host["host_id"],
+        chilmesh_git_sha=head, host_id=host["host_id"],
         host_manifest=dict(host), runtime_manifest=runtime,  # full record: preflight compares it whole
         environment_manifests=env_manifests)
     conversions, converted = {}, {}
@@ -251,10 +281,13 @@ def main(argv=None):
         ap.error("--extra-mesh needs --extra-sha256 (64 hex)")
     # host_id hashes the cgroup path: the layout must exist and this process must be inside it
     # before build() calls host_identity.
-    _enter_harness_or_exit(machine.load_scope_path(machine.host_identity()))
+    scope = machine.load_scope_path(machine.host_identity())
+    _enter_harness_or_exit(scope)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)  # meshes and converted files go below it
+    _refuse_foreign_disk([out] + ([args.extra_mesh.partition("=")[2]] if args.extra_mesh else []), scope)
     print(f"{TOKEN_VAR}: from {ensure_valence_token()}")
     manifest, prepared = build(args)
-    out = Path(args.out_dir)
     (out / "evidence").mkdir(parents=True, exist_ok=True)
     (out / "campaign.json").write_text(json.dumps(manifest, sort_keys=True, allow_nan=False))
     (out / "evidence" / "prepared.json").write_text(json.dumps(prepared, sort_keys=True, allow_nan=False))

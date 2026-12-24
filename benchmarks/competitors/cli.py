@@ -90,7 +90,10 @@ def _fair(args):
             print(result['markdown'])
             return 0 if result['publication_passed'] else 1
         manifest = campaign.validate_manifest(json.loads(Path(args.manifest).read_text()))
-        preflight = campaign.execution_preflight(manifest)
+        prepared_path = Path(args.manifest).parent / 'evidence' / 'prepared.json'
+        prepared = json.loads(prepared_path.read_text()) if prepared_path.exists() else None
+        inputs = campaign.command_inputs(prepared['commands']) if prepared else []
+        preflight = campaign.execution_preflight(manifest, input_paths=inputs)
         out = Path(args.out)
         path = out / 'evidence' / 'preflight.json'
         # Preserve earlier preflight evidence, never replace it silently.
@@ -101,15 +104,13 @@ def _fair(args):
         if args.command == 'fair-preflight':
             print(json.dumps(preflight, sort_keys=True))
             return 0 if preflight['ready'] else 1
-        prepared_path = Path(args.manifest).parent / 'evidence' / 'prepared.json'
         reason = '; '.join(preflight['reasons'])
-        if not prepared_path.exists():
+        if prepared is None:
             reason = (reason+'; missing evidence/prepared.json').lstrip('; ')
         if reason:
             campaign.finalize_unstarted_campaign(manifest, out, 'preflight: '+reason)
             print('execution blocked: '+reason, file=sys.stderr)
             return 1
-        prepared = json.loads(prepared_path.read_text())
         from .w2.run import run_fair_campaign
         try:
             rows = run_fair_campaign(manifest, prepared['identities'], prepared['references'], prepared['commands'], out,
