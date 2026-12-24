@@ -115,7 +115,7 @@ def make_manifest(campaign_id, meshes, operations, tools, *, series_id="original
                     limits_by_mesh_class=copy.deepcopy(LIMITS), repeats_by_class=dict(REPEATS),
                     thread_environment=dict(THREAD_ENV), sampler_policy=copy.deepcopy(SAMPLER_POLICY),
                     load_policy=copy.deepcopy(LOAD_POLICY), cache_policy=copy.deepcopy(CACHE_POLICY),
-                    canonicalization_revision=evidence.get("canonicalization_revision", "binary64-repr-v1"))
+                    canonicalization_revision=evidence.get("canonicalization_revision", "binary64-repr-v2"))
     manifest["missing"] = {}
     for key in MANIFEST_EVIDENCE:
         manifest[key] = copy.deepcopy(evidence.get(key))

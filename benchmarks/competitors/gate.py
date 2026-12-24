@@ -103,6 +103,10 @@ def _load_reasons(row):
     return [] if again["verdict"] == load["verdict"] == "clean" else [f"load: {', '.join(again['reasons']) or load['verdict']}"]
 
 
+def _topology(row):
+    return ((row.get("adapter_result") or {}).get("operation_output") or {}).get("topology_sha256")
+
+
 def _row_reasons(directory, row, entry, manifest, references, commit):
     reasons = []
     contract = operation_contract(entry["tool"], entry["operation"], options=row["options"])
@@ -131,6 +135,8 @@ def _row_reasons(directory, row, entry, manifest, references, commit):
         actual = (row.get("adapter_result") or {}).get("actual_backend") or {}
         reasons += [f"{part} ran on {actual.get(part)}, not on {entry['backend']}" for part in ("adjacency", "peel")
                     if actual.get(part) != entry["backend"]]
+        if not _topology(row):
+            reasons.append("no hash of the edges and layers")
     m, t, p = row["measurement"], row["termination"], row["protocol"]
     stamps = [s["monotonic_s"] for s in m["samples"] if t["launch_s"] <= s["monotonic_s"] <= p["end_s"]]
     if not stamps or t["spawn_s"] is None or stamps[0] - t["spawn_s"] > MAX_GAP_S or p["end_s"] - stamps[-1] > MAX_GAP_S:
@@ -168,7 +174,7 @@ def check_campaign(directory, commit, mesh_sha256=None):
                      for tool, op in REQUIRED_CELLS if planned[mesh, tool, op] != repeats]
     if set(index) != {e["repeat_id"] for e in manifest["schedule"]}:
         problems.append("the list of runs differs from the schedule")
-    never, accepted, cells = collections.Counter(), 0, collections.defaultdict(list)
+    never, accepted, cells, topology = collections.Counter(), 0, collections.defaultdict(list), collections.defaultdict(set)
     for entry in manifest["schedule"]:  # one record at a time: a long run holds many samples
         label = f"{entry['mesh']}: {entry['tool']} {entry['operation']} repeat {entry['repeat_index']}"
         try:
@@ -182,8 +188,11 @@ def check_campaign(directory, commit, mesh_sha256=None):
         problems += [f"{label}: {reason}" for reason in reasons]
         if not reasons and verdict in ("ok", "limit"):
             accepted += 1
+            if entry["operation"].startswith("adjacency-"):
+                topology[entry["mesh"]].add(_topology(row))
             cells[entry["mesh"], entry["tool"], entry["operation"]].append((entry["repeat_id"], verdict, row["measurement"]))
     problems += [f"{count} runs never started: {reason}" for reason, count in never.items()]
+    problems += [f"{mesh}: the runs do not all give the same edges and layers" for mesh, seen in topology.items() if len(seen) > 1]
     for (mesh, tool, op), runs in cells.items():
         limited = sum(verdict == "limit" for _, verdict, _ in runs)
         if limited:

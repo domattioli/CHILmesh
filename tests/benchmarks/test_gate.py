@@ -38,7 +38,8 @@ def _rows(manifest, refs):
             seen = {name: ref[key] for name, key in gate.CONTENT.items()}
             row["output_verification"].update(seen, expected=dict(seen))
             if entry["operation"].startswith("adjacency-"):
-                row["adapter_result"] = dict(actual_backend=dict(adjacency=entry["backend"], peel=entry["backend"]))
+                row["adapter_result"] = dict(actual_backend=dict(adjacency=entry["backend"], peel=entry["backend"]),
+                                             operation_output=dict(topology_sha256="7" * 64))
         rows.append(row)
     return rows
 
@@ -52,6 +53,8 @@ def campaign_parts(tmp_path, monkeypatch):
     _, envs = _locks(tmp_path)
     python = str(tmp_path / "python3.11")  # an absolute path on every system
     runtime = dict(_runtime(), executable=python, realpath=python)
+    for env in envs["environments"]:
+        env["executable"] = str(tmp_path / env["tool"] / "python")
 
     def make(**extra):
         args = dict(out_dir=str(tmp_path / f"out{len(list(tmp_path.iterdir()))}"), campaign_id="c1", locks_dir=str(tmp_path / "locks"),
@@ -135,6 +138,16 @@ def test_one_bad_run_fails_the_gate(tmp_path, campaign_parts, change, message):
 def test_other_backend_than_named_fails(tmp_path, campaign_parts):
     bad = _save(tmp_path / "run", campaign_parts(), _wrong_backend, lambda r: r["operation"] == "adjacency-cpp")
     assert "peel ran on python, not on cpp" in gate.check_campaign(bad, HEAD)[0][0]
+
+
+def test_all_runs_must_give_the_same_edges_and_layers(tmp_path, campaign_parts):
+    def python_run(row): return row["operation"] == "adjacency-python" and row["repeat_index"] == 3
+    def other(row): row["adapter_result"]["operation_output"]["topology_sha256"] = "8" * 64
+    problems = gate.check_campaign(_save(tmp_path / "a", campaign_parts(), other, python_run), HEAD)[0]
+    assert problems == ["BIG: the runs do not all give the same edges and layers"]
+    def none(row): del row["adapter_result"]["operation_output"]
+    problems = gate.check_campaign(_save(tmp_path / "b", campaign_parts(), none, python_run), HEAD)[0]
+    assert len(problems) == 1 and problems[0].endswith("no hash of the edges and layers")
 
 
 @pytest.mark.parametrize("trigger", ["timeout", "rss-limit"])

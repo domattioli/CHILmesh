@@ -125,8 +125,16 @@ class MappingUnavailable(ValueError):
     """An adapter cannot establish the original identifiers."""
 
 
+def _ring(nodes):
+    """Same rule as reference.ring, written again so that the check does not share code with the reference."""
+    if len(nodes) == 3:
+        return sorted(nodes)
+    turns = [step[i:] + step[:i] for step in (list(nodes), list(nodes)[::-1]) for i in range(len(nodes))]
+    return min(turns)
+
+
 def canonical_output(output):
-    """Normalize explicit original IDs or a declared row-offset map."""
+    """Normalize explicit original IDs or a declared row-offset map. An element counts as a ring of corners."""
     required = ('node_ids', 'element_ids', 'coordinates', 'connectivity', 'mapping_provenance')
     if not all(output.get(k) is not None for k in required) or not output['mapping_provenance']:
         raise MappingUnavailable('missing materialized records or original-ID mapping provenance')
@@ -160,7 +168,7 @@ def canonical_output(output):
             row = [mapping[i] for i in row]
         if len(row) not in (3, 4) or len(set(row)) != len(row) or any(type(i) is not int or i not in valid_ids for i in row):
             raise ValueError('invalid connectivity/arity/winding')
-        elems.append((ident, ' '.join(map(str, [ident, len(row), *row]))))
+        elems.append((ident, ' '.join(map(str, [ident, len(row), *_ring(row)]))))
     def digest(rows):
         return hashlib.sha256('\n'.join(line for _, line in sorted(rows)).encode()).hexdigest()
     return dict(n_nodes=len(nodes), n_elems=len(elems), node_sha256=digest(nodes), element_sha256=digest(elems))

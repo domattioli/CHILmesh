@@ -1,5 +1,6 @@
 """Google Compute request, early mesh check and summary; no network, no machine, no real benchmark."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -76,44 +77,63 @@ def test_template_holds_no_project_and_checks_before_any_timed_run():
     assert order == sorted(order)
 
 
-def _runner(backend, **extra):
+def _trial_parts(tmp_path, name):
+    from _grids import FAIR_FORT14
+    from benchmarks.competitors.reference import build_reference
+    mesh = tmp_path / "m.14"
+    mesh.write_text(FAIR_FORT14)
+    manifest = campaign.make_manifest("c", [name], ["parse", ("adjacency-cpp", "cpp")], ["chilmesh", "adcircpy", "ocsmesh"])
+    commands = {e["repeat_id"]: [e["tool"], e["operation"]] for e in manifest["schedule"]}
+    return manifest, dict(references={name: build_reference(mesh, tmp_path / "ref")}, commands=commands, notes={})
+
+
+def _runner(backend="cpp", topology="verified", broken=None):
+    """Untimed runs that return the right mesh; the tool ``broken`` returns another element."""
     def run_(cmd, **kw):
         run_.calls.append((cmd, kw))
+        rows = [[10, 20, 80 if cmd[0] == broken else 40], [10, 20, 40, 80]]
+        output = dict(n_nodes=4, n_elems=2, node_ids=[10, 20, 40, 80], element_ids=[7, 9], connectivity=rows, mapping_provenance="x",
+                      coordinates=[[0., -0., 1.], [1., 0., 2.], [1., 1., 3.], [0., 1., 4.]])
         return dict(status="ok", wall_s=1., peak_rss_bytes=1, stderr_tail="", adapter_result=dict(
-            actual_backend=dict(adjacency=backend, peel=backend), output=dict(n_nodes=3, n_elems=1)), **extra)
+            actual_backend=dict(adjacency=backend, peel=backend), output=output,
+            operation_output=dict(verification_state=topology, reason="edges wrong")))
     run_.calls = []
     return run_
 
 
-def test_early_check_needs_the_cpp_backend_under_the_real_limits(tmp_path):
-    mesh = tmp_path / "m.14"
-    mesh.write_text("x")
-    ram = campaign.LIMITS["stofs"]["rss_bytes"] + 1
-    good = _runner("cpp")
-    assert check_mesh.check_mesh("STOFS2D", mesh, tmp_path, "py", runner=good, ram=ram)[0] == []
-    cmd, kw = good.calls[0]
-    assert "adjacency-cpp" in cmd and kw["env"]["CHILMESH_BACKEND"] == "cpp"
+def _reasons(parts, tmp_path, runner):
+    return [reason for reasons, _ in check_mesh.trials(*parts, tmp_path, runner=runner) for reason in reasons]
+
+
+def test_untimed_runs_use_the_real_limits_and_compare_the_output(tmp_path):
+    parts, good = _trial_parts(tmp_path, "STOFS2D"), _runner()
+    assert _reasons(parts, tmp_path, good) == []
+    (cmd, kw), = good.calls  # the other tools read this large mesh only in the timed runs
+    assert cmd == ["chilmesh", "adjacency-cpp"] and kw["env"]["CHILMESH_BACKEND"] == "cpp"
     assert (kw["timeout_s"], kw["rss_limit_bytes"]) == tuple(campaign.LIMITS["stofs"][k] for k in ("wall_s", "rss_bytes"))
-    declined = check_mesh.check_mesh("STOFS2D", mesh, tmp_path, "py", runner=_runner("python"), ram=ram)[0]
-    assert len(declined) == 1 and "declined this mesh: adjacency ran on python, peel ran on python" in declined[0]
+    declined, = _reasons(parts, tmp_path, _runner("python"))
+    assert "declined this mesh: adjacency ran on python, peel ran on python" in declined
+    assert _reasons(parts, tmp_path, _runner(broken="chilmesh")) == ["STOFS2D: chilmesh adjacency-cpp output: element_sha256 mismatch"]
+    assert _reasons(parts, tmp_path, _runner(topology="failed")) == ["STOFS2D: chilmesh adjacency-cpp: edges wrong"]
 
 
-def test_early_check_refuses_a_small_machine_without_a_run(tmp_path):
+def test_every_tool_reads_a_small_mesh_once_before_the_timed_runs(tmp_path):
+    parts, good = _trial_parts(tmp_path, "EC2015"), _runner()
+    assert _reasons(parts, tmp_path, good) == []
+    assert [cmd[0] for cmd, _ in good.calls] == ["chilmesh", "adcircpy", "ocsmesh"]
+    assert "CHILMESH_BACKEND" not in good.calls[1][1]["env"] or "CHILMESH_BACKEND" in os.environ
+    assert _reasons(parts, tmp_path, _runner(broken="ocsmesh")) == ["EC2015: ocsmesh parse output: element_sha256 mismatch"]
+    def failed(cmd, **kw): return dict(status="failed", reason="exit code 1", stderr_tail="a\nlast line")
+    assert _reasons(parts, tmp_path, failed)[1] == "EC2015: adcircpy parse cannot do one untimed run: exit code 1; last line"
+
+
+def test_early_check_refuses_a_small_machine(tmp_path):
     mesh = tmp_path / "m.14"
     mesh.write_text("x" * 100)
-    never = _runner("cpp")
     ram = campaign.LIMITS["stofs"]["rss_bytes"]
-    assert "memory" in check_mesh.check_mesh("stofs", mesh, tmp_path, "py", runner=never, ram=ram)[0][0]
-    assert "disk" in check_mesh.check_mesh("stofs", mesh, tmp_path, "py", runner=never, ram=2 * ram, free=10)[0][0]
-    assert never.calls == []
-
-
-def test_early_check_reports_a_failed_read(tmp_path):
-    mesh = tmp_path / "m.14"
-    mesh.write_text("x")
-    def failed(cmd, **kw): return dict(status="failed", reason="timeout after 1800 s", stderr_tail="a\nlast line")
-    reasons, _ = check_mesh.check_mesh("small", mesh, tmp_path, "py", runner=failed, ram=2**40)
-    assert reasons == ["CHILmesh cannot do one untimed run: timeout after 1800 s; last line"]
+    assert check_mesh.limit_reasons("stofs", mesh, tmp_path, ram=ram + 1, free=2**40) == []
+    assert "memory" in check_mesh.limit_reasons("stofs", mesh, tmp_path, ram=ram, free=2**40)[0]
+    assert "disk" in check_mesh.limit_reasons("stofs", mesh, tmp_path, ram=2 * ram, free=10)[0]
 
 
 def test_prepared_campaign_must_cover_every_cell():
@@ -182,7 +202,7 @@ def test_early_check_compares_the_mesh_with_the_given_hash(tmp_path, monkeypatch
     import hashlib
     mesh = tmp_path / "m.14"
     mesh.write_text("x")
-    monkeypatch.setattr(check_mesh, "check_mesh", lambda *a, **k: ([], ""))
+    monkeypatch.setattr(check_mesh, "limit_reasons", lambda *a, **k: [])
     args = ["mesh", "--out-dir", str(tmp_path / "o"), "--name", "EC2015", "--path", str(mesh), "--sha256"]
     assert check_mesh.main(args + [hashlib.sha256(b"x").hexdigest()]) == 0
     assert check_mesh.main(args + ["0" * 64]) == 1
@@ -228,8 +248,9 @@ case "$*" in
   *fair-gate*) echo "GATE OK";;
 esac
 """)
-    (bins / "python3.11").chmod(0o755)
-    import os
+    (bins / "timeout").write_text('#!/bin/bash\nshift 3\nexec "$@"\n')  # not on macOS
+    for tool in ("python3.11", "timeout"):
+        (bins / tool).chmod(0o755)
     import time
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=tmp_path,
                           env={**os.environ, "PATH": f"{bins}:{os.environ['PATH']}", "STOP": str(int(time.time()) + 9999)})
@@ -247,3 +268,23 @@ esac
     assert reason.exists() == (bad == ORDER[0])
     if reason.exists():
         assert "FIRST MESH not accepted" in reason.read_text() and "first run invalid" in reason.read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the machine runs Linux")
+def test_a_bucket_that_refuses_the_first_upload_ends_the_machine_before_any_work(tmp_path):
+    script = _script(make_vm.request("p", "a@b", SHA, "x", meshes=ORDER, **EC)).replace("/var/bench-started", f"{tmp_path}/started")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    curl = """case "$*" in *token*) echo '{"access_token":"TT","expires_in":1}';; */zone) echo projects/1/zones/z;; */name) echo vm1;; esac"""
+    for name, body in dict(gsutil="exit 1", sleep="exit 0", poweroff="exit 0", systemctl="exit 0", curl=curl, **{"apt-get": "exit 0"}).items():
+        (bins / name).write_text(f"""#!/bin/bash
+echo "{name} $*" >> {tmp_path}/calls
+{body}
+""")
+        (bins / name).chmod(0o755)
+    subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                   env={**os.environ, "PATH": f"{bins}:{os.environ['PATH']}", "BENCH_W": str(tmp_path / "w")})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert any("-X DELETE" in c and "Bearer TT" in c and c.endswith("/zones/z/instances/vm1") for c in calls)
+    assert calls[-1].startswith("poweroff") and not any(c.startswith("apt-get") for c in calls)
+    assert sum("rsync" in c for c in calls) == 6

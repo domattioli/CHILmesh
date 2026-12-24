@@ -83,7 +83,7 @@ def operation_contract(tool, operation, *, options=None):
                     materialization='complete before END', prerequisites=[] if operation.startswith('parse') else ['verified parsed input'],
                     output_verification='actual output after END ACK')
     contract['tools_covered'] = list(FORT14_READERS) if operation == 'parse' and tool in FORT14_READERS else [tool]
-    contract['canonicalization_revision'] = 'binary64-repr-v1'
+    contract['canonicalization_revision'] = 'binary64-repr-v2'
     identity = {key: value for key, value in contract.items() if key not in ('tool', 'actual_backend', 'reason')}
     contract['contract_id'] = hashlib.sha256(json.dumps(identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return contract

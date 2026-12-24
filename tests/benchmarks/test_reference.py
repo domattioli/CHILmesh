@@ -53,9 +53,24 @@ def test_reorder_and_winding(fair_fixture, tmp_path):
     from benchmarks.competitors.reference import build_reference
     other = build_reference(p, tmp_path / 'other', chunk_size=2)
     assert r['canonical_node_sha256'] == other['canonical_node_sha256']
-    p.write_text(p.read_text().replace('7 3 10 20 40', '7 3 40 20 10'))
-    changed = build_reference(p, tmp_path / 'changed')
-    assert r['canonical_element_sha256'] != changed['canonical_element_sha256']
+    text = p.read_text()
+    turned = text.replace('7 3 10 20 40', '7 3 40 20 10').replace('9 4 10 20 40 80', '9 4 40 20 10 80')
+    p.write_text(turned)  # other start corner and direction, same polygons
+    same = build_reference(p, tmp_path / 'turned')
+    assert r['canonical_element_sha256'] == same['canonical_element_sha256']
+    assert r['evidence_hashes']['elements'] != same['evidence_hashes']['elements']
+    p.write_text(text.replace('9 4 10 20 40 80', '9 4 10 40 20 80'))  # the same corners, another quad
+    assert r['canonical_element_sha256'] != build_reference(p, tmp_path / 'crossed')['canonical_element_sha256']
+
+
+def test_both_ring_rules_agree():
+    import itertools
+    from benchmarks.competitors.protocol import _ring
+    from benchmarks.competitors.reference import ring
+    for ids in ([7, 100, 23], [7, 100, 23, 5]):
+        rows = [list(p) for p in itertools.permutations(ids)]
+        assert all(ring(row) == _ring(row) for row in rows)
+        assert len({tuple(ring(row)) for row in rows}) == (1 if len(ids) == 3 else 3)
 
 
 def test_reference_import_independence():

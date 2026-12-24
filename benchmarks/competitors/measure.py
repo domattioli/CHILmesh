@@ -249,7 +249,12 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 after=cgroup_reader(proc.pid, previous=before)
                 if limit or protocol_error:
                     _kill_group(proc,termination)
-                    _,status,usage=os.wait4(proc.pid,0);proc.returncode=os.waitstatus_to_exitcode(status)
+                    while True:  # freeing many GB takes a while; the load observation goes on meanwhile
+                        pid,status,usage=os.wait4(proc.pid,os.WNOHANG)
+                        if pid: break
+                        if load_observer is not None: load_observer.poll()
+                        time.sleep(.002)
+                    proc.returncode=os.waitstatus_to_exitcode(status)
                     termination['reap_diagnostics']={'reaped':True}
                 if load_observer is not None and hasattr(load_observer,'final'): load_observer.final()
                 result.update(returncode=proc.returncode,wall_s=time.perf_counter()-launch,

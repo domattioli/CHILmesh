@@ -259,3 +259,22 @@ def test_ocsmesh_command_and_contract():
     assert command_for('ocsmesh', 'parse', 'py', 'm.14', 'out')[1:] == [str(ADAPTERS / 'ocsmesh_read.py'), '--mesh', 'm.14', '--fair']
     ids = {operation_contract(t, 'parse')['contract_id'] for t in ('chilmesh', 'adcircpy', 'ocsmesh')}
     assert len(ids) == 1 and operation_contract('ocsmesh', 'adjacency-cpp')['equivalence'] == 'not-comparable'
+
+
+def test_edges_and_layers_are_checked_against_the_elements():
+    import copy
+    import numpy as np
+    from benchmarks.competitors.w2.measures import verify_fair_operation
+    from chilmesh import CHILmesh
+    points = np.array([[x, y, 0.] for y in range(4) for x in range(4)], dtype=float)
+    rows = [[a, a + 1, a + 5, a + 4] for a in (0, 1, 2, 4, 5, 6, 8, 9)] + [[10, 11, 15, 10], [10, 15, 14, 10]]
+    good = CHILmesh(np.array(rows), points)
+    proof = verify_fair_operation('adjacency-python', {}, good)
+    assert proof['verification_state'] == 'verified' and proof['n_edges'] == 25 and proof['n_layers'] == good.n_layers
+    assert verify_fair_operation('adjacency-cpp', {}, CHILmesh(np.array(rows), points))['topology_sha256'] == proof['topology_sha256']
+    lost = copy.deepcopy(good); lost.layers['OE'][0] = lost.layers['OE'][0][1:]
+    assert 'layers' in verify_fair_operation('adjacency-python', {}, lost)['reason']
+    wrong = copy.deepcopy(good); wrong.adjacencies['Edge2Vert'] = wrong.adjacencies['Edge2Vert'].copy(); wrong.adjacencies['Edge2Vert'][0] = (0, 15)
+    assert 'edges' in verify_fair_operation('adjacency-python', {}, wrong)['reason']
+    empty = copy.deepcopy(good); empty.layers = {}
+    assert verify_fair_operation('adjacency-python', {}, empty)['verification_state'] == 'failed'

@@ -193,16 +193,23 @@ called `original`; the series of a rerun has the name of its campaign.
 (`--max-run-s`), the machine type and the disk size are inputs. The repeats are not an input: `campaign.REPEATS` sets them.
 The project name is an argument, so keep the written request out of the repository.
 
-On the machine, `scripts/check_mesh.py mesh` first reads every mesh once, untimed, through the real worker and under the
-limits of its mesh class. It stops the machine when a mesh does not have the expected SHA-256, when the C++ backend declines a mesh, when a limit is hit, or when memory or
-disk is too small. `check_mesh.py prepared` then requires a verified reference and a command for every scheduled cell.
-Both write their reason to `vm.log` and `stop-reason.txt`. The machine deletes itself after a stop and after the last run.
+The machine first tries an upload to the bucket, and deletes itself when that fails. `scripts/check_mesh.py mesh` then gets
+every mesh and stops the machine when a file does not have the expected SHA-256, or when memory or disk is too small.
+`check_mesh.py prepared` requires a verified reference and a command for every scheduled cell. It then does one untimed run
+per tool, under the limits of the mesh class, and compares the output with the reference as the timed runs do. CHILmesh must
+use the C++ backend in it. The other tools read STOFS2D only in the timed runs, because one read is slow.
+Both checks write their reason to `vm.log` and `stop-reason.txt`. The machine deletes itself after a stop and after the last run.
 
 The meshes run in the order ENPAC2003, STOFS2D, EC2015, without NetCDF. Each one runs with `--stop-early` and then goes through
 `fair-gate`. When the first mesh of the job is not accepted, the job ends; a later mesh ends only itself. EC2015 needs
 `--ec2015-sha256`, the hash from the record of an earlier run. All meshes come through Valence; `--ec2015-from bucket` is the
 exception for a time when Valence does not serve EC2015. `--replaces` and `--rationale` are for a job with one mesh.
 Mesh files, reference files and `raw/*/result.json` are never uploaded, and no archive is built.
+
+What counts as the right output: the same IDs, coordinates and depths, and for each element the same corners in the same order
+around it. The start corner and the direction are free, for every tool, because CHILmesh turns elements that a file lists
+clockwise; a global mesh has such elements at the date line. The edges and layers of CHILmesh must fit the elements, and the
+gate requires the same edges and layers from all C++ and Python runs of a mesh.
 
 A finished attempt file does not repeat the whole mesh. `adapter_result.output.bulk_output` names the `result.json` that
 holds the node and element lists, with its SHA-256.
