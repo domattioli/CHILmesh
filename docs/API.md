@@ -415,6 +415,11 @@ A breaking change to a method marked Stable needs a major version bump, a 2-week
 | `fort14_io.TruncatedBoundaryWarning` (a `UserWarning`) | A fort.14 or gr3 boundary block ends before the rows its header declares; the mesh loads with the rows present (#364) | Fix the file |
 | `UserWarning` from `read_from_netcdf` | A part of the mesh is not kept: the depth is ambiguous or missing, ADCIRC barrier data or UGRID boundary edges are in the file, or a 1D or 3D topology stands beside the 2D one. The message names the variables | Read the named variables with netCDF4 if you need them |
 | `UserWarning` "Malformed boundary section" | A fort.14 boundary row holds no integer; the message names the line and the segments kept (#346). `read_fort14_raw` and the gr3 reader raise instead | Fix the row |
+| `UserWarning` "... of N barrier segment(s) ... are not kept" | The fort.14 (or `.chil`) file has weir or barrier data; the mesh keeps only the front nodes | Read the data with `read_fort14_raw` |
+| `UserWarning` "NVEL is ..." or "NETA is ..." | A boundary total differs from the node rows of the segments. NVEL may count the back nodes or not | Check the segments; they are read as they stand |
+| `UserWarning` "the node rows have no depth" | No node row of a fort.14 or gr3 file has a depth; 0.0 is used. If only some rows lack it, the read raises | Add the depths |
+| `Fort14ParseError`, `Gr3ParseError` "expected the header of ..." | A boundary segment declares the wrong number of nodes, so a node row stands where a header must stand (#346) | Correct the count of the segment before that line |
+| `ValueError` "node N has a coordinate or depth that is NaN or infinite" | A fort.14, `.2dm`, `.gr3` or `.chil` write; ADCIRC and SCHISM cannot use the file. No file is written | Set the value in `mesh.points` |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
 | `IOError` | File not found | Verify file path exists |
 

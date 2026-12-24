@@ -18,6 +18,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - A triangle in a four-column table always repeats its first vertex, `[a, b, c, a]`. A table with only triangles kept `[a, b, c, c]`, and the edits of `MutableMesh` wrote that form.
 - `scipy>=1.11` is required (was 1.10). Older versions accept NaN coordinates in the spatial index.
 - `hausdorff_distance`, `score_mesh`, `paths_on_outer_vertices` and `MutableMesh.split_triangles` need less time or memory on large input. Results are unchanged.
+- `read_from_fort14` and `CHILmesh.load`, also of a `.chil` file, warn once when the file has barrier heights, coefficients or back nodes (ibtype 3, 4, 5, 13, 23, 24, 25, 64), which the mesh does not keep. `read_fort14_raw` reads them.
+- Boundary lists follow the same rules in `read_from_fort14`, `read_fort14_raw` and `read_from_gr3` (#346). A negative count, and a node row where a segment header must stand, raise. A NETA or NVEL total that differs from the node rows warns; NVEL may count the back nodes or not. A missing total line after a count of 0 warns. Text after the lists is allowed, and a file without lists loads without a warning.
+- A fort.14 or `.gr3` node row without a depth raises when other rows have one: ADCIRC and SCHISM would take the next node id as the depth. If no row has a depth, 0.0 is used as before, now with a warning.
+- The fort.14, `.2dm`, `.gr3` and `.chil` writers raise `ValueError` with the node number for a NaN or infinite coordinate or depth. They used to write `nan`.
+- `write_to_gr3` no longer repeats the first node of a closed island, as the SCHISM manual asks, and `read_from_gr3` gives back a closed ring for each island of three or more nodes.
 
 ### Added
 - `CHILmesh.read_from_netcdf(filename, compute_layers=True, compute_adjacencies=None, *, mesh=None)` and `CHILmesh.load` for `.nc` read a mesh from a NetCDF file: a UGRID 1.0 2D topology with triangles and quads, or the mesh in an ADCIRC output file such as fort.63.nc, with its depth and boundary segments. Read only; needs the `netcdf` extra. Parts that are not kept give a `UserWarning`, and a file without one readable 2D mesh, or a file cut short, raises `ValueError`. ADCIRC variable names are from `src/netcdfio.F90` of `adcirc/adcirc` at commit `452678a`.
@@ -35,7 +40,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `read_fort14_raw` raises `Fort14ParseError` for a duplicate node or element id, and for a blank line between the elements and the boundary block. It used to drop the repeated element or the whole boundary block without a warning.
 - Triangles padded as `[a, b, c, c]` are written to fort.14 as triangles. They were written as quads with a repeated node, and `split_triangle` refused them.
 - The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers raise `ValueError` for an element with more than four nodes. They used to cut it to four.
-- The fort.14 read report says that the mesh rows are in id order and where sparse file ids are kept.
+- The fort.14 read report says where the file ids are kept and whether the mesh rows keep the file order. Elements with ids 1..N in another order keep the file order, as before; `read_from_fort14` and `read_from_2dm` now keep their ids in `source_element_ids`. They used to drop them without a word.
 - `read_owi` raises `ValueError` when snapshots differ in the number of value blocks, for example in a wind file cut after a U block; the last U block was read as pressure. `write_owi` raises for a value wider than ten columns, such as pressure in Pa.
 - `read_fort24` raises `ValueError` for a gap in the node numbers or a constituent without nodes. A gap used to cut the constituent and add a false one.
 - `write_fort22_besttrack` writes a `StormRecord` that was built in code. It used to write a blank line. A record without all untyped columns raises `ValueError`.
@@ -54,6 +59,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `color_elements` and `check_coloring` work on a mesh with deleted rows, for example after `merge_elements`. They used to raise `KeyError(-1)`.
 - `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.
 - `read_from_gr3` builds the spatial indices once instead of twice (#345). The `.2dm` and `.msh` readers were checked and already build them once.
+- `write_to_msh` in the default version 4.1 writes the `$Entities` and `$EndNodes` lines. Gmsh opened the file without any element. Version 2.2 is unchanged. The docs say that z is the depth, positive down.
+- `write_fort14_raw` writes `back_nodes`, `heights` and `coeffs` of a `FlowBoundary` that was built in code. It used to write only the nodes. Fields that do not fit the nodes raise `ValueError`.
+- A fort.14 file that ends inside the node or element table raises `Fort14ParseError` with the line number. `read_from_fort14` used to raise a bare `IndexError`.
+- `read_from_2dm` and `write_to_2dm` keep an `NS` string with one node. They used to drop it.
 
 ## [2.0.0] - 2026-12-21
 

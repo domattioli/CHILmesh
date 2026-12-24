@@ -1,8 +1,8 @@
 """ADCIRC fort.14 (mesh) byte-faithful I/O for CHILmesh.
 
 ``CHILmesh.read_from_fort14`` is lossy by design for identity-preserving
-consumers: it discards the fort.14 node/element **id columns** (positional
-only), normalizes element **winding** to CCW in the constructor, and **pads**
+consumers: it numbers nodes and elements by position (file ids that are not
+1..N in order are kept beside the mesh), normalizes element **winding** to CCW in the constructor, and **pads**
 mixed tri/quad connectivity to 4 columns. This module is the faithful
 counterpart — it preserves id columns, original winding, true per-element
 arity (no padding), and the full NOPE/NBOU boundary block including
@@ -14,6 +14,7 @@ Additive module on the ``fort13_io`` / ``fort15_io`` precedent.
 """
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,8 +46,8 @@ class TruncatedBoundaryWarning(UserWarning):
 
     Emitted by both readers, in strict and lenient mode, when the file ends
     inside the NOPE/NBOU block: fewer segments than NOPE or NBOU declares, or
-    fewer node rows than a segment header declares. The file still loads with
-    what is present. The message names the file and the line where it ends.
+    fewer node rows than a segment header declares. A missing total-node line
+    after a count of 0 also warns. The file still loads with what is present. The message names the file and the line where it ends.
     """
 
 
@@ -121,63 +122,169 @@ def _boundary_int(lines, i, what) -> tuple:
         raise ValueError(f"line {i + 1}: {what} is not an integer: {toks[0]!r}") from None
 
 
-def _boundary_shortfall(lines, i):
-    """First place where the NOPE/NBOU block at line index ``i`` ends early (#364).
+def _number(tok):
+    """``float(tok)``, or None."""
+    try:
+        return float(tok)
+    except ValueError:
+        return None
 
-    Walks the declared counts without parsing node ids. Returns ``None`` when
-    the block is complete, absent, or malformed (the parsers deal with those),
-    else ``(last_line, detail)`` with ``last_line`` the 1-based number of the
-    last non-blank line. A file that ends right after the NOPE block (no NBOU
-    count line) is a legacy layout and is not a shortfall; an NBOU count line
-    with no total-node line after it is.
+
+def _bare_header_is_node_row(lines, spans, first, stop) -> bool:
+    """True when a segment header stands among the node rows and total lines read so far.
+
+    ``spans`` are the line ranges read as something other than a header, and
+    ``first`` to ``stop`` the rows the doubtful header would claim. A header is
+    a row of exactly two integers, which no node row is.
     """
+    for a, b in spans + [(first, stop)]:
+        for k in range(a, b):
+            toks = _boundary_tokens(lines[k])
+            if len(toks) == 2 and all(t.isdigit() for t in toks):
+                return True
+    return False
+
+
+def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) -> None:
+    """Check the counts of the NOPE/NBOU block at line index ``i`` (#346, #364).
+
+    The fort.14 and gr3 readers call this before they parse the block, so that
+    all of them follow the same rules:
+
+    * a negative count raises ``error``;
+    * a node row where a segment header must stand raises ``error``, because a
+      segment before it declares the wrong number of nodes;
+    * a NETA or NVEL total that differs from the node rows warns. Good files
+      count NVEL with or without the back nodes, so both are accepted;
+    * a block that ends early warns, see :func:`_boundary_ends_early`.
+
+    No block, a file that ends after the NOPE block, and text after the last
+    segment are all fine. A row that is not a number is left to the parsers.
+    ``stacklevel`` is relative to the public reader that calls this helper: 2
+    points at that reader's caller. With None nothing warns.
+    """
+    where = "" if path is None else f"{path}: "
     n = len(lines)
-    while n and not lines[n - 1].strip():
+    while n > i and not lines[n - 1].strip():
         n -= 1
 
-    def _count(pos):
+    def count(pos, what):
         try:
-            return int(_boundary_tokens(lines[pos])[0]) if pos < n else None
+            value = int(_boundary_tokens(lines[pos])[0]) if pos < n else None
         except (IndexError, ValueError):
             return None
+        if value is not None and value < 0:
+            raise error(f"{where}line {pos + 1}: the {what} is negative: {value}")
+        return value
 
-    pos = i
-    for label in ("NOPE", "NBOU"):
-        declared = _count(pos)
+    def ends(detail):
+        _boundary_ends_early(
+            f"{where}boundary block ends early at line {n}: {detail}. "
+            "The mesh loads with the rows that are present.", stacklevel, error)
+
+    pos, spans, wrong = i, [], []
+    for label, total in (("NOPE", "NETA"), ("NBOU", "NVEL")):
+        declared = count(pos, f"{label} count")
         if declared is None:
-            return None
-        if label == "NBOU" and pos + 1 >= n:
-            return n, "NBOU total-node count line is missing"
-        pos += 2  # count line and total-node line
+            break
+        if pos + 1 >= n:
+            detail = f"{label} total-node count line is missing"
+            if declared:
+                ends(detail)
+            elif stacklevel is not None:  # nothing is lost
+                warnings.warn(f"{where}boundary block ends early at line {n}: {detail}.",
+                              TruncatedBoundaryWarning, stacklevel=stacklevel + 1)
+            return
+        try:
+            stated = int(_boundary_tokens(lines[pos + 1])[0])
+        except (IndexError, ValueError):
+            return
+        spans.append((pos if label == "NBOU" else pos + 1, pos + 2))
+        pos += 2
+        rows = backs = 0
+        typed = barrier = False
         for k in range(declared):
             if pos >= n:
-                return n, f"{label} declares {declared} segments, found {k}"
-            want = _count(pos)
+                return ends(f"{label} declares {declared} segments, found {k}")
+            want = count(pos, f"node count of {label} segment {k + 1}")
             if want is None:
-                return None
-            header = pos + 1
+                return
+            toks = _boundary_tokens(lines[pos])
+            left = n - pos - 1
+            numbers = [_number(t) for t in toks]
+            if len(toks) > 2 and None not in numbers[:3]:  # a barrier row
+                misplaced = barrier or not all(t.lstrip("+-").isdigit() for t in toks[:3])
+            elif len(toks) == 1 and (typed or label == "NBOU"):  # no type: a plain node row?
+                misplaced = (typed and want > left) or _bare_header_is_node_row(
+                    lines, spans, pos + 1, pos + 1 + min(want, left))
+            else:
+                misplaced = False
+            if misplaced:
+                raise error(
+                    f"{where}line {pos + 1}: expected the header of {label} segment {k + 1}, found a "
+                    f"node row: {' '.join(toks)!r}. A segment before it declares the wrong number of nodes")
+            ibtype = numbers[1] if len(toks) > 1 else None
+            typed = typed or ibtype is not None
+            barrier = ibtype in _IBTYPE_1SIDED_BARRIER or ibtype in _IBTYPE_2SIDED_BARRIER
+            if want > left:
+                return ends(f"{label} segment {k + 1} (header at line {pos + 1}) "
+                            f"declares {want} node rows, found {left}")
             pos += 1
-            if want > n - pos:
-                return n, (f"{label} segment {k + 1} (header at line {header}) "
-                           f"declares {want} node rows, found {n - pos}")
+            if ibtype != 94:  # periodic boundary: a row holds two node ids
+                spans.append((pos, pos + want))
+            if ibtype == 94 or ibtype in _IBTYPE_2SIDED_BARRIER:
+                backs += want
+            rows += want
             pos += want
-    return None
+        if stated not in (rows, rows + backs):
+            wrong.append(f"{total} is {stated}, but the segments hold {rows} nodes")
+    if wrong and stacklevel is not None:
+        warnings.warn(f"{where}{'; '.join(wrong)}. The segments are read as they stand.",
+                      UserWarning, stacklevel=stacklevel + 1)
 
 
-def _warn_truncated_boundary(lines, i, path, stacklevel) -> None:
-    """Emit one :class:`TruncatedBoundaryWarning` if the boundary block ends early.
+def _boundary_ends_early(message, stacklevel, error) -> None:
+    """A boundary block promises more segments or nodes than the file has.
 
-    ``stacklevel`` is relative to the public reader that calls this helper:
-    2 points at that reader's caller.
+    The only place that decides what happens then. To refuse such files, put
+    ``raise error(message)`` first.
     """
-    found = _boundary_shortfall(lines, i)
-    if found is None:
+    if stacklevel is not None:
+        warnings.warn(message, TruncatedBoundaryWarning, stacklevel=stacklevel + 3)
+
+
+def _check_table(lines, i, n, what, path) -> None:
+    """Raise :class:`Fort14ParseError` if the file ends before the ``n`` rows from line index ``i``."""
+    if n < 0:
+        raise Fort14ParseError(f"{path}: line 2: the number of {what}s is negative: {n}")
+    if n and (len(lines) - i < n or not lines[i + n - 1].strip()):
+        last = len(lines)
+        while last > i and not lines[last - 1].strip():
+            last -= 1
+        if last - i >= n:
+            return  # a blank row, which the row reader refuses
+        raise Fort14ParseError(f"{path}: the file ends at line {last}, inside the {what} table: "
+                               f"{n} rows declared, {last - i} found")
+
+
+def _check_depths(bare, n_nodes, path, notes, stacklevel, error=Fort14ParseError) -> None:
+    """Deal with node rows that hold no depth; ``bare`` has their 1-based line numbers.
+
+    ADCIRC and SCHISM need the depth: their read takes the next number of the
+    file, which is the id of the next node. If only some rows lack it, those
+    rows are damaged and ``error`` is raised (``notes`` a list: noted). If no
+    row has a depth, the mesh has none: 0.0 is used, with one ``UserWarning``.
+    """
+    if not len(bare):
         return
-    last, detail = found
-    warnings.warn(
-        f"{path}: boundary block ends early at line {last}: {detail}. "
-        "The mesh loads with the rows that are present.",
-        TruncatedBoundaryWarning, stacklevel=stacklevel + 1)
+    if len(bare) < n_nodes:
+        text = "node row has no depth"
+        if notes is None:
+            raise error(f"{path}: line {bare[0]}: {text} ({len(bare)} of {n_nodes} rows have none)")
+        notes.extend(f"line {k}: {text}" for k in bare)
+    elif stacklevel is not None:
+        warnings.warn(f"{path}: the node rows have no depth; 0.0 is used",
+                      UserWarning, stacklevel=stacklevel + 1)
 
 
 def _lead_int(tokens, idx, notes=None):
@@ -222,7 +329,8 @@ class FlowBoundary:
     ibtypes, ``back_nodes`` is the paired node (IBCONN) and ``heights`` the
     crest height; ``coeffs`` holds the remaining per-node coefficient columns.
     ``node_extra`` retains the raw trailing tokens per node verbatim so the
-    segment round-trips losslessly regardless of ibtype.
+    segment round-trips losslessly regardless of ibtype. The writer uses the
+    other three fields only when it is empty.
     """
     ibtype: Optional[int]
     nodes: list
@@ -297,8 +405,10 @@ class _Cursor:
         self.i = i
 
 
-def _read_node_rows(lines: list, i: int, n_nodes: int, path, notes=None) -> tuple:
+def _read_node_rows(lines: list, i: int, n_nodes: int, path, notes=None, bare=None) -> tuple:
     """Parse the node block starting at line ``i``.
+
+    ``bare`` (a list) receives the 1-based line numbers of rows without a depth.
 
     Returns
     -------
@@ -320,12 +430,15 @@ def _read_node_rows(lines: list, i: int, n_nodes: int, path, notes=None) -> tupl
                              lead=f"bad node row near line {i}: ")
             x, y = float(p[1]), float(p[2])
             dp = float(p[3]) if len(p) > 3 else 0.0
+            if len(p) < 4 and bare is not None:
+                bare.append(i)
             if nid in coords:
                 raise ValueError(f"duplicate node id {nid}")
             node_ids.append(nid)
             coords[nid] = (x, y, dp)
     except (IndexError, ValueError) as e:
-        raise Fort14ParseError(f"{path}: bad node row near line {i}: {e}") from e
+        why = "too few values" if isinstance(e, IndexError) else e
+        raise Fort14ParseError(f"{path}: bad node row near line {i}: {why}") from e
     return node_ids, coords, i
 
 
@@ -360,7 +473,8 @@ def _read_element_rows(lines: list, i: int, n_elems: int, path, notes=None) -> t
             elem_ids.append(eid)
             elements[eid] = verts
     except (IndexError, ValueError) as e:
-        raise Fort14ParseError(f"{path}: bad element row near line {i}: {e}") from e
+        why = "too few values" if isinstance(e, IndexError) else e
+        raise Fort14ParseError(f"{path}: bad element row near line {i}: {why}") from e
     return elem_ids, elements, i
 
 
@@ -580,9 +694,14 @@ def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort
             dense = list(range(1, len(ids) + 1))
             if ids == dense:
                 continue
-            how = ("the mesh rows are in id order, not in file order" if sorted(ids) == dense else
-                   f"the mesh rows are in id order; the file ids are in mesh.{attr}")
-            add(Fort14ReportEntry(block, name, "dropped", len(ids), [], "file row order is not kept: " + how))
+            if sorted(ids) != dense:
+                how = ("file row order is not kept: the mesh rows are in id order; "
+                       f"the file ids are in mesh.{attr}")
+            elif block == "elements":
+                how = f"the mesh rows keep the file order; the file ids are in mesh.{attr}"
+            else:
+                how = "file row order is not kept: the mesh rows are in id order"
+            add(Fort14ReportEntry(block, name, "dropped", len(ids), [], how))
         extra = [k for k, b in enumerate(raw.flow_boundaries)
                  if any(b.node_extra)]
         if extra:
@@ -606,12 +725,16 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
             ``1e0``) are accepted. If False, such a token is truncated as
             before (``1.9`` reads 1) and one :class:`LenientParseWarning`
             names the first of them. A short element row raises in both modes.
+            So does a node row without a depth beside rows that have one; if no
+            row has a depth, 0.0 is used with a ``UserWarning``.
             A fractional IBTYPEE or IBTYPE token reads as ``None`` with a
             ``UserWarning`` when strict. (#364)
 
     Raises:
         Fort14ParseError: on a malformed header, node/element block, or
-            boundary block, on a short element row, and (``strict=True``) on a
+            boundary block, on a file that ends inside a table, a negative
+            count, a node row where a segment header must stand, on a short
+            element row, and (``strict=True``) on a
             non-integer count or id. A legacy mesh with no boundary block is
             accepted (empty ``open_boundaries`` / ``flow_boundaries``).
 
@@ -621,7 +744,8 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     result is unchanged. (#311)
 
     Note:
-        ``boundaries_present`` is ``True`` only when a NOPE/NBOU block was
+        Text after the boundary lists, such as ADCIRC's generic boundaries, is
+        allowed but not kept. ``boundaries_present`` is ``True`` only when a NOPE/NBOU block was
         physically parsed, distinguishing a present-but-empty (0/0) boundary
         section from an absent one (#259). It stays ``False`` when
         ``parse_boundaries=False`` (the block was skipped, not inspected).
@@ -642,7 +766,11 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     except (IndexError, ValueError) as e:
         raise Fort14ParseError(f"{path}: bad NE/NP header: {e}") from e
 
-    node_ids, coords, i = _read_node_rows(lines, i, n_nodes, path, notes)
+    _check_table(lines, i, n_nodes, "node", path)
+    bare: list = []
+    node_ids, coords, i = _read_node_rows(lines, i, n_nodes, path, notes, bare)
+    _check_depths(bare, n_nodes, path, notes, _stacklevel)
+    _check_table(lines, i, n_elems, "element", path)
     elem_ids, elements, i = _read_element_rows(lines, i, n_elems, path, notes)
 
     open_boundaries: list = []
@@ -650,6 +778,7 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     boundaries_present = False
     if parse_boundaries and i < len(lines) and lines[i].strip():
         boundaries_present = True
+        _check_boundary_block(lines, i, path, _stacklevel)
         open_boundaries, flow_boundaries = _read_boundary_block(lines, i, path, notes)
 
     elif parse_boundaries and i < len(lines):
@@ -667,9 +796,38 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
         raw.report = _build_report(lines, raw)
     if _stacklevel is not None:
         _warn_lenient("fort.14", notes, _stacklevel)
-        if boundaries_present:
-            _warn_truncated_boundary(lines, i, path, _stacklevel)
     return raw
+
+
+def _flow_node_columns(b: FlowBoundary, k: int) -> list:
+    """Tokens after the node id for each row of flow boundary ``b``.
+
+    They come from ``node_extra``, or, when that is empty, from ``back_nodes``,
+    ``heights`` and ``coeffs``. ``ValueError`` if these do not fit the segment.
+    """
+    n = len(b.nodes)
+    if any(len(row) for row in b.node_extra or ()):
+        if len(b.node_extra) != n:
+            raise ValueError(f"flow boundary {k}: node_extra has {len(b.node_extra)} rows for {n} nodes")
+        return b.node_extra
+    fields = {"back_nodes": b.back_nodes, "heights": b.heights, "coeffs": b.coeffs}
+    if b.ibtype in _IBTYPE_1SIDED_BARRIER and fields.pop("back_nodes") is not None:
+        raise ValueError(f"flow boundary {k}: ibtype {b.ibtype} has no back nodes")
+    rows: list = [[] for _ in range(n)]
+    missing = None
+    for name, values in fields.items():
+        if values is None or not any(name != "coeffs" or len(v) for v in values):
+            missing = missing or name
+            continue
+        if missing:  # the columns have no names in the file, so none can be left out
+            raise ValueError(f"flow boundary {k}: {name} needs {missing}")
+        if len(values) != n:
+            raise ValueError(f"flow boundary {k}: {name} has {len(values)} rows for {n} nodes")
+        for row, value in zip(rows, values):
+            row.extend(value if name == "coeffs" else [value])
+    if not all(math.isfinite(v) for row in rows for v in row):
+        raise ValueError(f"flow boundary {k}: a height, coefficient or back node is not finite")
+    return rows
 
 
 def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
@@ -677,11 +835,23 @@ def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
 
     Node/element id columns, winding, and arity are emitted as stored; flow
     boundary node lines are reproduced from ``node_extra`` (raw tokens), so a
-    record obtained from :func:`read_fort14_raw` round-trips losslessly.
+    record obtained from :func:`read_fort14_raw` round-trips losslessly. For a
+    :class:`FlowBoundary` with an empty ``node_extra`` they are written from
+    ``back_nodes``, ``heights`` and ``coeffs``. After a change to these fields
+    of a boundary that was read from a file, set ``node_extra = []``.
 
     Returns ``True`` on success.
+
+    Raises:
+        ValueError: a coordinate or depth is NaN or infinite, or the fields of
+            a flow boundary do not fit its nodes. No file is written.
     """
     path = Path(filename)
+    for nid in raw.node_ids:
+        if not all(map(math.isfinite, raw.coords[nid])):
+            raise ValueError(f"fort.14 write: node {nid} has a coordinate or depth that is NaN or "
+                             f"infinite: {tuple(raw.coords[nid])}")
+    columns = [_flow_node_columns(b, k) for k, b in enumerate(raw.flow_boundaries)]
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"{raw.grid_name}\n")
         f.write(f"{raw.n_elems} {raw.n_nodes}\n")
@@ -704,11 +874,10 @@ def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
         # NBOU flow boundaries
         f.write(f"{len(raw.flow_boundaries)}\n")
         f.write(f"{sum(len(b.nodes) for b in raw.flow_boundaries)}\n")
-        for b in raw.flow_boundaries:
+        for b, extras in zip(raw.flow_boundaries, columns):
             hdr = f"{len(b.nodes)}" + (f" {b.ibtype}" if b.ibtype is not None else "")
             f.write(hdr + "\n")
-            for j, n in enumerate(b.nodes):
-                extra = b.node_extra[j] if (b.node_extra and j < len(b.node_extra)) else []
+            for n, extra in zip(b.nodes, extras):
                 if extra:
                     f.write(f"{n} " + " ".join(str(t) for t in extra) + "\n")
                 else:

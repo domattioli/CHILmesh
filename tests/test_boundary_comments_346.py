@@ -35,7 +35,8 @@ def test_glued_comments_keep_every_segment(tmp_path, suffix):
         warnings.simplefilter("error")
         segs = _load(p).boundary_segments
     assert [(s["kind"], s["ibtype"], s["nodes"].tolist()) for s in segs] == [
-        ("open", None, [0, 1]), ("flow", 1, [1, 2, 3])]
+        ("open", None, [0, 1]),
+        ("flow", 1, [1, 2, 3] if suffix == ".14" else [1, 2, 3, 1])]  # a gr3 island is a closed ring
 
 
 def test_glued_comments_raw_reader_round_trip(tmp_path):

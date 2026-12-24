@@ -127,7 +127,8 @@ def test_float_form_ids():
     lines = _synth()
     lines[8] = "1 3 1.0 2.0 3.0\n"
     lines[9] = "2.0 3 2 5 3\n"
-    _assert_same(lines)
+    err = _run(live._read_fort14_points, live._read_fort14_connectivity, lines)
+    assert err[1] == "Fort14ParseError" and "line 10: bad element row" in err[2]
 
 
 def test_trailing_comment_tokens():
@@ -171,11 +172,8 @@ def test_truncated_file():
     lines = _synth()
     for cut in (len(lines) - 1, 5, 3):
         sub = lines[:cut]
-        a = _run(live._read_fort14_points, live._read_fort14_connectivity,
-                 sub, 2, 6)
-        b = _run(legacy.read_fort14_points, legacy.read_fort14_connectivity,
-                 sub, 2, 6)
-        assert a[0] == b[0] == "err" and a[1:] == b[1:]
+        with pytest.raises(live.Fort14ParseError, match=f"ends at line {cut}, inside the"):
+            CHILmesh._from_fort14_lines(sub)
 
 
 def test_last_line_without_newline():
@@ -236,9 +234,7 @@ def test_newline_not_one_per_line():
     assert live.number_rows(lines, 0, 2, np.int64) is None
     a = _run(live._read_fort14_points, live._read_fort14_connectivity,
              ["n\n", "2 3\n", "1 0 0 0\n", "2 1 0 0\n", "3 0 1 0\n"] + lines, 2, 3)
-    b = _run(legacy.read_fort14_points, legacy.read_fort14_connectivity,
-             ["n\n", "2 3\n", "1 0 0 0\n", "2 1 0 0\n", "3 0 1 0\n"] + lines, 2, 3)
-    assert a[0] == b[0] == "err" and a[1:] == b[1:]
+    assert a[:2] == ("err", "Fort14ParseError")
 
 
 def test_fast_path_refuses_unsafe_rows():

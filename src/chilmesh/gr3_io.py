@@ -9,7 +9,8 @@ https://schism-dev.github.io/schism/master/input-output/hgrid.html):
 * ``NE`` element rows ``id nv n1..nv`` with ``nv`` 3 or 4;
 * an optional boundary block: ``NOPE``, ``NETA``, one open-boundary list per
   segment, then ``NBOU``, ``NVEL`` and one land-boundary list per segment whose
-  header is ``n flag`` (flag 0 = land, 1 = island).
+  header is ``n flag`` (flag 0 = land, 1 = island). The last node of an island
+  differs from its first: the ring is closed without repeating the node.
 
 Depth sign: SCHISM depth is positive below the datum, the same sign
 convention as the ADCIRC fort.14 ``DP`` column. CHILmesh stores that value in
@@ -26,8 +27,8 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
-from ._deleted_rows import live_connectivity, live_mask
-from .fort14_io import _boundary_int, _lead_int, _warn_truncated_boundary
+from ._deleted_rows import check_finite, live_connectivity, live_mask
+from .fort14_io import _boundary_int, _check_boundary_block, _check_depths, _lead_int
 
 if TYPE_CHECKING:
     from .CHILmesh import CHILmesh
@@ -81,6 +82,16 @@ def _classify_segment(idx: int, seg: dict, report: dict) -> tuple:
     return kind, flag
 
 
+def _open_ring(nodes):
+    """Island nodes without the repeated first node at the end."""
+    return nodes[:-1] if len(nodes) > 3 and nodes[0] == nodes[-1] else nodes
+
+
+def _close_ring(nodes: list) -> list:
+    """Island nodes with the first node repeated at the end, as in fort.14."""
+    return nodes + nodes[:1] if len(nodes) > 2 and nodes[0] != nodes[-1] else nodes
+
+
 def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
               boundaries: bool = True) -> dict:
     """Write ``mesh`` as a SCHISM ``hgrid.gr3`` file and return a loss report.
@@ -90,6 +101,7 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
     n_np = int(mesh.n_verts)
     keep = live_mask(mesh.connectivity_list)
     conn = live_connectivity(mesh.connectivity_list, "gr3 write", 3)
+    check_finite(mesh.points, "gr3 write")
     n_ne = len(conn)
     report: dict = {
         "renumbered_nodes": False, "node_id_map": {},
@@ -110,7 +122,8 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
     open_segs, land_segs = [], []
     for idx, seg in enumerate(segs):
         kind, flag = _classify_segment(idx, seg, report)
-        (open_segs if kind == "open" else land_segs).append((seg, flag))
+        nodes = _open_ring(seg["nodes"]) if flag == 1 else seg["nodes"]
+        (open_segs if kind == "open" else land_segs).append((nodes, flag))
 
     name = title if title is not None else (mesh.grid_name or "CHILmesh")
     name = " ".join(str(name).split())
@@ -126,18 +139,18 @@ def write_gr3(mesh: "CHILmesh", filename, title: Optional[str] = None,
                 f.write(f"{i + 1} 4 {' '.join(str(int(v) + 1) for v in elem[:4])}\n")
         if boundaries:
             f.write(f"{len(open_segs)} = Number of open boundaries\n")
-            f.write(f"{sum(len(s['nodes']) for s, _ in open_segs)}"
+            f.write(f"{sum(len(s) for s, _ in open_segs)}"
                     " = Total number of open boundary nodes\n")
-            for k, (seg, _) in enumerate(open_segs, start=1):
-                f.write(f"{len(seg['nodes'])} = Number of nodes for open boundary {k}\n")
-                for n in seg["nodes"]:
+            for k, (nodes, _) in enumerate(open_segs, start=1):
+                f.write(f"{len(nodes)} = Number of nodes for open boundary {k}\n")
+                for n in nodes:
                     f.write(f"{int(n) + 1}\n")
             f.write(f"{len(land_segs)} = Number of land boundaries\n")
-            f.write(f"{sum(len(s['nodes']) for s, _ in land_segs)}"
+            f.write(f"{sum(len(s) for s, _ in land_segs)}"
                     " = Total number of land boundary nodes\n")
-            for k, (seg, flag) in enumerate(land_segs, start=1):
-                f.write(f"{len(seg['nodes'])} {flag} = Number of nodes for land boundary {k}\n")
-                for n in seg["nodes"]:
+            for k, (nodes, flag) in enumerate(land_segs, start=1):
+                f.write(f"{len(nodes)} {flag} = Number of nodes for land boundary {k}\n")
+                for n in nodes:
                     f.write(f"{int(n) + 1}\n")
     return report
 
@@ -152,14 +165,17 @@ def read_gr3(filename, compute_layers: bool = True,
     ``source_node_ids`` and ``source_element_ids`` so a later write reports the
     renumbering. The boundary block is optional. Open segments become
     ``{"kind": "open", "ibtype": None}``; land segments become
-    ``{"kind": "flow", "ibtype": flag}`` (0 land, 1 island).
+    ``{"kind": "flow", "ibtype": flag}`` (0 land, 1 island). SCHISM lists the
+    nodes of an island once; an island of three or more nodes gets its first
+    node again at the end, as in fort.14, where ADCIRC closes it the same way.
 
     Boundary rows follow the fort.14 comment rule: text from ``!`` on is
     dropped, and a land header without an integer flag reads as flag 0. A
     malformed boundary row raises :class:`Gr3ParseError` naming the line. A
     block that ends before its declared counts are met warns
     (:class:`~chilmesh.fort14_io.TruncatedBoundaryWarning`) and keeps the
-    segments read before that point. (#346)
+    segments read before that point. The counts are checked as in fort.14, see
+    :func:`~chilmesh.fort14_io._check_boundary_block`. (#346)
     """
     from .CHILmesh import CHILmesh
 
@@ -171,12 +187,15 @@ def read_gr3(filename, compute_layers: bool = True,
         ne, npts = (int(t) for t in lines[1].split()[:2])
     except ValueError:
         raise Gr3ParseError(f"malformed NE NP line: {lines[1]!r}") from None
+    if min(ne, npts) < 0:
+        raise Gr3ParseError(f"negative count in the NE NP line: {lines[1]!r}")
     if len(lines) < 2 + npts + ne:
         raise Gr3ParseError("gr3 file ends before the element block does")
     i = 2
     pts = np.zeros((npts, 3))
     node_ids = np.zeros(npts, dtype=np.int64)
     pos = {}
+    bare: list = []
     for j in range(npts):
         p = lines[i].split(); i += 1
         try:
@@ -184,9 +203,12 @@ def read_gr3(filename, compute_layers: bool = True,
             pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
         except (IndexError, ValueError):
             raise Gr3ParseError(f"malformed node row: {lines[i - 1]!r}") from None
+        if len(p) < 4:
+            bare.append(i)
         if int(node_ids[j]) in pos:
             raise Gr3ParseError(f"duplicate node id {int(node_ids[j])}")
         pos[int(node_ids[j])] = j
+    _check_depths(bare, npts, filename, None, _stacklevel, Gr3ParseError)
     elems, elem_ids = [], np.zeros(ne, dtype=np.int64)
     has_tri = has_quad = False
     for j in range(ne):
@@ -212,7 +234,7 @@ def read_gr3(filename, compute_layers: bool = True,
 
     segments: list = []
     present = False
-    _warn_truncated_boundary(lines, i, filename, _stacklevel)
+    _check_boundary_block(lines, i, filename, _stacklevel, Gr3ParseError)
     try:
         nope, _ = _boundary_int(lines, i, "NOPE count"); i += 1
         _boundary_int(lines, i, "NETA count"); i += 1
@@ -232,6 +254,8 @@ def read_gr3(filename, compute_layers: bool = True,
             nodes = [pos[_boundary_int(lines, i + k, "land boundary node id")[0]]
                      for k in range(n)]
             i += n
+            if flag in ISLAND_IBTYPES:
+                nodes = _close_ring(nodes)
             segments.append({"kind": "flow", "ibtype": flag,
                              "nodes": np.array(nodes, dtype=int)})
     except IndexError:

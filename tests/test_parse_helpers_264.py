@@ -262,7 +262,7 @@ def test_fort13_data_row_and_block():
 def test_fort14_points_and_connectivity_helpers():
     pts, i = _read_fort14_points(["1 0 0 1", "2 1 0"], 0, 2)
     assert pts.tolist() == [[0, 0, 1], [1, 0, 0]] and i == 2
-    with pytest.raises(IndexError):
+    with pytest.raises(Fort14ParseError, match="line 1: bad node row"):
         _read_fort14_points(["1 0"], 0, 1)
     with pytest.raises(ValueError):
         _read_fort14_points(["1 a 0"], 0, 1)
