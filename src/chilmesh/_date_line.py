@@ -211,13 +211,17 @@ def pole_rows(points: np.ndarray, conn: np.ndarray, on_date_line, wide=None) -> 
     """
     none = np.empty(0, dtype=np.intp)
     x, y = points[:, 0], points[:, 1]
-    if not len(conn) or not x.size or np.ptp(x) <= 360 - MIN_SPAN or x.min() < -180 or x.max() > 360:
+    if not len(conn) or not x.size:
         return none
-    at_pole = np.abs(y) >= _POLE_LAT
+    lo, hi = x.min(), x.max()
+    if hi - lo <= 360 - MIN_SPAN or lo < -180 or hi > 360:
+        return none
     if wide is None:
-        wide = wide_rows(points, conn) if np.ptp(x) > POLE_SPAN else none
-    touch = np.flatnonzero(at_pole[conn].any(axis=1)) if at_pole.any() else none
-    touch = touch[np.ptp(x[conn[touch]], axis=1) > 360 - MIN_SPAN]
+        wide = wide_rows(points, conn) if hi - lo > POLE_SPAN else none
+    touch = none
+    if y.max() >= _POLE_LAT or y.min() <= -_POLE_LAT:
+        touch = np.flatnonzero((np.abs(y) >= _POLE_LAT)[conn].any(axis=1))
+        touch = touch[np.ptp(x[conn[touch]], axis=1) > 360 - MIN_SPAN]
     ids = np.union1d(wide, touch)
     ids = ids[(conn[ids].min(axis=1) >= 0) & (np.abs(y[conn[ids]]).max(axis=1) <= 90)]
     if ids.size and on_date_line():
@@ -227,7 +231,7 @@ def pole_rows(points: np.ndarray, conn: np.ndarray, on_date_line, wide=None) -> 
     rows, owner, start, one, two = _shared_edges(points, conn, conn[ids])
     rx, ry = x[rows], y[rows]
     span = np.ptp(rx, axis=1)
-    mine = ((span > POLE_SPAN) | (at_pole[rows].any(axis=1) & (span > 360 - MIN_SPAN)))[owner]
+    mine = ((span > POLE_SPAN) | ((np.abs(ry) >= _POLE_LAT).any(axis=1) & (span > 360 - MIN_SPAN)))[owner]
     side = _side(rx, ry, owner, start)
     overlap = (side[one] * side[two] > 0) & (mine[one] | mine[two])
     return ids if overlap.any() else none
