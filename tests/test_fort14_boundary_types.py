@@ -11,6 +11,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+import pytest
 
 import chilmesh
 from chilmesh.CHILmesh import CHILmesh
@@ -113,13 +114,15 @@ def test_write_fort14_module_fn_returns_true(tmp_path):
     assert write_fort14(mesh, str(dst)) is True
 
 
-def test_malformed_boundary_section_warns_not_raises(tmp_path):
+def test_malformed_boundary_section_raises_and_warns_when_lenient(tmp_path):
     bad = TYPED_FORT14.replace("1\n2\n2\n1\n2\n", "not-an-int\n", 1)
     path = _write(tmp_path, bad, name="bad.fort.14")
 
+    with pytest.raises(ValueError, match="NOPE count is not an integer: 'not-an-int'"):
+        CHILmesh.read_from_fort14(path, compute_layers=False, compute_adjacencies=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        mesh = CHILmesh.read_from_fort14(path, compute_layers=False, compute_adjacencies=False)
+        mesh = CHILmesh.read_from_fort14(path, compute_layers=False, compute_adjacencies=False, strict=False)
 
     assert mesh.boundary_segments == []
     assert any("boundary section" in str(w.message) for w in caught)

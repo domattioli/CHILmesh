@@ -163,7 +163,8 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError, le
 
     No block, a file that ends after the NOPE block, and text after the last
     segment are all fine; rows of numbers there, such as ADCIRC's generic
-    boundaries, warn because no reader keeps them. A row that is not a number is left to the parsers.
+    boundaries, warn because no reader keeps them. A row that is not a number is left to
+    the parsers, which raise too.
     ``stacklevel`` is relative to the public reader that calls this helper: 2
     points at that reader's caller. With None nothing warns.
     """
@@ -568,12 +569,19 @@ def _parse_flow_boundaries(lines: list, cur: _Cursor, notes=None) -> list:
         return segments
     nbou = int(_boundary_tokens(lines[cur.i])[0]); cur.i += 1
     if cur.i < len(lines):
+        _check_total(lines, cur.i, "NVEL", notes)
         cur.i += 1  # NVEL (total flow nodes)
     for _ in range(nbou):
         if cur.i >= len(lines):
             break
         segments.append(_parse_flow_segment(lines, cur, notes))
     return segments
+
+
+def _check_total(lines, i, name, notes) -> None:
+    """Raise when the total at ``lines[i]`` is not a number. The value itself is not used."""
+    if notes is None and i < len(lines) and lines[i].strip():
+        _boundary_int(lines, i, f"{name} total-node count")
 
 
 def _read_boundary_block(lines: list, i: int, path, notes=None) -> tuple:
@@ -593,6 +601,7 @@ def _read_boundary_block(lines: list, i: int, path, notes=None) -> tuple:
     cur = _Cursor(i)
     try:
         nope = int(_boundary_tokens(lines[cur.i])[0]); cur.i += 1
+        _check_total(lines, cur.i, "NETA", notes)
         cur.i += 1  # NETA (total open nodes) — recomputed on write
         open_boundaries = _parse_open_boundaries(lines, cur, nope, notes)
         flow_boundaries = _parse_flow_boundaries(lines, cur, notes)

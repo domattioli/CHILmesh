@@ -3721,8 +3721,9 @@ class CHILmesh(CHILmeshPlotMixin):
             Fort14ParseError: a file that ends inside the node or element
                 table, a node row without a depth beside rows that have one,
                 a negative count, or a node row where a boundary segment
-                header must stand; (``strict=True``) a short element row or a
-                non-integer node id. A subclass of ``ValueError``.
+                header must stand; (``strict=True``) a short element row, a
+                non-integer node id, or a boundary row that is not a number. A
+                subclass of ``ValueError``.
 
         Warns:
             UserWarning: barrier heights, coefficients and back nodes are not
@@ -4192,9 +4193,10 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
 
     A missing block leaves the list empty without a warning, because legacy
     meshes have none. A block that ends early keeps the segments read so far;
-    ``_check_boundary_block`` reports it. A malformed row keeps the segments
-    before it and warns with the line number, the parse error and what was
-    kept (#346). ``stacklevel`` counts from the caller of this helper.
+    ``_check_boundary_block`` reports it. A row that is not a number raises
+    ``Fort14ParseError`` with the line number. With ``notes`` (``strict=False``)
+    it warns, and the segments before it are kept (#346). ``stacklevel`` counts
+    from the caller of this helper.
 
     Returns
     -------
@@ -4213,6 +4215,8 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
     except ValueError as e:
         n_open = sum(s["kind"] == "open" for s in segments)
         where = f"{path}: " if path is not None else ""
+        if notes is None:
+            raise Fort14ParseError(f"{where}malformed boundary block: {e}") from e
         warnings.warn(
             f"{where}Malformed boundary section in fort.14 file: {e}. Kept the "
             f"{len(segments)} segments before it ({n_open} open, "

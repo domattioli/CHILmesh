@@ -57,10 +57,12 @@ def test_barrier_row_comment_is_not_a_column(tmp_path):
 
 
 @pytest.mark.parametrize("bad", ["x9", "", "! only a comment"])
-def test_malformed_row_warns_with_line_and_kept_segments(tmp_path, bad):
+def test_malformed_row_raises_and_warns_when_lenient(tmp_path, bad):
     p = _write(tmp_path, ["1", "2", "2", "1", "2", "2", "4", "2 0", "3", "4", "2 0", bad, "4"])
+    with pytest.raises(Fort14ParseError, match="line 20"):
+        _load(p)
     with pytest.warns(UserWarning, match="Malformed boundary section") as rec:
-        segs = _load(p).boundary_segments
+        segs = CHILmesh.load(p, compute_layers=False, strict=False).boundary_segments
     assert len(rec) == 1
     msg = str(rec[0].message)
     assert str(p) in msg and "line 20" in msg

@@ -106,7 +106,7 @@ It can set `ext` tables, add or replace `fort13`, `fort15`, `domain_boundary` an
 
 Pack and validate accept any `fort.14` whose header, elements and node ids pass their checks, so a packed archive can validate and still be refused by load or `--deep` for a reason those checks do not cover.
 
-Node id 0 is refused everywhere. A `fort.14` is one-based; id 0 in an element or boundary row raises `node-id-zero`. The boundary scan reads rows in the reader's order and checks every id it reads up to the first row that does not parse; rows after that row are not scanned.
+Node id 0 is refused everywhere. A `fort.14` is one-based; id 0 in an element or boundary row raises `node-id-zero`. The boundary scan reads rows in the reader's order and checks every id it reads up to the first row that does not parse. Such a row raises `fort14-parse`, as in the fort.14 reader.
 
 Memory use is bounded: the boundary rows of a `fort.14` are scanned as they stream in and are not buffered, so a boundary block of any size is scanned in full.
 

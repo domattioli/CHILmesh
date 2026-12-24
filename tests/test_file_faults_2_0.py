@@ -301,3 +301,15 @@ def test_words_after_the_boundary_lists_do_not_warn(tmp_path, read):
 def test_lost_periodic_pairs_warn(tmp_path):
     _, got = caught(mesh_of, put(tmp_path, ["0", "0", "1", "2", "2 94", "1 3", "2 4"]))
     assert len(got) == 1 and "ibtype 94" in str(got[0].message)
+
+
+@pytest.mark.parametrize("line", [9, 10, 11, 12, 14, 15, 16, 17])
+def test_boundary_row_that_is_not_a_number_is_refused_by_every_reader(tmp_path, line):
+    rows = ("t\n2 4\n1 0 0 1\n2 1 0 1\n3 1 1 1\n4 0 1 1\n1 3 1 2 3\n2 3 1 3 4\n"
+            "1\n2\n2\n1\n2\n1\n3\n3 0\n2\n3\n4\n").splitlines()
+    rows[line - 1] = "abc"
+    for suffix, read in ((".14", CHILmesh.read_from_fort14), (".14", read_fort14_raw), (".gr3", CHILmesh.read_from_gr3)):
+        p = tmp_path / f"m{suffix}"
+        p.write_text("\n".join(rows) + "\n")
+        with pytest.raises(ValueError, match="abc|not a number"):
+            read(p)

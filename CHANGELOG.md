@@ -20,10 +20,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `hausdorff_distance`, `score_mesh`, `paths_on_outer_vertices` and `MutableMesh.split_triangles` need less time or memory on large input. Results are unchanged.
 - `read_from_fort14` and `CHILmesh.load`, also of a `.chil` file, warn once when the file has barrier heights, coefficients or back nodes (ibtype 3, 4, 5, 13, 23, 24, 25, 64) or periodic pairs (94), which the mesh does not keep. `read_fort14_raw` reads them.
 - The fort.14 and `.gr3` readers warn when rows of numbers follow the boundary lists, such as ADCIRC's generic boundaries. No reader keeps them.
-- Boundary lists follow the same rules in `read_from_fort14`, `read_fort14_raw` and `read_from_gr3` (#346). A negative count, and a node row where a segment header must stand, raise. A list that ends before all the segments and nodes it declares raises too; `strict=False` loads a fort.14 file with the rows present and warns. A NETA or NVEL total that differs from the node rows warns; NVEL may count the back nodes or not. A missing total line after a count of 0 warns. Text after the lists is allowed, and a file without lists loads without a warning.
+- Boundary lists follow the same rules in `read_from_fort14`, `read_fort14_raw` and `read_from_gr3` (#346). A negative count, and a node row where a segment header must stand, raise. A list that ends before all the segments and nodes it declares raises too; `strict=False` loads a fort.14 file with the rows present and warns. A NETA or NVEL total that differs from the node rows warns; NVEL may count the back nodes or not. A missing total line after a count of 0 warns. Text after the lists is allowed, and a file without lists loads without a warning. So does a boundary row that is not a number, also in a `.chil` file; `strict=False` keeps the segments before it and warns.
 - A fort.14 or `.gr3` node row without a depth raises when other rows have one: ADCIRC and SCHISM would take the next node id as the depth. If no row has a depth, 0.0 is used as before, now with a warning.
 - The fort.14, `.2dm`, `.gr3` and `.chil` writers raise `ValueError` with the node number for a NaN or infinite coordinate or depth. They used to write `nan`.
 - `write_to_gr3` no longer repeats the first node of a closed island, as the SCHISM manual asks, and `read_from_gr3` gives back a closed ring for each island of three or more nodes.
+- The docs and this changelog no longer give timings, speed-up factors or memory figures. A figure holds only for the machine, version and mesh it was taken with; `docs/BENCHMARK.md` says how to measure. `docs/benchmarks/gpu_render.md` and `docs/gallery/benchmark.json` are gone.
 
 ### Added
 - `CHILmesh.read_from_netcdf(filename, compute_layers=True, compute_adjacencies=None, *, mesh=None)` and `CHILmesh.load` for `.nc` read a mesh from a NetCDF file: a UGRID 1.0 2D topology with triangles and quads, or the mesh in an ADCIRC output file such as fort.63.nc, with its depth and boundary segments. Read only; needs the `netcdf` extra. Parts that are not kept give a `UserWarning`, and a file without one readable 2D mesh, or a file cut short, raises `ValueError`. ADCIRC variable names are from `src/netcdfio.F90` of `adcirc/adcirc` at commit `452678a`.
@@ -123,11 +124,11 @@ Correctness release. It was prepared as 1.10.0, which was never published. The n
 ## [1.9.0] - 2026-12-12
 
 ### Performance
-- `CHILmesh._peel` (#337): boolean lookup tables replace the four `np.isin` calls; layers are identical (dtype included). ENPAC2003 Python peel median 3.24 s to 1.94 s. `backend_info()` now reports the chilmesh-cpp version from package metadata instead of a hardcoded "0.6.0".
-- `read_from_fort14` (#340): element rows of a pure-tri or pure-quad file with ids 1..N are parsed in one bulk pass (checked per line: same token count, size column matches, ids and node refs in range); any other file takes the old per-line loop, so results and error text are unchanged. Spatial trees are built once instead of twice. ENPAC2003 full read about 2x faster on a loaded machine.
-- `CHILmesh.element_quality` is vectorised (#335): all three metrics on ENPAC2003 drop from 5.7 to 12.6 s to under 0.12 s. Results match the previous loop to rtol 1e-12 (exact on the 0.0 branches); quads are still scored as the triangle (v0, v1, v2) (#344).
-- `write_fort14` / `write_to_fort14` format each 20,000-row chunk with one bulk `%` call instead of one `f.write` per row; output is byte-identical (float-dtype connectivity keeps the per-row path). ENPAC2003 write 1.76 s to 0.55 s ([#338](https://github.com/domattioli/CHILmesh/issues/338)).
-- `CHILmesh.plot()` with `elem_color='none'` draws each shared edge once instead of once per adjacent element (#339). Same edge set, one `LineCollection`; ENPAC2003 plot plus `savefig` drops from about 10.0 s to about 5.8 s (median of 5). Pixels are not identical: shared edges were double-drawn and now render lighter, and segments come in ascending edge id. `plot_edge` and its relatives are unchanged.
+- `CHILmesh._peel` (#337): boolean lookup tables replace the four `np.isin` calls; layers are identical (dtype included). The Python peel takes less time. `backend_info()` now reports the chilmesh-cpp version from package metadata instead of a hardcoded "0.6.0".
+- `read_from_fort14` (#340): element rows of a pure-tri or pure-quad file with ids 1..N are parsed in one bulk pass (checked per line: same token count, size column matches, ids and node refs in range); any other file takes the old per-line loop, so results and error text are unchanged. Spatial trees are built once instead of twice. A full read takes less time.
+- `CHILmesh.element_quality` is vectorised (#335): all three metrics take much less time on large meshes. Results match the previous loop to rtol 1e-12 (exact on the 0.0 branches); quads are still scored as the triangle (v0, v1, v2) (#344).
+- `write_fort14` / `write_to_fort14` format each 20,000-row chunk with one bulk `%` call instead of one `f.write` per row; output is byte-identical (float-dtype connectivity keeps the per-row path). Writing takes less time ([#338](https://github.com/domattioli/CHILmesh/issues/338)).
+- `CHILmesh.plot()` with `elem_color='none'` draws each shared edge once instead of once per adjacent element (#339). Same edge set, one `LineCollection`; plotting takes less time. Pixels are not identical: shared edges were double-drawn and now render lighter, and segments come in ascending edge id. `plot_edge` and its relatives are unchanged.
 
 - `_build_adjacencies`: 1-D integer edge key for `np.unique`, bulk dict and set construction; `_validate_adjacencies` indexes a list (#336). Output bit-identical.
 
@@ -206,7 +207,7 @@ ADCIRC file I/O, element coloring and mesh partitioning ([#289](https://github.c
 
 ### Added
 - **Prebuilt C++ wheels: `pip install "chilmesh[cpp]"`** ([#256](https://github.com/domattioli/CHILmesh/issues/256)). The new `cpp` extra installs `chilmesh-cpp` 0.6.0, a binary wheel for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64 on CPython 3.10 to 3.14. No compiler is needed. `chilmesh` 1.5.x pairs with `chilmesh-cpp>=0.6,<0.7`. A post-publish CI job installs the wheel from PyPI on all three operating systems and runs the backend-equivalence suite against it.
-- **Experimental GPU renderer: `pip install "chilmesh[gpu]"`** ([#167](https://github.com/domattioli/CHILmesh/issues/167), Phase A). `chilplotting.render_image(..., backend="gpu")` and `GPUMeshView` draw a mesh and a per-element scalar through pygfx and wgpu. `chilplotting.plot_backend_info()` reports the choice, and `CHILMESH_PLOT_BACKEND=mpl|gpu` overrides it. matplotlib stays the default, and `import chilmesh` never imports the GPU stack. On an Apple M4, a steady redraw of the 531,680-element ENPAC2003 mesh takes 12 ms against 1.9 s in matplotlib ([`docs/benchmarks/gpu_render.md`](docs/benchmarks/gpu_render.md)).
+- **Experimental GPU renderer: `pip install "chilmesh[gpu]"`** ([#167](https://github.com/domattioli/CHILmesh/issues/167), Phase A). `chilplotting.render_image(..., backend="gpu")` and `GPUMeshView` draw a mesh and a per-element scalar through pygfx and wgpu. `chilplotting.plot_backend_info()` reports the choice, and `CHILMESH_PLOT_BACKEND=mpl|gpu` overrides it. matplotlib stays the default, and `import chilmesh` never imports the GPU stack. `scripts/benchmark_gpu_render.py` times it against matplotlib.
 - **Optional size function for the FEM and angle-based smoothers** ([#197](https://github.com/domattioli/CHILmesh/issues/197)). `smooth_mesh(method="fem" | "angle-based", size_fn=...)`, `direct_smoother(size_fn=...)` and `angle_based_smoother(size_fn=...)` accept a target element size, `size_fn(points (K, 2)) -> h (K,)`, the same convention as the truss smoother. With `size_fn=None` both smoothers return the same nodes as 1.4.1. In the benchmark ([`docs/benchmarks/size_smoothing.md`](docs/benchmarks/size_smoothing.md)) the size term lowers the mean size error on every mesh that moves, for example donut FEM 0.145 → 0.130 and Test_Case_2 angle-based 0.059 → 0.048, with no inverted elements. The quality cost is mixed: Test_Case_2 FEM minimum aspect ratio falls from 0.614 to 0.453, and Lake_Erie FEM minimum angle rises from 19.8° to 23.9°. FEM with a size function takes about 1.5 to 2 times as long as without one.
 - **`boundaries_present` flag on `Fort14Raw` and on `Mesh`** ([#259](https://github.com/domattioli/CHILmesh/issues/259)). It is `True` only when the `fort.14` boundary section is in the file. An empty boundary section and a missing one are now different states.
 
@@ -230,10 +231,10 @@ ADCIRC file I/O, element coloring and mesh partitioning ([#289](https://github.c
 ## [1.4.1] - 2026-07-14
 
 ### Fixed
-- **Rust backend `get_vertex_edges` was O(_n_) per call**: it rebuilt the full canonical edge list on every call (100–1800× slower than C++/Python, growing with mesh size). `build_adjacencies` now caches the vertex→edge index once (built from the same `to_edge2vert` source, so output is bit-identical); queries are O(1) (Block_O 954 μs → 0.32 μs). All 76 `test_backend_equivalence.py` cases still pass.
+- **Rust backend `get_vertex_edges` was O(_n_) per call**: it rebuilt the full canonical edge list on every call (slower than C++/Python, growing with mesh size). `build_adjacencies` now caches the vertex→edge index once (built from the same `to_edge2vert` source, so output is bit-identical); queries are O(1). All 76 `test_backend_equivalence.py` cases still pass.
 
 ### Changed
-- **Rust backend (`chilmesh_core`) is now FROZEN**: kept and output-equivalent to Python (layer-peel parity reached; `n_layers`, layer members, edge ordering; #163 closed), but **not developed further** and not the recommended accelerator. A measured cross-backend evaluation found it ~2–5× slower than C++ on full init with no performance niche over it; C++ remains the acceleration path. Supersedes the earlier "Rust skeletonization is incomplete" limitation. Status banner: `src/chilmesh_core/STATUS.md`.
+- **Rust backend (`chilmesh_core`) is now FROZEN**: kept and output-equivalent to Python (layer-peel parity reached; `n_layers`, layer members, edge ordering; #163 closed), but **not developed further** and not the recommended accelerator. A measured cross-backend evaluation found it slower than C++ on full init with no performance niche over it; C++ remains the acceleration path. Supersedes the earlier "Rust skeletonization is incomplete" limitation. Status banner: `src/chilmesh_core/STATUS.md`.
 
 ### Docs
 - **`docs/RUST_EVALUATION.md`**: first like-for-like measured comparison of the Python / C++ / Rust backends, the "could Rust replace Python as the default?" analysis, and the freeze recommendation.
@@ -352,7 +353,7 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
 - **Incremental adjacency patch for `swap_edge`**: `_patch_swap_adjacency`
   updates the 5 adjacency structures in O(1) instead of O(n\_elems) per swap.
   KD-trees rebuilt once at the end of `smooth_topology` instead of per swap.
-  Benchmark: `smooth_topology` now completes in < 10s (was hours on large meshes).
+  `smooth_topology` no longer slows down with the size of the mesh for each swap.
   ([#162](https://github.com/domattioli/CHILmesh/issues/162))
 
 ## [1.1.0] - 2026-05-23
@@ -392,8 +393,8 @@ _Unblocked Valence #214 + #216 + #217 (CHILmesh-adoption umbrella Valence#212). 
 
 - Rust backend (`chilmesh_core`) skeletonization is incomplete (returns 2 layers
   regardless of mesh); excluded from validation until fixed. ([#163](https://github.com/domattioli/CHILmesh/issues/163))
-- Python `_build_adjacencies` is the remaining perf bottleneck (~4× behind
-  vectorized MATLAB); vectorization tracked separately.
+- Python `_build_adjacencies` is the remaining perf bottleneck; vectorization
+  tracked separately.
 
 ## [1.0.0] - 2026-05-22
 
@@ -403,15 +404,12 @@ an earlier internal prototype, and Valence.
 ### 🚀 Headline
 
 - **C++ half-edge backend bit-equivalent to Python.** A pybind11-based extension
-  (`chilmesh_cpp`) ships alongside the Python implementation. Full init on
-  WNAT_Hagen (52,774 verts · 98,365 elements): Python 3.21 s → **C++ 0.069 s**
-  (46× speedup). Skeletonization in isolation: **C++ 0.033 s vs Python 2.20 s
-  (66×)**. Both backends produce identical layer membership across all 4 built-in
+  (`chilmesh_cpp`) ships alongside the Python implementation and is faster on
+  full init and on skeletonization. Both backends produce identical layer membership across all 4 built-in
   fixtures and WNAT_Hagen: verified by `tests/test_backend_equivalence.py`
   (36 parametrized cases across OE / IE / OV / IV / bEdgeIDs / signed_area /
   Vert2Edge).
-- **Rust quad-edge backend (`chilmesh_core`)** also ships; fast init 0.029 s
-  (35× vs Python). Available through direct import; per-call Vert2Edge FFI
+- **Rust quad-edge backend (`chilmesh_core`)** also ships. Available through direct import; per-call Vert2Edge FFI
   overhead under investigation (#145).
 
 ### ✨ v1.0.0 Added
@@ -654,7 +652,7 @@ broad consumer-readiness polish.
 - `find_elements_in_radius(point, radius)`: ball-tree query returning all elements within `radius` of a point
 - `nearest_vertices(point, k)`: k-nearest-neighbour vertex lookup
 - `insert_vertex(point)`: vertex insertion primitive (initial mesh-mutation surface; see #94 for the full Phase 5 mutation API)
-- Lazy-built kd-tree on element centroids; bounded `< 0.5s` build on WNAT_Hagen, `< 50μs` per `find_element` call
+- Lazy-built kd-tree on element centroids
 
 #### Examples directory
 - `examples/01_quickstart.py`, `02_fort14_roundtrip.py`, `03_smoothing.py`, `04_spatial_queries.py`: runnable consumer scripts against the bundled fixtures; no external mesh files required
@@ -718,13 +716,6 @@ Tag `v0.3.0` (commit `cf8f399`, PR #91) shipped the core-operation vectorisation
 - `_plot_polys`: per-element Python loop → numpy fancy indexing fed to `PolyCollection`
 - `plot_point` centroid path: loop → vectorised `points[conn,:2].mean(axis=1)`
 
-#### Measured impact (WNAT_Hagen, 52,774 verts · 98,365 elems)
-- Total workflow: 14.3 s → **3.33 s** (4.3× faster than v0.2.0; ~4,000× vs the v0.1.1 baseline)
-- Quality analysis: 6.6 s → **0.07 s** (94× faster than v0.2.0)
-- `Vert2Edge` lookup: 0.7 μs → **0.17 μs** per call
-
-These numbers carry forward unchanged into v0.4.0; Phase 5 spatial queries and layer-paths are additive features, not workflow-level speedups.
-
 ### 🛠 Packaging
 
 - `MANIFEST.in` added: PyPI sdist excludes `.claude/`, `.planning/`, `DomI/specs/consumers/CHILmesh/`, `specs/`, `tests/`, `scripts/`, `.github/`, `.domi-pin`. Wheel layout unchanged.
@@ -756,7 +747,7 @@ These numbers carry forward unchanged into v0.4.0; Phase 5 spatial queries and l
 
 ## [0.2.0] - 2026-04-27 (Modernization Release)
 
-This is a major performance and architecture modernization release. **All existing APIs remain backward compatible** (no code changes needed) while internal data structures are redesigned for 150x+ performance improvement on large meshes.
+This is a major performance and architecture modernization release. **All existing APIs remain backward compatible** (no code changes needed) while internal data structures are redesigned for speed on large meshes.
 
 ### 🎯 Breaking Changes (Internal Only)
 
@@ -774,7 +765,7 @@ See [DOWNSTREAM_MIGRATION_GUIDE.md](docs/DOWNSTREAM_MIGRATION_GUIDE.md) for migr
 
 ### ✨ Added
 
-#### Phase 1: EdgeMap O(1) Lookup (150x speedup)
+#### Phase 1: EdgeMap O(1) Lookup
 - Hash-based edge discovery: O(n log n) vs previous O(n²)
 - O(1) edge lookups throughout adjacency building
 - Canonical edge form prevents duplicates
@@ -826,26 +817,7 @@ pinches = mesh.pinch_points(width_threshold=0.3)
 
 ### 🚀 Performance
 
-#### Initialization (WNAT_Hagen: 52,774 verts, 98,365 elems)
-
-| Operation | v0.1.1 | v0.2.0 | Speedup |
-|-----------|--------|--------|---------|
-| Fast init (no layers) | ~3,200s | **3.9s** | **822x** |
-| Full init (30 layers) | ~5,400s | **7.7s** | **701x** |
-| Quality analysis | ~4,800s | **6.6s** | **727x** |
-| **Total** | ~13,400s | **14.3s** | **937x** |
-
-#### Query Performance
-
-| Operation | v0.1.1 | v0.2.0 | Speedup |
-|-----------|--------|--------|---------|
-| Adjacency lookup | ~2,000μs | **4.0μs** | **500x** |
-| Vertex neighbors | ~3,500μs | **0.7μs** | **5,000x** |
-| Element neighbors | ~4,500μs | **4.4μs** | **1,022x** |
-
-#### Real-World Impact (an earlier internal prototype)
-- Mesh adaptation workflow: 3,800s → 14.7s (**259x speedup**)
-- Interactive development instead of hourly batch operations
+- Building a mesh, quality analysis and adjacency queries take much less time on large meshes: edge discovery is O(n log n) instead of O(n²), and lookups are O(1).
 
 ### 🧪 Test Coverage
 
@@ -875,7 +847,7 @@ All methods in `API.md` guaranteed stable through v1.0:
 ✅ No code changes needed for downstream projects  
 ✅ All public APIs identical  
 ⚠️ Internal structures changed (use public APIs)  
-🚀 150x+ performance improvement  
+🚀 Much faster on large meshes  
 
 ### 📦 Dependencies
 
