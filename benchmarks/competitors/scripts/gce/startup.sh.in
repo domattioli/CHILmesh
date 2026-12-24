@@ -97,7 +97,7 @@ r=SnapshotReader(); h,_=r.resolve(); s=r()
 print("BENCH disk check:",r.io_device,(r.io_evidence or {}).get("source"),(r.io_evidence or {}).get("reason"),"group",h["cgroup_path"],"missing",s["missing"][:3],h["missing"])
 sys.exit(0 if r.io_device and s["complete"] else 1)
 PY
-mapfile -t LIST < /mesh/list
+LIST=(); while IFS= read -r m; do LIST+=("$m"); done < /mesh/list
 for m in "${LIST[@]}"; do check $m; done
 for m in "${LIST[@]}"; do prep $m; done
 say "all checks passed, timed runs start"; bad=0

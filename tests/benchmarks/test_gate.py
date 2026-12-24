@@ -50,13 +50,15 @@ def campaign_parts(tmp_path, monkeypatch):
     mesh = tmp_path / "BIG.14"
     mesh.write_text(FAIR_FORT14)
     _, envs = _locks(tmp_path)
+    python = str(tmp_path / "python3.11")  # an absolute path on every system
+    runtime = dict(_runtime(), executable=python, realpath=python)
 
     def make(**extra):
         args = dict(out_dir=str(tmp_path / f"out{len(list(tmp_path.iterdir()))}"), campaign_id="c1", locks_dir=str(tmp_path / "locks"),
                     mesh=["BIG"], valence_meta=None, extra_mesh=None, extra_sha256=None, extra_note="", skip_netcdf=True)
         native = type("R", (), dict(returncode=0, stdout='{"glibc": "2.36"}'))()
         manifest, prepared = prep.build(
-            Namespace(**{**args, **extra}), host=_host(), runtime=_runtime(), environments=envs, runner=lambda *a, **k: native,
+            Namespace(**{**args, **extra}), host=_host(), runtime=runtime, environments=envs, runner=lambda *a, **k: native,
             fetch=lambda name, work: dict(status="ok", path=str(mesh), sha256=hashlib.sha256(mesh.read_bytes()).hexdigest(),
                                           bytes=mesh.stat().st_size))
         refs = prepared["references"]
@@ -153,11 +155,11 @@ def test_competitor_at_its_limit_is_a_result_but_chilmesh_is_not(tmp_path, campa
 def test_damaged_or_missing_files_fail(tmp_path, campaign_parts):
     parts = campaign_parts()
     flipped = _save(tmp_path / "a", parts)
-    file = next((flipped / "raw").glob("*/samples.json"))
+    file = next(f for f in (flipped / "raw").glob("*/samples.json") if b"150" in f.read_bytes())
     file.write_bytes(file.read_bytes().replace(b"150", b"151", 1))
     assert "samples file differs" in gate.check_campaign(flipped, HEAD)[0][0]
     edited = _save(tmp_path / "b", parts)
-    file = next((edited / "attempts").glob("*.json"))
+    file = next(f for f in (edited / "attempts").glob("*.json") if '"rss_bytes": 150' in f.read_text())
     file.write_text(file.read_text().replace('"rss_bytes": 150', '"rss_bytes": 151'))
     assert "record unusable" in gate.check_campaign(edited, HEAD)[0][0]
     lost = _save(tmp_path / "c", parts)
