@@ -181,8 +181,16 @@ def write_fort22_besttrack(track: StormTrack, path, nws: int = 8) -> None:
             _C_RMW: _fmt_num(r.rmw),
         }
         typed.update({c: _fmt_num(v) for c, v in zip(_C_RADII, r.radii)})
+        ncols = r._ncols
+        if not ncols:  # built in code, not read from a file
+            ncols = len(r.extra) + len(_TYPED)
+            if ncols <= max(_TYPED):
+                raise ValueError(
+                    f"storm record {len(lines) + 1}: extra has {len(r.extra)} values; it needs all "
+                    f"{max(_TYPED) + 1 - len(_TYPED)} untyped columns before column {max(_TYPED) + 1} "
+                    "(use \"\" for an empty one)")
         extra = iter(r.extra)
-        cols = [typed[i] if i in _TYPED else next(extra) for i in range(r._ncols)]
+        cols = [typed[i] if i in _TYPED else next(extra) for i in range(ncols)]
         lines.append(", ".join(cols))
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

@@ -186,7 +186,8 @@ def backend_info() -> dict:
     Returns:
         dict with keys:
             available: list of backend names available in this environment
-            selected: the backend currently used by default
+            selected: the backend that builds meshes by default, 'cpp' or 'python'.
+                The Rust extension is never selected: mesh construction does not use it.
             versions: dict of backend name to version string
 
     Example:
@@ -211,10 +212,8 @@ def backend_info() -> dict:
 
     import os
     env_override = os.environ.get("CHILMESH_BACKEND", "").lower()
-    if env_override in available:
-        selected = env_override
-    else:
-        selected = available[0]
+    usable = [name for name in available if name != "rust"]
+    selected = env_override if env_override in usable else usable[0]
 
     return {
         "available": available,

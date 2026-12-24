@@ -233,10 +233,12 @@ def read_fort24(path, mesh=None) -> List[TidalConstituent]:
             except ValueError:
                 break
             if node != len(amp) + 1:
-                break
+                raise ValueError(f"{path}:{pos + 1}: constituent {name}: expected node {len(amp) + 1}, found node {node}")
             amp.append(a)
             pha.append(p)
             pos += 1
+        if not amp:
+            raise ValueError(f"{path}:{pos}: constituent {name} has no node lines")
         if mesh is not None and len(amp) != mesh.n_verts:
             raise ValueError(
                 f"constituent {name} has {len(amp)} nodes but mesh has {mesh.n_verts} nodes")

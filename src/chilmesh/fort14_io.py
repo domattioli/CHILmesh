@@ -320,6 +320,8 @@ def _read_node_rows(lines: list, i: int, n_nodes: int, path, notes=None) -> tupl
                              lead=f"bad node row near line {i}: ")
             x, y = float(p[1]), float(p[2])
             dp = float(p[3]) if len(p) > 3 else 0.0
+            if nid in coords:
+                raise ValueError(f"duplicate node id {nid}")
             node_ids.append(nid)
             coords[nid] = (x, y, dp)
     except (IndexError, ValueError) as e:
@@ -353,6 +355,8 @@ def _read_element_rows(lines: list, i: int, n_elems: int, path, notes=None) -> t
                           for v in p[2:2 + nhy])
             if len(verts) != nhy:
                 raise ValueError(f"element {eid} declares {nhy} nodes, found {len(verts)}")
+            if eid in elements:
+                raise ValueError(f"duplicate element id {eid}")
             elem_ids.append(eid)
             elements[eid] = verts
     except (IndexError, ValueError) as e:
@@ -571,12 +575,14 @@ def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort
                               "segment header has no IBTYPE; stays missing on write"))
 
     if mesh_level:
-        if raw.node_ids != list(range(1, raw.n_nodes + 1)):
-            add(Fort14ReportEntry("nodes", "node_id", "dropped", raw.n_nodes, [],
-                                  "ids are not 1..NP; the mesh keeps row order only"))
-        if raw.elem_ids != list(range(1, raw.n_elems + 1)):
-            add(Fort14ReportEntry("elements", "element_id", "dropped", raw.n_elems, [],
-                                  "ids are not 1..NE; the mesh keeps row order only"))
+        for block, name, ids, attr in (("nodes", "node_id", raw.node_ids, "source_node_ids"),
+                                       ("elements", "element_id", raw.elem_ids, "source_element_ids")):
+            dense = list(range(1, len(ids) + 1))
+            if ids == dense:
+                continue
+            how = ("the mesh rows are in id order, not in file order" if sorted(ids) == dense else
+                   f"the mesh rows are in id order; the file ids are in mesh.{attr}")
+            add(Fort14ReportEntry(block, name, "dropped", len(ids), [], "file row order is not kept: " + how))
         extra = [k for k, b in enumerate(raw.flow_boundaries)
                  if any(b.node_extra)]
         if extra:
@@ -645,6 +651,11 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     if parse_boundaries and i < len(lines) and lines[i].strip():
         boundaries_present = True
         open_boundaries, flow_boundaries = _read_boundary_block(lines, i, path, notes)
+
+    elif parse_boundaries and i < len(lines):
+        k = next((k for k in range(i, len(lines)) if lines[k].strip()), None)
+        if k is not None and lines[k].split()[0].isdigit():
+            raise Fort14ParseError(f"{path}: blank line {i + 1} before the boundary block at line {k + 1}")
 
     raw = Fort14Raw(
         grid_name=grid_name, n_nodes=n_nodes, n_elems=n_elems,

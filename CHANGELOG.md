@@ -8,6 +8,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - `mesh.adjacencies["Vert2Edge"]`, `["Vert2Elem"]` and `["EdgeMap"]` keep their data in compact arrays, so building adjacency and layers needs less memory on large meshes (#380). The two vertex tables are still `dict` instances with `set` values, and in-place edits still last; the set of a vertex is built when it is first read. `values()`, `items()` or a loop over `table[v]` builds every set. `get_vertex_edges` and `get_vertex_elements` do not store sets. Pass `dict(table)` to C code that reads a dict directly. A table pickled by this version does not load in 1.9.0.
+- `backend_info()["selected"]` is `"cpp"` or `"python"`, never `"rust"`: mesh construction does not use the Rust extension. The warning for a slow pure-Python layer peel now also appears when only the Rust extension is installed.
+- A triangle in a four-column table always repeats its first vertex, `[a, b, c, a]`. A table with only triangles kept `[a, b, c, c]`, and the edits of `MutableMesh` wrote that form.
+- `scipy>=1.11` is required (was 1.10). Older versions accept NaN coordinates in the spatial index.
+- `hausdorff_distance`, `score_mesh`, `paths_on_outer_vertices` and `MutableMesh.split_triangles` need less time or memory on large input. Results are unchanged.
 
 ### Added
 - Opt-in field report for fort.14 writes (#311): `write_fort14(..., report=True)` and `CHILmesh.write_to_fort14(..., report=True)` set `mesh.last_fort14_write_report` to a `fort14_io.Fort14Report`. It lists a missing IBTYPEE or IBTYPE, a defaulted grid name or boundary block, and dropped file ids, barrier columns and nodestring segments. Default output and return values are unchanged. This completes #311; the read side shipped in 1.8.0.
@@ -21,6 +25,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   - `HotStart` and `read_hotstart` are new top-level names.
 
 ### Fixed
+- `read_fort14_raw` raises `Fort14ParseError` for a duplicate node or element id, and for a blank line between the elements and the boundary block. It used to drop the repeated element or the whole boundary block without a warning.
+- Triangles padded as `[a, b, c, c]` are written to fort.14 as triangles. They were written as quads with a repeated node, and `split_triangle` refused them.
+- The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers raise `ValueError` for an element with more than four nodes. They used to cut it to four.
+- The fort.14 read report says that the mesh rows are in id order and where sparse file ids are kept.
+- `read_owi` raises `ValueError` when snapshots differ in the number of value blocks, for example in a wind file cut after a U block; the last U block was read as pressure. `write_owi` raises for a value wider than ten columns, such as pressure in Pa.
+- `read_fort24` raises `ValueError` for a gap in the node numbers or a constituent without nodes. A gap used to cut the constituent and add a false one.
+- `write_fort22_besttrack` writes a `StormRecord` that was built in code. It used to write a blank line. A record without all untyped columns raises `ValueError`.
+- `MeshAdapterForADMESH.get_element_angles_summary` ignores the padding slot of triangles in a mixed mesh and counts elements, not angles, as documented.
+- `copy.copy` of an `EdgeMap` is independent of the original.
 - `MutableMesh.swap_edge` raises `RuntimeError` when the two triangles form a concave quad, as documented. It used to swap them into two overlapping triangles without an error. `smooth_topology` skips such edges now; it could fold a valid mesh over itself. `swap_edge` also raises `ValueError` when one of the two elements is a quad; it used to cut the quad down to a triangle.
 - `MutableMesh.collapse_edge` no longer changes the shape of the domain. When one endpoint is on the boundary, that endpoint survives; before, the lower id always survived and part of the domain could disappear. It raises `ValueError` when both endpoints are on the boundary, or when one of the two elements is a quad.
 - `MutableMesh.insert_vertex` keeps every vertex and the area of the domain. It used to remove all elements around the point, which could drop up to three vertices or change the area. It removes only triangles whose circumcircle holds the point now, so a Delaunay mesh stays Delaunay. A point on an existing vertex raises `ValueError`.
@@ -42,6 +55,8 @@ Correctness release. It was prepared as 1.10.0, which was never published. The n
 - `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh.
 - `MutableMesh.swap_edge` and `collapse_edge` refuse edits that would overlap elements or change the domain, and `collapse_edge` can keep the other endpoint.
 - Files written after a delete leave deleted elements out, so later elements get new ids in the file.
+- `read_fort14_raw`, `read_fort24` and `read_owi` refuse some damaged files that used to load with missing or wrong data.
+- `scipy>=1.11` is required.
 
 ### Added
 - `strict: bool = True` (keyword-only, last) on `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` (forwarded for `.14`, `.fort14` and `.2dm`; `.chil` and `.gr3` are always strict). `strict=False` restores the old lossy read and emits one `fort14_io.LenientParseWarning` (new, a `UserWarning`; not exported from `chilmesh`) naming the first malformed value. A clean file read with `strict=False` warns nothing (#364).

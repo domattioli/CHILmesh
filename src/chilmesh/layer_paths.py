@@ -37,6 +37,7 @@ paths to walk vertices in a consistent order around each layer.
 
 from __future__ import annotations
 
+import heapq
 from typing import TYPE_CHECKING, Dict, List, Set, Tuple
 
 import numpy as np
@@ -169,11 +170,9 @@ def _decompose_into_paths(
     n_edges = len(edge_layer_elems)
     paths: List[np.ndarray] = []
 
-    def degree_remaining(v: int) -> int:
-        return sum(1 for _, e in adj[v] if e not in visited)
-
+    seeds = _SeedPicker(adj)
     while len(visited) < n_edges:
-        seed = _pick_seed(adj, visited, degree_remaining)
+        seed = seeds.pick()
         if seed is None:  # pragma: no cover -- guarded by while condition
             break
 
@@ -181,29 +180,45 @@ def _decompose_into_paths(
         if len(path) <= 1:  # pragma: no cover -- pick_seed guarantees degree>0
             break
         paths.append(np.asarray(path, dtype=int))
+        seeds.use(path)
 
     return paths
 
 
-def _pick_seed(
-    adj: Dict[int, List[Tuple[int, int]]],
-    visited: Set[int],
-    degree_remaining,
-) -> int | None:
-    """Choose a seed vertex: prefer junctions (degree > 2 in remaining graph)."""
-    best_any: int | None = None
-    best_junction: int | None = None
-    best_junction_deg = -1
-    for v, edges in adj.items():
-        deg = degree_remaining(v)
-        if deg == 0:
-            continue
-        if best_any is None:
-            best_any = v
-        if deg > 2 and deg > best_junction_deg:
-            best_junction = v
-            best_junction_deg = deg
-    return best_junction if best_junction is not None else best_any
+class _SeedPicker:
+    """Seed vertices for ``_decompose_into_paths`` without a rescan per path.
+
+    ``pick`` returns the first vertex (in ``adj`` order) with the most edges
+    left when that is more than 2 (a junction), else the first with any left.
+    """
+
+    def __init__(self, adj: Dict[int, List[Tuple[int, int]]]) -> None:
+        self._verts = list(adj)
+        self._rank = {v: i for i, v in enumerate(self._verts)}
+        self._left = {v: len(edges) for v, edges in adj.items()}
+        self._first = 0
+        self._heap = [(-n, self._rank[v]) for v, n in self._left.items() if n > 2]
+        heapq.heapify(self._heap)
+
+    def use(self, path: List[int]) -> None:
+        """Count the edges between consecutive ``path`` vertices as visited."""
+        for v in path[:-1] + path[1:]:
+            self._left[v] -= 1
+        for v in set(path):
+            if self._left[v] > 2:
+                heapq.heappush(self._heap, (-self._left[v], self._rank[v]))
+
+    def pick(self) -> int | None:
+        while self._heap:
+            n, rank = self._heap[0]
+            if self._left[self._verts[rank]] == -n:
+                return self._verts[rank]
+            heapq.heappop(self._heap)  # its count changed since
+        while self._first < len(self._verts):
+            if self._left[self._verts[self._first]]:
+                return self._verts[self._first]
+            self._first += 1
+        return None
 
 
 def _walk(

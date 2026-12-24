@@ -264,13 +264,13 @@ class MutableMesh:
         tri = self._tri_ccw(a, b, c)
         self.mesh.connectivity_list[elem_id, :3] = tri
         if self.mesh.connectivity_list.shape[1] == 4:
-            self.mesh.connectivity_list[elem_id, 3] = tri[2]
+            self.mesh.connectivity_list[elem_id, 3] = tri[0]
 
     def _append_triangle(self, a: int, b: int, c: int) -> int:
         """Append a new CCW triangle (a, b, c); return its element ID."""
         tri = self._tri_ccw(a, b, c)
         if self.mesh.connectivity_list.shape[1] == 4:
-            row = [tri[0], tri[1], tri[2], tri[2]]
+            row = [tri[0], tri[1], tri[2], tri[0]]
         else:
             row = tri
         self.mesh.connectivity_list = np.vstack(
@@ -688,21 +688,36 @@ class MutableMesh:
         elem_ids = np.asarray(elem_ids, dtype=int).ravel()
         snap = self._snapshot()
         new_ids_all: list = []
+        n_verts, n_elems = self.mesh.n_verts, self.mesh.n_elems
+        k = len(elem_ids)
+        # Room for all new rows at once; appending one by one copies the tables per element.
+        points = np.vstack([self.mesh.points, np.zeros((k, self.mesh.points.shape[1]))])
+        conn = np.vstack([self.mesh.connectivity_list,
+                          np.zeros((2 * k, self.mesh.connectivity_list.shape[1]), self.mesh.connectivity_list.dtype)])
+        n_cols = conn.shape[1]
+        self.mesh.points, self.mesh.connectivity_list = points, conn
         try:
             for eid in elem_ids:
-                if eid < 0 or eid >= self.mesh.n_elems:
-                    raise IndexError(f"Element {eid} out of range [0, {self.mesh.n_elems})")
-                elem = self.mesh.connectivity_list[eid]
-                n_cols = self.mesh.connectivity_list.shape[1]
+                if eid < 0 or eid >= n_elems:
+                    raise IndexError(f"Element {eid} out of range [0, {n_elems})")
+                elem = conn[eid].copy()
                 if n_cols == 4 and elem[3] != elem[0]:
                     raise ValueError(f"Element {eid} is not a triangle")
                 tri_verts = elem[:3]
                 p0, p1, p2 = self.mesh.points[tri_verts, :2]
                 point = (p0 + p1 + p2) / 3.0
                 self._validate_point_in_triangle(point, tri_verts)
-                new_vert_id = self._insert_vertex_internal(point, self._interpolated_depth(tri_verts, point))
-                new_ids = self._create_triangle_subdivisions(eid, tri_verts, new_vert_id)
-                new_ids_all.extend(new_ids.tolist())
+                if points.shape[1] > 2:
+                    points[n_verts, 2] = self._interpolated_depth(tri_verts, point)
+                points[n_verts, :2] = point
+                v0, v1, v2 = tri_verts
+                for row, tri in ((eid, (v0, v1, n_verts)), (n_elems, (v1, v2, n_verts)), (n_elems + 1, (v2, v0, n_verts))):
+                    conn[row, :3] = tri
+                    if n_cols == 4:
+                        conn[row, 3] = tri[0]
+                new_ids_all.extend([int(eid), n_elems, n_elems + 1])
+                n_verts, n_elems = n_verts + 1, n_elems + 2
+            self.mesh.n_verts, self.mesh.n_elems = n_verts, n_elems
         except Exception:
             self._restore(snap)
             raise
@@ -1165,6 +1180,8 @@ class MutableMesh:
 
         # Update original element to first sub-triangle
         self.mesh.connectivity_list[elem_id, :3] = [v0, v1, center_vert]
+        if n_cols == 4:
+            self.mesh.connectivity_list[elem_id, 3] = v0
 
         # Append 3 new sub-triangles
         sub_elems = [
@@ -1176,7 +1193,7 @@ class MutableMesh:
             if n_cols == 3:
                 new_row = np.array([sub])
             else:  # n_cols == 4
-                new_row = np.array([[sub[0], sub[1], sub[2], sub[2]]])
+                new_row = np.array([[sub[0], sub[1], sub[2], sub[0]]])
 
             self.mesh.connectivity_list = np.vstack(
                 [self.mesh.connectivity_list, new_row]
@@ -1265,7 +1282,7 @@ class MutableMesh:
         quad = quad_from_tri_pair(self.mesh.points, self.mesh.connectivity_list[elem_a, :3], self.mesh.connectivity_list[elem_b, :3])
 
         if self.mesh.connectivity_list.shape[1] == 3:
-            self.mesh.connectivity_list = np.column_stack([self.mesh.connectivity_list, self.mesh.connectivity_list[:, 2]])
+            self.mesh.connectivity_list = np.column_stack([self.mesh.connectivity_list, self.mesh.connectivity_list[:, 0]])
 
         self.mesh.connectivity_list[elem_a, :] = quad
         self.mesh.connectivity_list[elem_b, :] = [-1, -1, -1, -1]

@@ -46,6 +46,13 @@ class EdgeMap:
         if old is not None:
             self._map = old
 
+    def __copy__(self) -> "EdgeMap":
+        # The arrays are never written, so sharing them is safe; the edits are not shared.
+        new = type(self)()
+        new.__dict__.update(self.__dict__)
+        new._edits = dict(self._edits)
+        return new
+
     @property
     def _map(self) -> Dict[Tuple[int, int], int]:
         """All edges as one live ``{(v1, v2): ID}`` dict. Reading it gives up the arrays."""

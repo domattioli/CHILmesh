@@ -37,6 +37,13 @@ def offsets(sorted_keys: np.ndarray, n: int) -> np.ndarray:
     return smallest_int(np.concatenate([[0], np.cumsum(np.bincount(sorted_keys, minlength=n))]))
 
 
+class _CompactKeys(KeysView):
+    """Key view that also runs backwards, as the view of a plain dict does."""
+
+    def __reversed__(self) -> Iterator[int]:
+        return reversed(self._mapping)
+
+
 class CompactSetDict(dict):
     """A ``dict[int, set[int]]`` over ``range(n)`` that builds each set on first access.
 
@@ -49,8 +56,11 @@ class CompactSetDict(dict):
     __slots__ = ("_indptr", "_values")
     __hash__ = None  # type: ignore[assignment]
 
-    def __init__(self, indptr: np.ndarray, values: np.ndarray) -> None:
-        super().__init__()
+    def __init__(self, *args: Any) -> None:
+        """``CompactSetDict(indptr, values)``, or the arguments of ``dict`` for a plain table."""
+        compact = len(args) == 2
+        super().__init__(*(() if compact else args))
+        indptr, values = args if compact else (None, None)
         self._indptr: Optional[np.ndarray] = indptr
         self._values: Optional[np.ndarray] = values
 
@@ -151,7 +161,7 @@ class CompactSetDict(dict):
         return dict.__reversed__(self) if self._indptr is None else iter(self._key_order()[::-1].tolist())
 
     def keys(self) -> KeysView:
-        return dict.keys(self) if self._indptr is None else KeysView(self)
+        return dict.keys(self) if self._indptr is None else _CompactKeys(self)
 
     def values(self):
         self._expand()

@@ -35,13 +35,42 @@ def _contains(poly, p):
     return Path(np.vstack((poly, poly[0]))).contains_point(p)
 
 
+class _SizedItems:
+    """Items with a centre and a size, in one KD-tree per size class.
+
+    One tree with one radius (the largest item) returns far too many
+    candidates on a graded mesh.
+    """
+
+    def __init__(self, centers, sizes):
+        sizes = np.asarray(sizes, dtype=float)
+        level = np.full(len(sizes), -1100)
+        level[sizes > 0] = np.floor(np.log2(sizes[sizes > 0])).astype(int)
+        self.groups = []
+        for k in np.unique(level):
+            ids = np.flatnonzero(level == k)
+            self.groups.append((ids, cKDTree(centers[ids]), float(sizes[ids].max())))
+
+    def near(self, p, reach):
+        """Sorted ids of all items whose centre is within ``reach`` plus their size of ``p``."""
+        found = [ids[tree.query_ball_point(p, (reach + size) * (1 + 1e-9))] for ids, tree, size in self.groups]
+        return np.sort(np.concatenate(found)).tolist() if found else []
+
+
 def _faces(polygons, tol):
     """Split a planar segment arrangement into bounded faces and sample each face."""
     segments = [(a, b) for poly in polygons for a, b in zip(poly, np.roll(poly, -1, axis=0)) if np.linalg.norm(b-a) > tol]
     cuts = [[0., 1.] for _ in segments]
+    index = None
+    if len(segments) > 64:
+        halves = np.array([np.linalg.norm(b-a)/2 for a, b in segments])
+        middles = np.array([(a+b)/2 for a, b in segments])
+        index = _SizedItems(middles, halves)
     for i, (a, b) in enumerate(segments):
         u = b-a
-        for j in range(i):
+        # Segments that do not come near each other cannot meet.
+        for j in range(i) if index is None else index.near(middles[i], halves[i]*(1+1e-6)+tol):
+            if j >= i: break
             c, d = segments[j]; v = d-c
             den = _cross(u, v)
             if abs(den) > 1e-14 * max(np.linalg.norm(u)*np.linalg.norm(v), 1e-300):
@@ -56,10 +85,12 @@ def _faces(polygons, tol):
                     t = np.dot(p-c, v)/np.dot(v, v)
                     if 0 <= t <= 1: cuts[j].append(t)
     vertices = []; adjacency = defaultdict(set)
+    reach = max(tol, 1e-12); cells = defaultdict(list)
     def vertex(p):
-        for i, q in enumerate(vertices):
-            if np.linalg.norm(p-q) <= max(tol, 1e-12): return i
-        vertices.append(p); return len(vertices)-1
+        cx, cy = math.floor(p[0]/reach), math.floor(p[1]/reach)
+        close = [i for x in (cx-1,cx,cx+1) for y in (cy-1,cy,cy+1) for i in cells.get((x,y),()) if np.linalg.norm(p-vertices[i]) <= reach]
+        if close: return min(close)
+        vertices.append(p); cells[cx,cy].append(len(vertices)-1); return len(vertices)-1
     for (a, b), ts in zip(segments, cuts):
         ts = sorted(set(ts))
         for x, y in zip(ts, ts[1:]):
@@ -161,12 +192,11 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     edge_points = points[np.asarray(edge_list, dtype=int)] if edge_list else np.empty((0, 2, 2))
     edge_mid = edge_points.mean(axis=1)
     half_lengths = np.linalg.norm(edge_points[:, 1] - edge_points[:, 0], axis=1) / 2
-    edge_tree = cKDTree(edge_mid) if len(edge_mid) else None
+    edge_tree = _SizedItems(edge_mid, half_lengths) if len(edge_mid) else None
     hanging = []
     if edge_tree is not None:
-        max_half_length = float(np.max(half_lengths))
         for v, p in enumerate(points):
-            for idx in edge_tree.query_ball_point(p, max_half_length + tol):
+            for idx in edge_tree.near(p, tol):
                 a, b = edge_list[idx]
                 if v in (a,b) or np.linalg.norm(p-edge_mid[idx]) > half_lengths[idx]+tol: continue
                 d = points[b]-points[a]; length2 = np.dot(d,d)
@@ -179,11 +209,10 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     maxs = np.array([np.max(p,axis=0) for p in polygons]).reshape(-1,2)
     centers = (mins+maxs)/2
     radii = np.linalg.norm((maxs-mins)/2,axis=1)
-    element_tree = cKDTree(centers) if len(centers) else None
+    element_tree = _SizedItems(centers, radii) if len(centers) else None
     if element_tree is not None:
-        max_radius = float(np.max(radii))
         for i,p in enumerate(polygons):
-            for j in sorted(element_tree.query_ball_point(centers[i], radii[i]+max_radius)):
+            for j in element_tree.near(centers[i], radii[i]):
                 if j >= i: break
                 if np.any(maxs[i] <= mins[j]+tol) or np.any(maxs[j] <= mins[i]+tol): continue
                 q = polygons[j]
@@ -229,7 +258,7 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     gaps = []
     uncovered = 0.
     for (poly, sample), area in zip(all_faces, net_areas):
-        if area > tol * tol and (region is None or _contains(region, sample)) and not any(_contains(polygons[j], sample) for j in (element_tree.query_ball_point(sample, max_radius) if element_tree is not None else [])):
+        if area > tol * tol and (region is None or _contains(region, sample)) and not any(_contains(polygons[j], sample) for j in (element_tree.near(sample, 0.) if element_tree is not None else [])):
             gaps.append(poly)
             uncovered += area
     holes = len(gaps)

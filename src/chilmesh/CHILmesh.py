@@ -67,7 +67,7 @@ class CHILmesh(CHILmeshPlotMixin):
     - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
     - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
       barrier back nodes, heights and coefficients are not kept, see `fort14_io.read_fort14_raw`) and SMS `.2dm`
-      (geometry + topology only — boundary/nodestring metadata is not serialized)
+      (geometry, topology and boundary node lists as `NS` nodestrings; segment kind and IBTYPE are lost)
     - Analysis: Layers (concentric layer peel), element quality, interior angles
 
     Based on the MATLAB CHILmesh class from the Computational Hydrodynamics &
@@ -438,14 +438,13 @@ class CHILmesh(CHILmeshPlotMixin):
             if (not _SLOW_PATH_WARNED
                     and self.n_elems >= _SLOW_PATH_ELEM_THRESHOLD):
                 from .backends.cpp_backend import CPP_AVAILABLE
-                from .backends.rust_backend import RUST_AVAILABLE
-                if not (CPP_AVAILABLE or RUST_AVAILABLE):
+                if not CPP_AVAILABLE:  # the Rust extension does no part of this step
                     _SLOW_PATH_WARNED = True
                     warnings.warn(
                         f"chilmesh: layerizing a {self.n_elems}-element mesh "
-                        "on the pure-Python backend (no compiled C++/Rust extension "
-                        "found). The pure-Python path is linear in element count. Build the "
-                        "extension (pip install ./src/chilmesh_cpp) or pass "
+                        "on the pure-Python backend (no compiled C++ extension "
+                        "found). Its cost grows with the element count times the layer count. Install the "
+                        "extension (pip install 'chilmesh[cpp]') or pass "
                         "compute_layers=False to skip the layer peel. Introspect "
                         "with chilmesh.backend_info(). See CHILmesh #202.",
                         UserWarning,
@@ -662,8 +661,9 @@ class CHILmesh(CHILmeshPlotMixin):
             self.type = "Quadrilateral"
         else:
             self.type = "Mixed-Element"
-            if self.connectivity_list.shape[1] == 4:
-                self.connectivity_list[tri_elems, 3] = self.connectivity_list[tri_elems, 0]
+        if len(tri_elems) and self.connectivity_list.shape[1] == 4:
+            # One padding rule everywhere: a triangle repeats its first vertex.
+            self.connectivity_list[tri_elems, 3] = self.connectivity_list[tri_elems, 0]
 
         conn = self.connectivity_list
         n_elems, n_cols = conn.shape[0], conn.shape[1]
@@ -2887,8 +2887,9 @@ class CHILmesh(CHILmeshPlotMixin):
             RuntimeError: If adjacency update fails
 
         Complexity:
-            Time: O(k) where k = element degree (typically 3-4)
-            Space: O(k) for adjacency updates
+            Time: O(n_elems): each call copies the element table and rebuilds all
+                adjacencies. To add many elements, build one mesh from the whole table.
+            Space: O(n_elems)
 
         Example:
             >>> new_elem_id = mesh.add_advancing_front_element([v1, v2, v3], 'tri')
@@ -4187,10 +4188,11 @@ def _fort14_elem_text(block, start: int) -> str:
         return ""
     ids = np.arange(start + 1, start + k + 1, dtype=np.int64)
     v = block.astype(np.int64) + 1
-    if block.shape[1] == 3 or bool((block[:, 3] == block[:, 0]).all()):
+    # A triangle repeats a vertex in slot 4: the first, or the last before the adjacencies are built.
+    tri = None if block.shape[1] == 3 else (block[:, 3] == block[:, 0]) | (block[:, 3] == block[:, 2])
+    if tri is None or bool(tri.all()):
         arr = np.column_stack([ids, np.full(k, 3, dtype=np.int64), v[:, :3]])
         return ("%d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
-    tri = block[:, 3] == block[:, 0]
     if not tri.any():
         arr = np.column_stack([ids, np.full(k, 4, dtype=np.int64), v])
         return ("%d %d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())

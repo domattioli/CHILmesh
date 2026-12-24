@@ -26,6 +26,8 @@ def live_connectivity(connectivity, action: str = "", stacklevel: int = 2):
     With ``action`` (for example ``"fort.14 write"``), one ``UserWarning`` says
     how many rows were left out.
     """
+    if np.ndim(connectivity) == 2 and np.shape(connectivity)[1] > 4:
+        raise ValueError(f"cannot write elements with {np.shape(connectivity)[1]} nodes; only triangles and quads are supported")
     keep = live_mask(connectivity)
     if keep.all():
         return connectivity

@@ -101,6 +101,9 @@ def read_owi(path) -> List[OWISnapshot]:
             out.append(OWISnapshot(time, ilat, ilon, dx, dy, swlat, swlon, u=a, v=b.reshape(ilat, ilon)))
         else:
             out.append(OWISnapshot(time, ilat, ilon, dx, dy, swlat, swlon, values=a))
+        if (out[-1].u is None) != (out[0].u is None):
+            raise ValueError(f"{path}:{pos}: snapshot {len(out)} has a different number of value blocks than "
+                             "the first one; the file is truncated or mixes pressure and wind")
     return out
 
 
@@ -110,7 +113,11 @@ def _write_block(lines, arr, shape):
         raise ValueError(f"array shape {arr.shape} does not match grid {shape}")
     flat = arr.ravel()
     for i in range(0, flat.size, 8):
-        lines.append("".join(f"{x:{_W}.4f}" for x in flat[i:i + 8]))
+        cells = [f"{x:{_W}.4f}" for x in flat[i:i + 8]]
+        wide = next((c for c in cells if len(c) > _W), None)
+        if wide is not None:
+            raise ValueError(f"value {wide} does not fit the {_W} columns of the OWI format; check the units (pressure is in hPa)")
+        lines.append("".join(cells))
 
 
 def write_owi(snapshots: List[OWISnapshot], path) -> None:

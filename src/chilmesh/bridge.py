@@ -248,17 +248,22 @@ class MeshAdapterForADMESH:
             >>> summary = adapter.get_element_angles_summary()
             >>> print(f"Min angle: {summary['min_angle_degrees']:.1f}°")
         """
-        angles = self.mesh.interior_angles(elem_ids)
+        angles_deg = np.array(self.mesh.interior_angles(elem_ids), dtype=float)  # degrees
+        conn = np.atleast_2d(self.mesh.connectivity_list if elem_ids is None
+                             else self.mesh.connectivity_list[elem_ids])
+        angles_deg = np.atleast_2d(angles_deg)
+        if conn.shape[1] == 4 and angles_deg.shape[1] == 4:
+            # The fourth slot of a triangle is padding, not a corner.
+            pad = (conn[:, 3] == conn[:, 0]) | (conn[:, 3] == conn[:, 2]) | (conn[:, 3] < 0)
+            angles_deg[pad, 3] = np.nan
+        angles_deg = angles_deg[conn[:, 0] >= 0]  # leave deleted elements out
 
-        # Angles are already in degrees (per CHILmesh documentation)
-        angles_deg = angles
+        min_angle = np.nanmin(angles_deg)
+        max_angle = np.nanmax(angles_deg)
 
-        min_angle = np.min(angles_deg)
-        max_angle = np.max(angles_deg)
-
-        # Count problematic angles
-        acute_count = int(np.sum(angles_deg < 30))
-        obtuse_count = int(np.sum(angles_deg > 120))
+        # Count elements, not angles: a comparison with NaN is False
+        acute_count = int((angles_deg < 30).any(axis=1).sum())
+        obtuse_count = int((angles_deg > 120).any(axis=1).sum())
 
         return {
             "min_angle_degrees": float(min_angle),
