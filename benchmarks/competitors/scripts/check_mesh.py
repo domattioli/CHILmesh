@@ -10,6 +10,7 @@ Usage (after ``cgroups setup``, with the base interpreter):
     python -m benchmarks.competitors.scripts.check_mesh mesh --out-dir D --name EC2015 --path /mesh/ec2015.14
     python -m benchmarks.competitors.scripts.check_mesh prepared --out-dir D
 
+``--sha256`` is the hash that the file must have, from an earlier record or another trusted source.
 Without ``--path`` the mesh comes from Valence (VALENCE_TOKEN) into D/meshes, where prepare finds it again.
 The last line starts with ``CHECK OK`` or ``CHECK FAILED``. Exit code 1 means: do not start timed runs.
 """
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from benchmarks.competitors import campaign, machine, valence
 from benchmarks.competitors.measure import run_measured
-from benchmarks.competitors.scripts.prepare_fair_campaign import NETCDF_OPERATION, OPERATIONS, TOOLS, command_for
+from benchmarks.competitors.scripts.prepare_fair_campaign import NETCDF_OPERATION, OPERATIONS, TOOLS, _sha, command_for
 from benchmarks.competitors.w2 import tools
 
 RESULT_PER_INPUT = 1.25  # bytes of one raw result.json per byte of fort.14
@@ -105,6 +106,7 @@ def main(argv=None):
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--name")
     ap.add_argument("--path", help="local fort.14; without it the mesh comes from Valence")
+    ap.add_argument("--sha256", help="refuse the mesh unless its file has this SHA-256")
     ap.add_argument("--python", default="/opt/fair/chilmesh/bin/python")
     args = ap.parse_args(argv)
     out, detail = Path(args.out_dir), ""
@@ -123,6 +125,8 @@ def main(argv=None):
             path = fetched.get("path")
             if fetched["status"] != "ok":
                 reasons = [fetched["reason"]]
+        if not reasons and args.sha256 and _sha(path) != args.sha256:
+            reasons = ["the mesh file does not have the expected SHA-256"]
         if not reasons:
             reasons, detail = check_mesh(args.name, path, out, args.python)
     if detail:

@@ -29,14 +29,19 @@ def _shell_accepts(path, text):
     return subprocess.run([str(bash), "-n", path.as_posix()]).returncode == 0
 
 
-@pytest.mark.parametrize("meshes", [("stofs2d",), ("stofs2d", "enpac2003", "ec2015")])
+EC = dict(ec2015_sha256="1" * 64)
+ORDER = ["enpac2003", "stofs2d", "ec2015"]
+
+
+@pytest.mark.parametrize("meshes", [("stofs2d",), ("stofs2d", "ec2015", "enpac2003")])
 def test_request_fills_every_placeholder_and_is_valid_shell(tmp_path, meshes):
-    body = make_vm.request("some-project", "a@b", SHA, "x1", meshes=meshes)
+    body = make_vm.request("some-project", "a@b", SHA, "x1", meshes=meshes, **(EC if "ec2015" in meshes else {}))
     script = _script(body)
-    for name in ("PROJECT", "SHA", "LABEL", "MESHES", "STOP_S", "MAX_RUN_S"):
+    for name in ("PROJECT", "SHA", "LABEL", "MESHES", "STOP_S", "MAX_RUN_S", "REPLACES", "RATIONALE"):
         assert f"@{name}@" not in script
     listed = script.split("MESHES='")[1].split("'")[0].splitlines()
-    assert [line.split()[0] for line in listed] == list(meshes)
+    assert [line.split()[0] for line in listed] == [m for m in ORDER if m in meshes]
+    assert all(len(line.split()) == 4 for line in listed)
     assert _shell_accepts(tmp_path / "startup.sh", script)
     assert _shell_accepts(tmp_path / "bench.sh", script.split("<<'IN'\n")[1].split("\nIN\n")[0])
     assert not _shell_accepts(tmp_path / "bad.sh", "if true; then")
@@ -51,7 +56,12 @@ def test_time_limit_is_an_input_and_always_ends_with_a_delete():
 
 
 @pytest.mark.parametrize("change", [dict(sha="abc"), dict(label="A b"), dict(meshes=()), dict(meshes=("nope",)),
-                                    dict(meshes=("ec2015", "ec2015")), dict(max_run_s=60)])
+                                    dict(meshes=("ec2015", "ec2015")), dict(max_run_s=60),
+                                    dict(meshes=("ec2015",)), dict(meshes=("ec2015",), ec2015_sha256="abc"), dict(ec2015_sha256="1" * 64),
+                                    dict(meshes=("ec2015",), ec2015_from="valence:a b", **EC), dict(replaces="a/original"),
+                                    dict(replaces="fair-stofs2d-x/original", rationale="the disk was busy"),
+                                    dict(replaces="a/original", rationale="it's $(bad) here"),
+                                    dict(meshes=("enpac2003", "stofs2d"), replaces="a/original", rationale="the disk was busy")])
 def test_bad_inputs_are_refused(change):
     args = dict(project="p", account="a@b", sha=SHA, label="x")
     args.update(change)
@@ -62,7 +72,7 @@ def test_bad_inputs_are_refused(change):
 def test_template_holds_no_project_and_checks_before_any_timed_run():
     text = Path(make_vm.__file__).with_name("startup.sh.in").read_text()
     assert "P=@PROJECT@" in text and "Bearer ey" not in text
-    order = [text.index(s) for s in ('do check $m', 'do prep $m', 'do run ${m')]
+    order = [text.index(s) for s in ('do check $m', 'do prep $m', '  run ${m')]
     assert order == sorted(order)
 
 
@@ -157,3 +167,83 @@ def test_summary_skips_not_comparable_and_names_the_reason(tmp_path):
             load=dict(reasons=[]), measurement=dict(operation_elapsed_s=1. + i, rss_whole_process_peak_bytes=2**30))))
     got = list(summary.lines(tmp_path, "k"))
     assert len(got) == 2 and "failed why | timeout" in got[0] and "2 t parse ok" in got[1] and "median_s 1.5" in got[1]
+
+
+def test_every_mesh_comes_through_valence_unless_the_bucket_is_named():
+    def listed(**kw):
+        return _script(make_vm.request("p", "a@b", SHA, "x", meshes=ORDER, **EC, **kw)).split("MESHES='")[1].split("'")[0].splitlines()
+    assert [line.split()[1] for line in listed()] == ["valence"] * 3
+    assert listed()[2] == "ec2015 valence EC2015 " + "1" * 64
+    assert listed(ec2015_from="valence:other.14")[2].split()[1:3] == ["valence", "other.14"]
+    assert listed(ec2015_from="bucket")[2].split()[1:3] == ["bucket", "input/ec2015.14"]
+
+
+def test_early_check_compares_the_mesh_with_the_given_hash(tmp_path, monkeypatch, capsys):
+    import hashlib
+    mesh = tmp_path / "m.14"
+    mesh.write_text("x")
+    monkeypatch.setattr(check_mesh, "check_mesh", lambda *a, **k: ([], ""))
+    args = ["mesh", "--out-dir", str(tmp_path / "o"), "--name", "EC2015", "--path", str(mesh), "--sha256"]
+    assert check_mesh.main(args + [hashlib.sha256(b"x").hexdigest()]) == 0
+    assert check_mesh.main(args + ["0" * 64]) == 1
+    assert "expected SHA-256" in capsys.readouterr().out
+
+
+def test_mesh_lists_are_never_uploaded():
+    import re
+    text = Path(make_vm.__file__).with_name("startup.sh.in").read_text()
+    pattern = re.compile(text.split("NOT_UPLOADED='")[1].split("'\n")[0])  # gsutil matches from the start, like re.match
+    assert '-x "$NOT_UPLOADED"' in text
+    for path in ("ec2015/run/raw/0ab/result.json", "ec2015/meshes/EC2015.14", "ec2015/references/x-elements.txt",
+                 "ec2015/check-ab12/raw/result.json", "ec2015/run/evidence-archive.tar.gz"):
+        assert pattern.match(path), path
+    for path in ("ec2015/run/raw/0ab/samples.json", "ec2015/run/raw/0ab/controller.json", "ec2015/run/attempts/0ab.json",
+                 "ec2015/run/evidence/references.json", "ec2015/gate.txt", "vm.log"):
+        assert not pattern.match(path), path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the machine runs Linux")
+@pytest.mark.parametrize("bad, code, started", [(None, 0, ORDER), ("enpac2003", 10, ORDER[:1]), ("stofs2d", 1, ORDER)])
+def test_a_bad_first_mesh_stops_the_machine_and_a_later_one_only_itself(tmp_path, bad, code, started):
+    """The real bench script with stubs for the harness commands. ``bad`` ends early on its first run."""
+    script = _script(make_vm.request("p", "a@b", SHA, "x", meshes=ORDER, **EC))
+    script = script.split("<<'IN'\n")[1].split("\nIN\n")[0]
+    for name in ("workspace", "out", "mesh"):
+        (tmp_path / name).mkdir()
+    for old, new in (("cd /workspace;", f"cd {tmp_path}/workspace;"), ("/out", f"{tmp_path}/out"), ("/mesh/", f"{tmp_path}/mesh/")):
+        script = script.replace(old, new)
+    (tmp_path / "mesh/list").write_text("".join(f"{m} valence {m}.14 {'1' * 64 if m == 'ec2015' else '-'}\n" for m in ORDER))
+    wrapper = tmp_path / "workspace/benchmarks/competitors/scripts/run_fair_codespace.sh"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text(f"""echo "$*" >> {tmp_path}/calls
+case "$*" in --run*/out/{bad}/*) exit 3;; esac
+""")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    (bins / "python3.11").write_text(f"""#!/bin/bash
+echo "$*" >> {tmp_path}/calls
+case "$*" in
+  -) cat > /dev/null;;
+  *fair-gate*/out/{bad}/*) echo "GATE PROBLEM x: first run invalid"; echo "GATE FAILED"; exit 1;;
+  *fair-gate*) echo "GATE OK";;
+esac
+""")
+    (bins / "python3.11").chmod(0o755)
+    import os
+    import time
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=tmp_path,
+                          env={**os.environ, "PATH": f"{bins}:{os.environ['PATH']}", "STOP": str(int(time.time()) + 9999)})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    runs = [c for c in calls if c.startswith("--run")]
+    assert done.returncode == code, done.stdout + done.stderr
+    assert [m for c in runs for m in ORDER if f"/out/{m}/run" in c] == started
+    assert all("--stop-early --no-archive" in c for c in runs)
+    assert all("--skip-netcdf" in c for c in calls if c.startswith("--prepare"))
+    gates = [c for c in calls if "fair-gate" in c]
+    assert len(gates) == len(started) and all(f"--commit {SHA}" in c for c in gates)
+    assert all(("--mesh-sha256 " + "1" * 64 in c) == ("/ec2015/" in c) for c in gates)
+    assert any("scripts.gce.summary" in c for c in calls)
+    reason = tmp_path / "out/stop-reason.txt"
+    assert reason.exists() == (bad == ORDER[0])
+    if reason.exists():
+        assert "FIRST MESH not accepted" in reason.read_text() and "first run invalid" in reason.read_text()
