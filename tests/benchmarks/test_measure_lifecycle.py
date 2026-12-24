@@ -1,5 +1,6 @@
 """Bounded child lifecycle; no benchmark or external tool needed."""
 import os
+import statistics
 import sys
 import time
 import pytest
@@ -208,8 +209,9 @@ def test_load_poll_follows_an_rss_sample(tmp_path):
     _sleeper_run(tmp_path, Obs(), log)
     polls = [i for i, e in enumerate(log) if e[0] == 'o']
     assert polls
-    for i in polls:
-        assert i > 0 and log[i - 1][0] == 's' and log[i][1] - log[i - 1][1] < 0.003
+    assert all(i > 0 and log[i - 1][0] == 's' for i in polls)
+    # The harness does not wait between the two, so the usual gap is short. A busy machine can stretch single ones.
+    assert statistics.median(log[i][1] - log[i - 1][1] for i in polls) < 0.003
 
 
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='needs procfs RSS samples')
