@@ -6,8 +6,10 @@ The harness is not part of the sdist (`prune benchmarks`) and needs Python 3.11 
 Two workflows run:
 
 - **W2**: mesh read, mesh construction with adjacencies and layers (C++ vs Python backend), point location and render.
-  The metrics `adj_cpp_s` and `adj_python_s` time construction with adjacencies and layers. Building the adjacencies is pure
-  Python on every backend; the C++ backend only accelerates layerization.
+  The metrics `adj_cpp_s` and `adj_python_s` time construction with adjacencies and layers. The C++
+  backend supplies the edge numbering and the layer peel; the remaining adjacency tables are built in Python on every backend.
+  When the C++ build declines a mesh, CHILmesh falls back to Python. A fair `adjacency-cpp` or `adjacency-python` record is
+  therefore valid only if the worker reports that both parts ran on the requested backend.
 - **W1**: pre-run mesh QA and repair. Track 1 freezes topology and pins the boundary. Track 2 allows a full clean.
 
 ## Setup
@@ -147,6 +149,13 @@ CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh -
   frozen schedule) and in `evidence/prepared.json` under `operations` (`selected` and `skipped` with the
   reason). Prepare also prints the selected operations. A campaign without NetCDF cannot support
   conversion / NetCDF statements.
+- **One disk.** The load check counts I/O on one device: the disk of the repo folder. In a container, bind-mount the
+  checkout (`-v "$PWD":/workspace`); a checkout inside the image has no countable disk. The output folder, the meshes
+  and the converted files must be on that same disk. Several bind mounts of one host disk are fine. Prepare and
+  preflight refuse any other layout.
+- **Installed commit.** The measured CHILmesh is the one installed when the image was built. `docker/fair_envs.sh`
+  records its commit in `environments.json`. Prepare refuses if that commit is not the HEAD of the repo folder, if it
+  was not recorded, or if the tree had uncommitted changes. After a new commit, rebuild the image.
 - **Exit codes.** The wrapper appends the exit code of cgroup setup, preflight and `fair-run` to
   `<out>/run.log`, one dated line each, so an unattended run leaves its result next to its evidence.
 - **Thread count.** `OMP_NUM_THREADS=1` makes plain `nproc` report 1. Use `nproc --all` to read the core

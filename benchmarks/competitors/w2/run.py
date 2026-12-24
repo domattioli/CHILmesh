@@ -305,6 +305,11 @@ def fair_evidence(tool, operation, reference, result, *, options=None, conversio
         actual = result.get('actual_backend')
         summary['actual_backend'] = actual
         if not actual: reasons.append('actual backend/work evidence missing')
+        elif operation.startswith('adjacency-'):
+            wanted = contract['backend_selected']
+            for part in ('adjacency', 'peel'):
+                if actual.get(part) != wanted:
+                    reasons.append(f'{part} ran on {actual.get(part) or "an unreported backend"}, not on {wanted}')
     validity = result.get('measurement_validity') or {}
     if not all(validity.get(k, {}).get('valid') is True for k in ('time', 'memory', 'cache', 'load', 'runtime')):
         reasons.append('measurement evidence incomplete; US2 controller required')
@@ -566,7 +571,6 @@ def run_fair_campaign(manifest, identities, references, commands, out_dir, *, co
         return records.validate_fair_record(row)
     rows=execute_schedule(manifest,out_dir,execute=execute,host_manifest=host,runtime_manifest=runtime,
         lock_check=lock_check or validate_lock_files,cgroup_check=cgroup_check,lock_path=lock_path,finalize=finalize,keep_rows=keep_rows)
-    from ..records import _write_new
     refs={r['reference_id']:r for r in references.values() if r is not None}
     for entry,row in zip(manifest['schedule'],rows):
         refs.setdefault(row['reference_id'],dict(reference_id=row['reference_id'],name=entry['mesh'],

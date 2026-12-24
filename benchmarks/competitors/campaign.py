@@ -473,10 +473,18 @@ def finalize_unstarted_campaign(manifest, out_dir, reason):
     return rows
 
 
-def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capability_probe=None):
-    """Read-only host/cgroup/reset/load checks; never resets caches or launches tools."""
+def command_inputs(commands):
+    """Every measured input file (native mesh or converted NetCDF) named by the prepared commands."""
+    return sorted({cmd[i+1] for cmd in commands.values() for i,arg in enumerate(cmd[:-1]) if arg=='--mesh'})
+
+
+def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capability_probe=None, input_paths=()):
+    """Read-only host/cgroup/reset/load checks; never resets caches or launches tools.
+
+    input_paths: the measured files; each must be on the disk that the load check counts.
+    """
     from pathlib import Path
-    from .machine import host_identity, cgroup_snapshot, load_scope_path, SnapshotReader
+    from .machine import host_identity, cgroup_snapshot, load_scope_path, SnapshotReader, foreign_disk_reasons
     reasons=[];cgroup_layout=None
     try:
         validate_manifest(manifest,require_ready=True)
@@ -500,6 +508,8 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
             _require(reader.io_device is not None,
                 'load check cannot see the disk of the repo folder (bind-mount the checkout): '
                 +str((reader.io_evidence or {}).get('reason')))
+            foreign=foreign_disk_reasons(input_paths,reader.io_device,scope=load_scope_path(manifest['host_manifest']))
+            _require(not foreign,'; '.join(foreign))
         _require(all(capabilities.get(k) is True for k in ('cgroup','cache','load')), 'missing cgroup/cache/load capabilities')
         # Verify declared binaries bind the frozen base; no alternative interpreter.
         for path in [manifest['runtime_manifest']['executable']] + [e['executable'] for e in manifest['environment_manifests']]:

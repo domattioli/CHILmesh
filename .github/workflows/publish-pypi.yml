@@ -3,7 +3,7 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
-  workflow_dispatch:
+  workflow_dispatch:  # choose a tag under "Use workflow from"; a branch is refused below
 
 jobs:
   publish:
@@ -19,6 +19,19 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Check that the tag names the package version
+        run: |
+          python - <<'PY'
+          import os, sys, tomllib
+          kind, ref = os.environ["GITHUB_REF_TYPE"], os.environ["GITHUB_REF_NAME"]
+          if kind != "tag":
+              sys.exit(f"publish only from a tag, not from {kind} {ref}")
+          with open("pyproject.toml", "rb") as stream:
+              version = tomllib.load(stream)["project"]["version"]
+          if ref != f"v{version}":
+              sys.exit(f"tag {ref} does not match pyproject version {version} (expected v{version})")
+          PY
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -26,6 +39,9 @@ jobs:
 
       - name: Build distribution packages
         run: python -m build
+
+      - name: Check distribution metadata
+        run: twine check --strict dist/*
 
       - name: Publish to PyPI
         env:

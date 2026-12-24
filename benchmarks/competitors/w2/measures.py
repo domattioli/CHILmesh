@@ -57,8 +57,8 @@ def time_point_location(mesh, query_points, *, clock: Callable[[], float] = time
 def time_adjacency(connectivity, points) -> dict:
     """Time mesh construction with adjacencies and layers; report the active backend (``backend_info``).
 
-    In CHILmesh 1.6.0 neither adjacency nor peel is accelerated by the C++ backend;
-    both backend timings measure the same Python operations.
+    ``backend_selected`` is the requested backend. CHILmesh still builds a mesh in Python when
+    the C++ build declines it, and this helper does not report that; the fair worker does.
     """
     import chilmesh
     from chilmesh import CHILmesh
@@ -433,9 +433,6 @@ def fair_main(args):
     implementations = {'parse': 'python fort.14 parser plus scipy.spatial.cKDTree',
                        'locate-tree-build': 'scipy.spatial.cKDTree',
                        'locate-query': 'python query loop plus scipy.spatial.cKDTree',
-                       'adjacency-cpp': 'python adjacency and layers',
-                       'adjacency-python': 'python adjacency and layers',
-                       'full-init': 'python adjacency/layers plus scipy.spatial.cKDTree',
                        'render': 'matplotlib', 'stations': 'inverse-distance station sampling', 'write': 'python fort.14 writer'}
     prepared = prepare_fair_operation(args.op, args.mesh, n_queries=args.n_queries, aux_dir=args.aux_dir,
                                       stations=args.stations, output_path=args.output)
@@ -444,8 +441,16 @@ def fair_main(args):
     protocol.ready()
     def verify(output):
         mesh = output if args.op in ('parse', 'full-init', 'adjacency-cpp', 'adjacency-python') else prepared['mesh']
+        actual = {'selected': backend.get('selected'), 'backend_info': backend}
+        if args.op in ('full-init', 'adjacency-cpp', 'adjacency-python'):
+            # What this mesh really used, not what was selected: the C++ build may decline a mesh.
+            actual.update(adjacency=getattr(output, '_adjacency_backend', None), peel=getattr(output, '_peel_backend', None))
+            actual['operation_implementation'] = (f"{actual['adjacency']} edge numbering, {actual['peel']} layer peel" +
+                                                  (' plus scipy.spatial.cKDTree' if args.op == 'full-init' else ''))
+        else:
+            actual['operation_implementation'] = implementations[args.op]
         return dict(tool='chilmesh', version=version, materialization=True, output=chilmesh_output(mesh),
-                    actual_backend={'selected': backend.get('selected'), 'operation_implementation': implementations[args.op], 'backend_info': backend},
+                    actual_backend=actual,
                     operation_output=verify_fair_operation(args.op, prepared, output))
     protocol.run(prepared['operation'], materialize=prepared['materialize'], verify=verify)
     return 0

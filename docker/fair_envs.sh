@@ -14,6 +14,14 @@ out=${2:?output dir}
 base=${CHILMESH_FAIR_PYTHON:-$(command -v python3.11)}
 "$base" -c 'import sys; assert sys.version_info[:2] == (3, 11), sys.version' \
     || { echo "base interpreter must be CPython 3.11: $base" >&2; exit 2; }
+# Record what gets installed before pip can write into the tree. git refuses a folder owned by another
+# user unless safe.directory allows it; without this the revision was empty and the tree looked clean.
+repo_git() { git -c safe.directory='*' -C "$repo" "$@"; }
+revision=$(repo_git rev-parse --verify HEAD) \
+    || { echo "cannot read the CHILmesh commit of $repo" >&2; exit 2; }
+changes=$(repo_git status --porcelain) \
+    || { echo "cannot read the git status of $repo" >&2; exit 2; }
+[[ -z "$changes" ]] || printf 'uncommitted changes, prepare will refuse this build:\n%s\n' "$changes" >&2
 root=${FAIR_VENV_ROOT:-/opt/fair}
 mkdir -p "$out" "$root"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
@@ -53,10 +61,10 @@ if u.find_spec("matplotlib"): import matplotlib.font_manager'
     echo "$tool $status" >>"$out/status.txt"
 done
 
-"$base" - "$out" "$root" "$repo" <<'PY'
-import hashlib, json, platform, subprocess, sys
+"$base" - "$out" "$root" "$revision" "${changes:+dirty}" <<'PY'
+import hashlib, json, platform, sys
 from pathlib import Path
-out, root, repo = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+out, root, rev, dirty = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], bool(sys.argv[4])
 base = Path(sys.executable).resolve()
 status = dict(line.split() for line in (out / "status.txt").read_text().splitlines())
 envs = []
@@ -67,8 +75,6 @@ for tool, result in status.items():
     envs.append({"tool": tool, "lock_path": str(lock), "lock_sha256": hashlib.sha256(raw).hexdigest(),
                  "distributions": pins, "compatible": result == "ok",
                  "venv": str(root / tool)})
-rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-dirty = bool(subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
 doc = {"base_python": str(base), "base_sha256": hashlib.sha256(base.read_bytes()).hexdigest(),
        "base_version": sys.version, "machine": platform.machine(), "platform": platform.platform(),
        "chilmesh_revision": rev, "chilmesh_tree_dirty": dirty, "environments": envs}
