@@ -357,14 +357,18 @@ def validate_lock_files(environments):
     return True
 
 
+STOPPED_EARLY = 'stopped early'
 ROW_SUMMARY = ('campaign_id','manifest_sha256','cell_id','series_id','repeat_id','repeat_index','execution_order',
                'tool','operation','backend','reference_id','outcome','reason')
 
 
 def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manifest,
                      lock_check=validate_lock_files, lock_path=None, cgroup_check=None, finalize=None,
-                     keep_rows=True):
+                     keep_rows=True, stop_check=None):
     """Serial append-only controller seam; execute receives one frozen entry.
+
+    stop_check(row) returns a reason to end the campaign after this row, or None. The rows that
+    are left are then recorded as not-run, with a reason that starts with STOPPED_EARLY.
 
     keep_rows=False returns only the bookkeeping fields of each row. The full row,
     with the whole mesh a child returned, is then in its attempt file only, so the
@@ -394,10 +398,12 @@ def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manif
         _write_new((json.dumps(manifest,sort_keys=True,allow_nan=False)+'\n').encode(),out_dir/'evidence'/'campaign.json')
         finish=finalize or (lambda entry,reason,active=False: unstarted_record(manifest,entry,reason,active=active))
         rows=[]
-        aborted=False
+        aborted=False;stopped=None
         for entry,path in zip(manifest['schedule'],paths):
             if aborted:
                 row=finish(entry,'controller abort; scheduled attempt never started')
+            elif stopped:
+                row=finish(entry,f'{STOPPED_EARLY}; scheduled attempt never started: {stopped}')
             else:
                 try:
                     row=execute(copy.deepcopy(entry))
@@ -412,6 +418,7 @@ def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manif
             for key in ('cell_id','series_id','repeat_id','repeat_index','execution_order','tool','operation','backend'):
                 _require(row[key]==entry[key],f'attempt {key} differs from schedule')
             write_fair_record(row,path)
+            if stop_check is not None and not aborted and not stopped: stopped=stop_check(row)
             rows.append(row if keep_rows else {k:row[k] for k in ROW_SUMMARY});del row
         write_record_hashes(paths,out_dir/'evidence'/'record-hashes.json')
         return rows
