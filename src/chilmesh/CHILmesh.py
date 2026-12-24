@@ -1907,6 +1907,10 @@ class CHILmesh(CHILmeshPlotMixin):
         one node list per segment) and the land-boundary block (``NBOU``,
         ``NVEL``, per segment ``n flag`` with flag 0 = land, 1 = island).
 
+        Islands: a closed island ring (flag 1, first node repeated at the end,
+        as in fort.14) is written without the repeated node, as the SCHISM
+        manual asks. :meth:`read_from_gr3` closes it again.
+
         Depth: SCHISM depth is positive below the datum, the same sign as the
         ADCIRC fort.14 ``DP`` column (SCHISM manual, hgrid.gr3). ``points[:, 2]``
         is written unchanged, with no sign flip.
@@ -1972,8 +1976,9 @@ class CHILmesh(CHILmeshPlotMixin):
         Non-sequential node and element ids are mapped to positions and kept
         as ``source_node_ids`` / ``source_element_ids``. The boundary block is
         optional: open segments read as kind ``"open"``, land segments as kind
-        ``"flow"`` with ``ibtype`` 0 (land) or 1 (island). Depth is read
-        unchanged into ``points[:, 2]``.
+        ``"flow"`` with ``ibtype`` 0 (land) or 1 (island). An island of three or
+        more nodes gets its first node again at the end, as in fort.14. Depth is
+        read unchanged into ``points[:, 2]``.
         """
         from . import gr3_io
 

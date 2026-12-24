@@ -116,6 +116,18 @@ def test_2dm_string_with_one_node_is_kept(tmp_path):
         mesh.write_to_2dm(tmp_path / "o.2dm")
 
 
+# --- gr3 islands ------------------------------------------------------------------
+def test_gr3_island_ring_is_written_once_and_read_closed(tmp_path):
+    ring, land = ["4 1", "1", "2", "3", "1"], ["4 0", "1", "3", "4", "1"]
+    mesh = mesh_of(put(tmp_path, ["0", "0", "2", "8", *ring, *land]))
+    mesh.write_to_gr3(tmp_path / "o.gr3")
+    text = [r.split(" =")[0] for r in (tmp_path / "o.gr3").read_text().splitlines()]
+    assert text[-11:] == ["2", "7", "3 1", "1", "2", "3", *land]
+    back, rec = caught(gr3_of, tmp_path / "o.gr3")
+    assert rec == []
+    assert [s["nodes"].tolist() for s in back.boundary_segments] == [[0, 1, 2, 0], [0, 2, 3, 0]]
+
+
 
 def test_msh41_has_entities(tmp_path):
     mesh = CHILmesh(np.array([[0, 1, 2, 0], [0, 2, 3, 0]]), np.array([[0, 0, 5], [1, 0, 6], [1, 1, 7], [0, 1, 8.]]))
