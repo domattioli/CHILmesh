@@ -1,4 +1,5 @@
 #include "halfedge.hpp"
+#include "edges.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cassert>
@@ -15,7 +16,7 @@ void HalfEdgeMesh::build(const double* pts, int n_pts,
     py.assign(pts + n_pts, pts + 2 * n_pts);  // caller packs x0..xN y0..yN
     // Actually caller passes interleaved [n,2] — adjust in bindings
 
-    connectivity.assign(conn, conn + n_el * vpe);
+    connectivity.assign(conn, conn + static_cast<size_t>(n_el) * vpe);
 
     // Allocate half-edges: each elem edge = 1 half-edge
     // Each element with k real vertices has k half-edges
@@ -66,18 +67,25 @@ void HalfEdgeMesh::build(const double* pts, int n_pts,
         for (int h = 0; h < n_he; ++h) vert_he_idx[at[half_edges[h].vert]++] = h;
     }
 
-    // Match twins: directed edge (a->b) matches (b->a). If (b->a) occurs more
-    // than once, the last one is used.
-    for (int h = 0; h < n_he; ++h) {
-        if (half_edges[h].twin != -1) continue;
-        int32_t a = half_edges[h].vert;
-        int32_t b = half_edges[half_edges[h].next].vert;
-        for (int32_t q = vert_he_ptr[b + 1] - 1; q >= vert_he_ptr[b]; --q) {
-            int32_t t = vert_he_idx[q];
-            if (half_edges[half_edges[t].next].vert == a) {
-                half_edges[h].twin = t;
-                half_edges[t].twin = h;
-                break;
+    // Twins are the first two half-edges on an undirected edge, whatever their
+    // directions: next to the date line, two elements can run the same way along
+    // an edge, because their longitudes do not show which way each one turns.
+    std::vector<int32_t> closed(connectivity);  // a padded triangle ends on its first vertex
+    for (int e = 0; e < n_el; ++e)
+        if (vpe_arr[e] < vpe) closed[static_cast<size_t>(e) * vpe + 3] = closed[static_cast<size_t>(e) * vpe];
+    EdgeRows rows;
+    std::vector<int32_t> slot_edge(closed.size());
+    edge_he.assign(static_cast<size_t>(number_edges(closed.data(), n_el, vpe, n_pts, slot_edge.data(), rows)), -1);
+    he_edge.resize(n_he);
+    for (int e = 0; e < n_el; ++e) {
+        for (int i = 0; i < vpe_arr[e]; ++i) {
+            const int32_t h = face_he_start[e] + i, id = slot_edge[static_cast<size_t>(e) * vpe + i];
+            he_edge[h] = id;
+            if (edge_he[id] == -1) {
+                edge_he[id] = h;
+            } else if (half_edges[edge_he[id]].twin == -1) {
+                half_edges[h].twin = edge_he[id];
+                half_edges[edge_he[id]].twin = h;
             }
         }
     }
@@ -91,32 +99,15 @@ void HalfEdgeMesh::build(const double* pts, int n_pts,
 }
 
 void HalfEdgeMesh::build_adjacency() {
-    int n_he = (int)half_edges.size();
+    n_edges = static_cast<int32_t>(edge_he.size());
 
-    // Assign edge IDs: canonical undirected edges
-    // edge = min(h, twin(h)) for interior; boundary has twin=-1
-    std::vector<int32_t> he_to_edge(n_he, -1);
-    int edge_count = 0;
-    for (int h = 0; h < n_he; ++h) {
-        int32_t t = half_edges[h].twin;
-        if (t == -1 || h < t) {
-            he_to_edge[h] = edge_count++;
-            if (t != -1) he_to_edge[t] = he_to_edge[h];
-        }
-    }
-    n_edges = edge_count;
-
-    // edge2vert: [n_edges, 2]
-    edge2vert.assign(n_edges * 2, -1);
-    for (int h = 0; h < n_he; ++h) {
-        int32_t t = half_edges[h].twin;
-        if (t == -1 || h < t) {
-            int32_t eid = he_to_edge[h];
-            int32_t a = half_edges[h].vert;
-            int32_t b = half_edges[half_edges[h].next].vert;
-            edge2vert[eid * 2] = std::min(a, b);
-            edge2vert[eid * 2 + 1] = std::max(a, b);
-        }
+    // edge2vert: [n_edges, 2], from the first half-edge of each edge
+    edge2vert.resize(edge_he.size() * 2);
+    for (size_t id = 0; id < edge_he.size(); ++id) {
+        const HalfEdge& he = half_edges[edge_he[id]];
+        const int32_t a = he.vert, b = half_edges[he.next].vert;
+        edge2vert[id * 2] = std::min(a, b);
+        edge2vert[id * 2 + 1] = std::max(a, b);
     }
 
     // elem2edge: [n_elems, max_vpe]
@@ -124,11 +115,9 @@ void HalfEdgeMesh::build_adjacency() {
     for (int e = 0; e < n_elems; ++e) {
         int base_he = face_he[e];
         int k = max_vpe;
-        while (k > 3 && connectivity[e * max_vpe + k - 1] == -1) --k;
-        for (int i = 0; i < k; ++i) {
-            int h = base_he + i;
-            elem2edge[e * max_vpe + i] = he_to_edge[h];
-        }
+        const size_t row = static_cast<size_t>(e) * max_vpe;
+        while (k > 3 && connectivity[row + k - 1] == -1) --k;
+        for (int i = 0; i < k; ++i) elem2edge[row + i] = he_edge[base_he + i];
     }
 
     // Edges grouped by vertex, ascending within a vertex
@@ -181,16 +170,9 @@ void HalfEdgeMesh::skeletonize() {
     }
 
     layers.clear();
-    int remaining = n_elems;
-    while (remaining > 0) {
+    while (!front.empty()) {  // a part without a boundary has no layers, as in Python
         LayerData ld;
-        // OE: active elements with an edge on the frontier
-        if (front.empty()) {
-            // no boundary elements: the rest is fully interior, peel all
-            for (int e = 0; e < n_elems; ++e) if (active[e]) ld.OE.push_back(e);
-        } else {
-            ld.OE.swap(front);
-        }
+        ld.OE.swap(front);  // OE: active elements with an edge on the frontier
         for (int32_t e : ld.OE) active[e] = 0;
 
         // bEdgeIDs: the frontier edges. OV: their vertices.
@@ -230,7 +212,6 @@ void HalfEdgeMesh::skeletonize() {
         // Consume OE and IE. Their active neighbours form the next frontier.
         for (const auto* part : {&ld.OE, &ld.IE}) {
             for (int32_t e : *part) {
-                --remaining;
                 for (int i = 0, k = n_sides(e); i < k; ++i) {
                     size_t at = static_cast<size_t>(edge_of(e, i)) * 2;
                     int32_t nb = edge2elem[at] == e ? edge2elem[at + 1] : edge2elem[at];

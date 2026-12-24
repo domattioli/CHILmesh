@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Dict, Tuple, Optional
 import numpy as np
 
-from ._compact_tables import as_index, offsets, smallest_int
+from ._compact_tables import as_index
 
 
 class EdgeMap:
@@ -27,15 +27,11 @@ class EdgeMap:
         self._next_id: int = 0
 
     @classmethod
-    def _from_edge2vert(cls, edge2vert: np.ndarray, n_verts: int) -> "EdgeMap":
-        """Map each row (v1 < v2, no repeats) of ``edge2vert`` to its row number."""
+    def _from_arrays(cls, ptr: np.ndarray, hi: np.ndarray, ids: np.ndarray) -> "EdgeMap":
+        """Map over edges grouped by lower vertex ``v``: rows ``ptr[v]:ptr[v + 1]`` of ``hi`` and ``ids``."""
         self = cls()
-        n_edges = len(edge2vert)
-        order = np.argsort(edge2vert[:, 0], kind="stable")
-        self._ptr = offsets(edge2vert[:, 0], n_verts)
-        self._hi = smallest_int(edge2vert[order, 1])
-        self._ids = smallest_int(order)
-        self._size = self._next_id = n_edges
+        self._ptr, self._hi, self._ids = ptr, hi, ids
+        self._size = self._next_id = len(ids)
         return self
 
     def __setstate__(self, state: dict) -> None:

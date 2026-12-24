@@ -42,6 +42,9 @@ public:
     // first half-edge of each face
     std::vector<int32_t> face_he;   // size n_elems
 
+    std::vector<int32_t> he_edge;   // edge id of each half-edge
+    std::vector<int32_t> edge_he;   // first half-edge of each edge
+
     // elem2vert (connectivity): n_elems x max_vpe  (-1 for triangles in 4-col)
     std::vector<int32_t> connectivity;  // row-major [n_elems * max_vpe]
     int32_t max_vpe = 3;  // vertices per element (3 or 4)

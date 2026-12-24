@@ -8,6 +8,7 @@ find_package(pybind11 REQUIRED)
 
 pybind11_add_module(chilmesh_cpp
     src/halfedge.cpp
+    src/tables.cpp
     src/bindings.cpp
 )
 

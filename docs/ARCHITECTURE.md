@@ -18,7 +18,8 @@ and the layerizer then reads them.
 | `EdgeMap` | arrays grouped by the smaller vertex | (v₀, v₁) → edge id |
 
 Edge IDs use first-encounter (element-major, slot-minor) ordering to stay
-consistent with the C++ half-edge backend, which reproduces these tables
+consistent with the C++ backend, which builds these tables from any element
+table (edges with more than two elements and turned neighbours included)
 bit-for-bit (`n_layers` parity holds across both; see
 [`BENCHMARK.md`](BENCHMARK.md)).
 
@@ -27,7 +28,7 @@ bit-for-bit (`n_layers` parity holds across both; see
 | Operation | Cost | How |
 |---|---|---|
 | Edge lookup | **O(k)**, k = edges at the smaller vertex | `EdgeMap` row scan |
-| Adjacency build | **O(n log n)** | vectorized `np.unique` / argsort |
+| Adjacency build | **O(n)** | counting sort of the element sides |
 | Layer peel (`_peel`) | **O(n log n)** | a sort groups the edges by vertex; each layer then reads only the rows at its frontier |
 | Nearest-neighbour query (nearest_vertices, nearest_elements, find_elements_in_radius) | KD-tree search | cKDTree |
 | Point location (find_element) | KD-tree candidate search, then exact containment tests; cost grows with local size grading | cKDTree on centroids |
@@ -49,7 +50,7 @@ is set in [#221](https://github.com/domattioli/CHILmesh/issues/221).
 | Backend | Role | Status | How to get it |
 |---|---|---|---|
 | Python | Reference implementation; every other backend is validated against it | Default | `pip install chilmesh` |
-| C++ (half-edge) | Optional compiled backend for the half-edge build, adjacency and layer peel; output bit-identical to Python | Recommended | `pip install "chilmesh[cpp]"` (prebuilt wheel), or `pip install ./src/chilmesh_cpp` (source build) |
+| C++ (half-edge) | Optional compiled backend for the adjacency tables and the layer peel; output bit-identical to Python | Recommended | `pip install "chilmesh[cpp]"` (prebuilt wheel), or `pip install ./src/chilmesh_cpp` (source build) |
 | Rust (quad-edge) | Output-equivalent on all four fixtures (`rust-equivalence` CI) | Frozen, not developed further ([`docs/RUST_EVALUATION.md`](RUST_EVALUATION.md)) | `maturin build` in `src/chilmesh_core`, not recommended |
 | MATLAB | Original 2017 implementation | Archived | [`src/@CHILmesh/CHILmesh.m`](../src/@CHILmesh/CHILmesh.m) |
 
@@ -63,7 +64,7 @@ chilmesh.backend_info()
 #  'versions': {'cpp': ..., 'python': ...}}
 ```
 
-The `[cpp]` extra requires `chilmesh-cpp>=0.6,<0.7`; both version numbers change together when the extension API changes. Platform coverage is listed in the Installation section of the README.
+The `[cpp]` extra requires `chilmesh-cpp>=0.6.3,<0.7`; both version numbers change together when the extension API changes. Platform coverage is listed in the Installation section of the README.
 
 Parity is gated in CI. The `cpp-equivalence` and `rust-equivalence` jobs build each extension and run the equivalence suite on every pull request to `main` or `development` and every push to `main` or `release/**`. After each `chilmesh-cpp` release, a further CI job installs the published wheel from PyPI on Linux, macOS and Windows and runs the same suite.
 

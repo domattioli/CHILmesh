@@ -12,7 +12,7 @@ Usage::
 from __future__ import annotations
 
 import numpy as np
-from typing import Any
+from typing import Any, Optional
 
 try:
     import chilmesh_cpp as _cpp
@@ -77,6 +77,37 @@ def full_init(points: np.ndarray, connectivity: np.ndarray) -> Any:
     return _cpp.full_init(pts, conn)
 
 
+def edge_tables(connectivity: np.ndarray, n_verts: int) -> Optional[dict]:
+    """Adjacency tables of any element table, as ``CHILmesh._numpy_tables`` gives them.
+
+    Returns None when the installed extension is too old to have this function, or
+    when a vertex id is not below ``n_verts``.
+    """
+    _require_cpp()
+    if not hasattr(_cpp, "edge_tables"):
+        return None
+    return _cpp.edge_tables(_c_int(connectivity), n_verts)
+
+
+def peel_tables(connectivity: np.ndarray, edge2vert: np.ndarray, elem2edge: np.ndarray,
+                edge2elem: np.ndarray, vert_ptr: np.ndarray, vert_edges: np.ndarray) -> Optional[dict]:
+    """Peel layers from adjacency tables: lists of sorted int64 arrays by layer key.
+
+    ``vert_edges[vert_ptr[v]:vert_ptr[v + 1]]`` are the edges of vertex ``v``. Returns
+    None when the installed extension is too old to have this function, or when an id
+    is out of range.
+    """
+    _require_cpp()
+    if not hasattr(_cpp, "peel_tables") or not vert_ptr.dtype == vert_edges.dtype == np.int32:
+        return None
+    return _cpp.peel_tables(_c_int(connectivity), edge2vert, elem2edge, edge2elem, vert_ptr, vert_edges)
+
+
+def _c_int(a: np.ndarray) -> np.ndarray:
+    """``a`` in C order as int32 or int64, without a copy when it already is."""
+    return np.ascontiguousarray(a, dtype=a.dtype if a.dtype in (np.int32, np.int64) else np.int64)
+
+
 def quality_analysis(mesh: Any) -> np.ndarray:
     """Compute signed area for each element.
 
@@ -117,6 +148,8 @@ __all__ = [
     "CPP_AVAILABLE",
     "fast_init",
     "full_init",
+    "edge_tables",
+    "peel_tables",
     "quality_analysis",
     "get_vertex_edges",
 ]
