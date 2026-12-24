@@ -1026,8 +1026,8 @@ def summary_chil(path, *, deep: bool = False, limits: ChilLimits | None = None) 
         if target is None or captured is None:
             raise ChilFormatError("request", "archive has no fort14 part")
         try:
-            with io.TextIOWrapper(io.BytesIO(captured), encoding="utf-8") as t:
-                lines = t.readlines()
+            from ._text_lines import TextLines
+            lines = TextLines(captured)
             mesh = CHILmesh._from_fort14_lines(
                 lines, compute_layers=False, compute_adjacencies=False)
             recomputed = _summary_fields(mesh, captured)
@@ -1232,8 +1232,8 @@ def load_chil(path, *, compute_layers: bool = True, compute_adjacencies=None,
     if target is None or captured is None:
         raise ChilFormatError("request", "archive has no fort14 part")
     try:
-        with io.TextIOWrapper(io.BytesIO(captured), encoding="utf-8") as t:
-            lines = t.readlines()
+        from ._text_lines import TextLines
+        lines = TextLines(captured)
         return CHILmesh._from_fort14_lines(lines, compute_layers, compute_adjacencies)
     except ChilFormatError:
         raise
@@ -1329,8 +1329,8 @@ def pack(dst, fort14, *, fort13=None, fort15=None, domain_boundary=None,
     from .CHILmesh import CHILmesh
 
     try:
-        with io.TextIOWrapper(io.BytesIO(blobs[0]), encoding="utf-8") as t:
-            lines = t.readlines()
+        from ._text_lines import TextLines
+        lines = TextLines(blobs[0])
         mesh = CHILmesh._from_fort14_lines(
             lines, compute_layers=False, compute_adjacencies=False)
         summary = _summary_fields(mesh, blobs[0])

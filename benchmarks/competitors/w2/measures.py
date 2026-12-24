@@ -340,7 +340,7 @@ def prepare_fair_operation(operation, mesh_path, *, mesh_class=None, n_queries=1
                                   build_spatial_indices=operation == 'full-init', validate=False)
         elif operation in ('locate-tree-build', 'locate-query'):
             if operation == 'locate-tree-build':
-                # The public reader builds both trees unconditionally. Drop
+                # The public reader defers both trees. Build and drop
                 # them before READY; this cell measures new tree construction.
                 for attribute in ('_vertex_tree', '_centroid_tree'):
                     if hasattr(mesh, attribute): delattr(mesh, attribute)
@@ -430,7 +430,7 @@ def fair_main(args):
     from benchmarks.competitors.protocol import protocol_from_environment
     version = importlib.metadata.version('chilmesh')
     backend = chilmesh.backend_info()
-    implementations = {'parse': 'python fort.14 parser plus scipy.spatial.cKDTree',
+    implementations = {'parse': 'python fort.14 parser; the search trees are built on first use',
                        'locate-tree-build': 'scipy.spatial.cKDTree',
                        'locate-query': 'python query loop plus scipy.spatial.cKDTree',
                        'render': 'matplotlib', 'stations': 'inverse-distance station sampling', 'write': 'python fort.14 writer'}

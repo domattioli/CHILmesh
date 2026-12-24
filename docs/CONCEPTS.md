@@ -79,8 +79,8 @@ of which the innermost approximate the medial region.**
   *quantized, mesh-discrete analogue of the distance field*, `ℓ(e)` tracks
   graph-distance-to-boundary in elements, not Euclidean distance.
 - **Algorithm.** CHILmesh `_peel()`:
-  vectorized boundary-ring removal. The Python peel scans every edge once per
-  layer, so its cost grows with edge count times layer count. It stores
+  vectorized boundary-ring removal. Each layer reads only the rows next to its
+  frontier, so the cost follows the mesh size, not the layer count. It stores
   `OE`/`IE`/`OV`/`IV` (outer/inner elements and vertices) per layer.
 - **Why it is not skeletonization.** Layerization removes **every** boundary
   element each pass with no topology test, so the active set shrinks to empty

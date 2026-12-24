@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from itertools import repeat
 from pathlib import Path
 import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
-from ._compact_tables import CompactSetDict, row_reader
+from ._compact_tables import CompactSetDict, row_reader, smallest_int
 from ._deleted_rows import live_connectivity, live_mask
+from ._text_lines import TextLines, number_rows
 from ._progress import track as _track
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
@@ -21,13 +21,7 @@ from copy import deepcopy
 
 __all__ = ['CHILmesh', 'write_fort14']
 
-# One-time warn state for the pure-Python layerization path (#202).
-# When no compiled C++/Rust backend is present, layerization runs the
-# pure-Python path, which is linear in element count. Warn once, only
-# for meshes with at least _SLOW_PATH_ELEM_THRESHOLD elements.
-_SLOW_PATH_WARNED = False
 _ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
-_SLOW_PATH_ELEM_THRESHOLD = 50000
 _FIND_ELEMENT_K = 20          # nearest-centroid fast path of find_element
 _BARY_TOL = 1e-10             # barycentric slack, dimensionless
 _DEGENERATE_TOL = 1e-12       # |2*area| <= tol * (longest edge)^2 means a triangle contains nothing
@@ -423,9 +417,9 @@ class CHILmesh(CHILmeshPlotMixin):
             finally:
                 self._cpp_init = None
 
-            # Build spatial indices unless caller opts out (#204)
+            # Spatial indices, unless caller opts out (#204): built when first used
             if build_spatial_indices:
-                self._build_spatial_indices()
+                self._defer_spatial_indices()
 
     def _init_adjacency_and_layers(self, compute_adjacencies: bool, compute_layers: bool,
                                    validate: bool, seed_boundary_kinds: Opt[List[str]],
@@ -434,22 +428,6 @@ class CHILmesh(CHILmeshPlotMixin):
         if compute_adjacencies:
             self._build_adjacencies( validate=validate )
         if compute_layers:
-            global _SLOW_PATH_WARNED
-            if (not _SLOW_PATH_WARNED
-                    and self.n_elems >= _SLOW_PATH_ELEM_THRESHOLD):
-                from .backends.cpp_backend import CPP_AVAILABLE
-                if not CPP_AVAILABLE:  # the Rust extension does no part of this step
-                    _SLOW_PATH_WARNED = True
-                    warnings.warn(
-                        f"chilmesh: layerizing a {self.n_elems}-element mesh "
-                        "on the pure-Python backend (no compiled C++ extension "
-                        "found). Its cost grows with the element count times the layer count. Install the "
-                        "extension (pip install 'chilmesh[cpp]') or pass "
-                        "compute_layers=False to skip the layer peel. Introspect "
-                        "with chilmesh.backend_info(). See CHILmesh #202.",
-                        UserWarning,
-                        stacklevel=3,
-                    )
             self._peel(
                 seed_boundary_kinds=seed_boundary_kinds,
                 seed_ibtypes=seed_ibtypes,
@@ -623,10 +601,12 @@ class CHILmesh(CHILmeshPlotMixin):
         return tri_elems, quad_elems
     
     @staticmethod
-    def _edges_from_cpp(cpp: Any, elem_flat: np.ndarray, slot_flat: np.ndarray,
-                        v0: np.ndarray, v1: np.ndarray) -> Opt[Tuple[np.ndarray, np.ndarray]]:
-        """Edge table and per-(element, slot) edge ids from a ``CppMesh``.
+    def _edges_from_cpp(cpp: Any, used: Opt[np.ndarray], n_cols: int,
+                        lo: np.ndarray, hi: np.ndarray) -> Opt[Tuple[np.ndarray, np.ndarray]]:
+        """Edge table and the edge id of each element side from a ``CppMesh``.
 
+        ``lo`` and ``hi`` are the sorted vertex ids of the sides, element by
+        element; ``used`` holds their places in the flat table (None = all).
         Returns ``(edge2vert, inverse)`` in the exact form the NumPy path in
         ``_build_adjacencies`` produces (canonical ``(min, max)`` rows,
         first-encounter numbering), or ``None`` when the C++ tables do not
@@ -635,15 +615,12 @@ class CHILmesh(CHILmeshPlotMixin):
         e2v = np.sort(np.asarray(cpp.edge2vert, dtype=np.int64), axis=1)
         e2e = np.asarray(cpp.elem2edge)
         n_edges = e2v.shape[0]
-        if n_edges == 0 or len(elem_flat) == 0 or e2e.ndim != 2:
+        if n_edges == 0 or len(lo) == 0 or e2e.ndim != 2 or e2e.shape[1] != n_cols:
             return None
-        if slot_flat.max() >= e2e.shape[1] or elem_flat.max() >= e2e.shape[0]:
+        inverse = e2e.ravel() if used is None else e2e.ravel()[used]
+        if len(inverse) != len(lo) or inverse.min() < 0 or inverse.max() >= n_edges:
             return None
-        inverse = e2e[elem_flat, slot_flat].astype(np.int64)
-        if inverse.min() < 0 or inverse.max() >= n_edges:
-            return None
-        if not (np.array_equal(e2v[inverse, 0], np.minimum(v0, v1))
-                and np.array_equal(e2v[inverse, 1], np.maximum(v0, v1))):
+        if not (np.array_equal(e2v[inverse, 0], lo) and np.array_equal(e2v[inverse, 1], hi)):
             return None
         run_max = np.maximum.accumulate(inverse)
         if inverse[0] != 0 or run_max[-1] != n_edges - 1 or np.any(np.diff(run_max) > 1):
@@ -669,64 +646,66 @@ class CHILmesh(CHILmeshPlotMixin):
         n_elems, n_cols = conn.shape[0], conn.shape[1]
         n_verts = self.n_verts
 
-        # Build flat (elem, slot) → (v0, v1) arrays in element-major, slot-minor order
-        # (same traversal order as the legacy Python loop) so first-encounter edge IDs
-        # remain consistent with the C++ backend.
+        # Element sides in element-major, slot-minor order (same traversal order
+        # as the legacy Python loop) so first-encounter edge IDs remain consistent
+        # with the C++ backend. Arrays are dropped early: they set the peak memory.
         v0 = conn.ravel(order='C').astype(np.int64)
         v1 = np.roll(conn, -1, axis=1).ravel(order='C').astype(np.int64)
-        elem_flat = np.repeat(np.arange(n_elems, dtype=np.int64), n_cols)
-        slot_flat = np.tile(np.arange(n_cols, dtype=np.int64), n_elems)
-
         valid = (v0 >= 0) & (v1 >= 0) & (v0 != v1)
-        v0 = v0[valid]; v1 = v1[valid]
-        elem_flat = elem_flat[valid]; slot_flat = slot_flat[valid]
+        used = None if valid.all() else np.flatnonzero(valid)  # None: every slot is a side
+        if used is not None:
+            v0, v1 = v0[used], v1[used]
+        del valid
+        lo, hi = np.minimum(v0, v1), np.maximum(v0, v1)
+        del v0, v1
 
         cpp = getattr(self, "_cpp_init", None)
-        cpp_edges = self._edges_from_cpp(cpp, elem_flat, slot_flat, v0, v1) if cpp is not None else None
+        cpp_edges = self._edges_from_cpp(cpp, used, n_cols, lo, hi) if cpp is not None else None
         self._adjacency_backend = "cpp" if cpp_edges is not None else "python"
         if cpp_edges is not None:
             # C++ half-edge numbering is first-encounter, same as below (#301).
             unique_edges, inverse = cpp_edges
+        elif len(lo) and n_verts * n_verts < _ADJ_KEY_LIMIT and int(hi.max()) < n_verts:
+            # 1-D key lo*n+hi: equal keys are the same edge (#336).
+            key = lo * n_verts + hi
+            order = np.argsort(key, kind='stable')
+            key = key[order]
+            starts = np.concatenate([[True], key[1:] != key[:-1]])
+            del key
+            first = order[starts]  # first side of each edge, because the sort is stable
+            is_first = np.zeros(len(lo), dtype=bool)
+            is_first[first] = True
+            unique_edges = np.column_stack([lo[is_first], hi[is_first]])
+            edge_id = (np.cumsum(is_first) - 1)[first]
+            inverse = np.empty(len(lo), dtype=np.int64)
+            inverse[order] = np.repeat(edge_id, np.diff(np.append(np.flatnonzero(starts), len(lo))))
+            del order, starts, first, is_first, edge_id
         else:
-            lo = np.minimum(v0, v1)
-            hi = np.maximum(v0, v1)
-            if n_verts > 0 and n_verts * n_verts < _ADJ_KEY_LIMIT and (
-                len(hi) == 0 or int(hi.max()) < n_verts
-            ):
-                # 1-D key lo*n+hi sorts like the lexicographic (lo, hi) pair (#336).
-                key = lo * n_verts + hi
-                u, first_occur, inverse_lex = np.unique(
-                    key, return_index=True, return_inverse=True
-                )
-                unique_lex = np.column_stack([u // n_verts, u % n_verts])
-            else:
-                edges_canon = np.column_stack([lo, hi])
-                unique_lex, first_occur, inverse_lex = np.unique(
-                    edges_canon, axis=0, return_index=True, return_inverse=True
-                )
-            inverse_lex = inverse_lex.reshape(-1)
+            unique_lex, first_occur, inverse_lex = np.unique(
+                np.column_stack([lo, hi]), axis=0, return_index=True, return_inverse=True
+            )
             # Restore first-encounter ordering so edge IDs match the C++ backend.
             insert_order = np.argsort(first_occur, kind='stable')
             unique_edges = unique_lex[insert_order]
             lex_to_ins = np.empty(len(insert_order), dtype=np.int64)
             lex_to_ins[insert_order] = np.arange(len(insert_order), dtype=np.int64)
-            inverse = lex_to_ins[inverse_lex]
+            inverse = lex_to_ins[inverse_lex.reshape(-1)]
+        del lo, hi
 
         n_edges = len(unique_edges)
         self.n_edges = n_edges
         edge2vert = unique_edges
 
         elem2edge = np.full((n_elems, n_cols), -1, dtype=int)  # -1 = padded slot (#343)
-        elem2edge[elem_flat, slot_flat] = inverse
+        elem2edge.ravel()[slice(None) if used is None else used] = inverse
 
+        # First element of each edge, then the last other one. A later write wins.
         edge2elem = np.full((n_edges, 2), -1, dtype=int)
-        ord2 = np.argsort(inverse, kind='stable')
-        si = inverse[ord2]; se = elem_flat[ord2]
-        keep = np.ones(len(si), dtype=bool)
-        keep[1:] = ~((si[1:] == si[:-1]) & (se[1:] == se[:-1]))
-        si = si[keep]; se = se[keep]
-        new_grp = np.concatenate([[True], si[1:] != si[:-1]])
-        edge2elem[si, np.where(new_grp, 0, 1)] = se
+        elem = np.repeat(np.arange(n_elems), n_cols) if used is None else used // n_cols
+        edge2elem[inverse[::-1], 0] = elem[::-1]
+        other = np.flatnonzero(edge2elem[inverse, 0] != elem)
+        edge2elem[inverse[other], 1] = elem[other]
+        del inverse, elem, other, used
 
         edge_map = EdgeMap._from_edge2vert(unique_edges, n_verts)
         vert2edge = CompactSetDict.from_pairs(
@@ -735,10 +714,9 @@ class CHILmesh(CHILmeshPlotMixin):
             n_verts,
         )
 
-        flat_v = conn.ravel().astype(np.int64)
-        flat_e2 = np.repeat(np.arange(n_elems, dtype=np.int64), n_cols)
-        ok = flat_v >= 0
-        vert2elem = CompactSetDict.from_pairs(flat_v[ok], flat_e2[ok], n_verts)
+        flat_v = conn.ravel()
+        place = np.flatnonzero(flat_v >= 0)
+        vert2elem = CompactSetDict.from_pairs(flat_v[place], place // n_cols, n_verts)
 
         self.adjacencies = {
             "Elem2Vert": conn,
@@ -770,25 +748,37 @@ class CHILmesh(CHILmeshPlotMixin):
         v2m = self.adjacencies['Vert2Elem']
         edges_of, elems_of = row_reader(v2e), row_reader(v2m)
         e2v = self.adjacencies['Edge2Vert']
-        e2v_list = e2v.tolist()
 
         # Check: All vertices have entries
         assert len(v2e) == self.n_verts, f"Vert2Edge has {len(v2e)} entries, expected {self.n_verts}"
         assert len(v2m) == self.n_verts, f"Vert2Elem has {len(v2m)} entries, expected {self.n_verts}"
 
+        # Whole-array checks first. Only a table that fails, or rows that were read
+        # or edited as sets, need the row-by-row checks (and their exact messages).
+        edge_rows = elem_rows = range(self.n_verts)
+        if isinstance(v2e, CompactSetDict) and v2e.is_compact:
+            verts, edges = v2e.flat()
+            if not len(edges) or (edges.min() >= 0 and edges.max() < self.n_edges
+                                  and (e2v[edges] == verts[:, None]).any(axis=1).all()):
+                edge_rows = v2e.built_keys()
+        if isinstance(v2m, CompactSetDict) and v2m.is_compact:
+            _, elems = v2m.flat()
+            if not len(elems) or (elems.min() >= 0 and elems.max() < self.n_elems):
+                elem_rows = v2m.built_keys()
+
         # Check: Vert2Edge structure
-        for vert_id in range(self.n_verts):
+        for vert_id in edge_rows:
             assert vert_id in v2e, f"Vertex {vert_id} missing from Vert2Edge"
             row = edges_of(vert_id)
             assert isinstance(row, set), f"Vert2Edge[{vert_id}] is not a set"
             for edge_id in row:
                 assert 0 <= edge_id < self.n_edges, f"Invalid edge ID {edge_id} in Vert2Edge[{vert_id}]"
                 # Verify vertex is endpoint of edge
-                v1, v2 = e2v_list[edge_id]
+                v1, v2 = e2v[edge_id]
                 assert vert_id in [v1, v2], f"Vertex {vert_id} not endpoint of edge {edge_id}"
 
         # Check: Vert2Elem structure
-        for vert_id in range(self.n_verts):
+        for vert_id in elem_rows:
             assert vert_id in v2m, f"Vertex {vert_id} missing from Vert2Elem"
             row = elems_of(vert_id)
             assert isinstance(row, set), f"Vert2Elem[{vert_id}] is not a set"
@@ -1049,6 +1039,25 @@ class CHILmesh(CHILmeshPlotMixin):
         self._centroids_cache = None      # `centroids` recomputes on next access
         self._reach_index = None          # built on the first find_element fallback query
         self._spatial_dirty = False
+        self._spatial_deferred = False
+
+    def _defer_spatial_indices(self) -> None:
+        """Let the first use build the KD-trees; refuse now what the build would refuse."""
+        if not np.isfinite(self.points[:, :2]).all():
+            raise ValueError("data must be finite, check for nan or inf values")
+        for name in ("_vertex_tree", "_centroid_tree"):
+            self.__dict__.pop(name, None)
+        self._centroids_cache = None
+        self._reach_index = None
+        self._spatial_dirty = False
+        self._spatial_deferred = True
+
+    def __getattr__(self, name: str) -> Any:
+        # Called only for a missing attribute: a deferred KD-tree is built on first use.
+        if name in ("_vertex_tree", "_centroid_tree") and self.__dict__.get("_spatial_deferred"):
+            self._build_spatial_indices()
+            return self.__dict__[name]
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def _live_centroids(self) -> tuple:
         """Centroid KD-tree without deleted elements, and its element ids (None = all)."""
@@ -1366,12 +1375,20 @@ class CHILmesh(CHILmeshPlotMixin):
             pad = v0[:, 3] < 0
             v1[pad, 2] = v0[pad, 0]  # triangle row closes on slot 2
         ok = (v0 >= 0) & (v1 >= 0)
-        lo = np.minimum(v0, v1)[ok]
-        hi = np.maximum(v0, v1)[ok]
-        keys = np.sort(lo * self.n_verts + hi)
+        keys = np.minimum(v0, v1)
+        keys *= self.n_verts
+        keys += np.maximum(v0, v1, out=v1)
+        keys = keys[ok]
+        del srt, v0, v1, ok
+        keys.sort()
         if keys.size > 2 and np.any(keys[2:] == keys[:-2]):
             return None
-        return cpp_backend.full_init(self.points, conn)
+        n_edges = 1 + int(np.count_nonzero(keys[1:] != keys[:-1]))
+        del keys
+        cpp = cpp_backend.full_init(self.points, conn)
+        # Overlapping elements that run along an edge in the same direction get
+        # that edge twice in C++; the Python tables hold it once.
+        return cpp if cpp.n_edges == n_edges else None
 
     def _peel_cpp(self) -> bool:
         """Run the layer peel on the C++ backend when it is selected.
@@ -1455,12 +1472,21 @@ class CHILmesh(CHILmeshPlotMixin):
         elif self._peel_cpp():
             return
 
-        edge2vert_work = self.adjacencies["Edge2Vert"].copy()
-        edge2elem_work = self.adjacencies["Edge2Elem"].copy()
-        # Boolean lookup tables replace np.isin (#337). The extra last slot is
-        # always False so the -1 sentinel (last index) reads False.
-        vert_flag = np.zeros(len(self.points) + 1, dtype=bool)
-        elem_flag = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
+        edge2vert = self.adjacencies["Edge2Vert"]
+        edge2elem = self.adjacencies["Edge2Elem"]
+        elem2edge = self.adjacencies["Elem2Edge"]
+        # Each layer reads only the rows next to its frontier, so the cost of the
+        # whole peel follows the mesh size, not layers x mesh size.
+        n_edges = len(edge2vert)
+        ends = edge2vert.ravel()
+        order = smallest_int(np.argsort(ends, kind="stable") // 2)  # edge ids grouped by vertex
+        first_edge = np.concatenate([[0], np.cumsum(np.bincount(ends, minlength=len(self.points)))])
+        # The extra last slot reads -1, which marks "no element", as consumed.
+        consumed = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
+        consumed[-1] = True
+        vert_consumed = np.zeros(len(self.points) + 1, dtype=bool)
+        vert_consumed[-1] = True
+        is_ov = np.zeros(len(self.points) + 1, dtype=bool)
 
         iL = 0
         # Defensive termination guard (#203): a valid mesh cannot have more
@@ -1468,84 +1494,68 @@ class CHILmesh(CHILmeshPlotMixin):
         # working set is not shrinking (malformed/non-manifold adjacency) — fail
         # loudly instead of spinning forever (the #155 hang class).
         max_layers = len(self.connectivity_list) + 1
-        while np.any(edge2elem_work >= 0):
+        # Step 1 of layer 0: boundary edges
+        iLbEdgeIDs = np.where(edge2elem[:, 1] == -1)[0] if (edge2elem >= 0).any() else np.empty(0, dtype=int)
+        if seed_nodes is not None and len(iLbEdgeIDs) > 0:
+            ev = edge2vert[iLbEdgeIDs]  # (n, 2)
+            mask = np.isin(ev[:, 0], seed_nodes) & np.isin(ev[:, 1], seed_nodes)
+            iLbEdgeIDs = iLbEdgeIDs[mask]
+            if len(iLbEdgeIDs) == 0:
+                raise ValueError(
+                    "seed_boundary_kinds/seed_ibtypes matched segments but no "
+                    "boundary edges have both vertices in the seed node set. "
+                    "Check that segment nodes lie on actual boundary edges."
+                )
+        while len(iLbEdgeIDs) > 0:
             if iL > max_layers:
                 raise RuntimeError(
                     f"_peel did not converge: exceeded max layer count "
                     f"({max_layers}). The layer peel is not shrinking the active "
                     f"element set, indicating a malformed or non-manifold mesh."
                 )
-            # Step 1: boundary edges
-            if iL == 0:
-                iLbEdgeIDs = np.where(self.adjacencies["Edge2Elem"][:, 1] == -1)[0]
-                if seed_nodes is not None and len(iLbEdgeIDs) > 0:
-                    ev = self.adjacencies["Edge2Vert"][iLbEdgeIDs]  # (n, 2)
-                    mask = np.isin(ev[:, 0], seed_nodes) & np.isin(ev[:, 1], seed_nodes)
-                    iLbEdgeIDs = iLbEdgeIDs[mask]
-                    if len(iLbEdgeIDs) == 0:
-                        raise ValueError(
-                            "seed_boundary_kinds/seed_ibtypes matched segments but no "
-                            "boundary edges have both vertices in the seed node set. "
-                            "Check that segment nodes lie on actual boundary edges."
-                        )
-            else:
-                active_count = np.sum(edge2elem_work >= 0, axis=1)
-                iLbEdgeIDs = np.where(active_count == 1)[0]
-
-            if len(iLbEdgeIDs) == 0:
-                break
-
-            # Step 2: OV = unique vertices on boundary edges (from working copy)
-            ov_raw = edge2vert_work[iLbEdgeIDs].ravel()
-            iLOV = np.unique(ov_raw[ov_raw >= 0]).astype(int)
+            # Step 2: OV = vertices on boundary edges that no earlier layer took
+            ov_raw = edge2vert[iLbEdgeIDs].ravel()
+            iLOV = _sorted_unique(ov_raw[~vert_consumed[ov_raw]])
             self.layers["OV"].append(iLOV)
             self.layers["bEdgeIDs"].append(iLbEdgeIDs)
 
-            # Step 3: OE = active elements adjacent to those boundary edges
-            oe_raw = edge2elem_work[iLbEdgeIDs].ravel()
-            iLOE = np.unique(oe_raw[oe_raw >= 0]).astype(int)
+            # Steps 3 and 4: OE = active elements adjacent to those boundary edges
+            oe_raw = edge2elem[iLbEdgeIDs].ravel()
+            iLOE = _sorted_unique(oe_raw[~consumed[oe_raw]])
             self.layers["OE"].append(iLOE)
+            consumed[iLOE] = True
 
-            # Step 4: consume OE from edge2elem_work
-            if len(iLOE) > 0:
-                elem_flag[iLOE] = True
-                edge2elem_work[elem_flag[edge2elem_work]] = -1
-                elem_flag[iLOE] = False
-
-            # Step 5: find edges touching ANY OV vertex (broader than just boundary edges)
-            vert_flag[iLOV] = True
-            ov_edge_mask = vert_flag[edge2vert_work].any(axis=1)
-            ov_edge_indices = np.where(ov_edge_mask)[0]
-
-            # Step 6: IE = active elements adjacent to those edges
-            if len(ov_edge_indices) > 0:
-                ie_raw = edge2elem_work[ov_edge_indices].ravel()
-                iLIE = np.unique(ie_raw[ie_raw >= 0]).astype(int)
-            else:
-                iLIE = np.empty(0, dtype=int)
+            # Steps 5 to 7: IE = active elements adjacent to ANY edge that touches
+            # an OV vertex (broader than just boundary edges)
+            start = first_edge[iLOV]
+            count = first_edge[iLOV + 1] - start
+            shift = np.repeat(start - (np.cumsum(count) - count), count)
+            ie_raw = edge2elem[order[shift + np.arange(len(shift))]].ravel()
+            iLIE = _sorted_unique(ie_raw[~consumed[ie_raw]])
             self.layers["IE"].append(iLIE)
-
-            # Step 7: consume OV vertices and IE elements
-            if len(iLOV) > 0:
-                edge2vert_work[vert_flag[edge2vert_work]] = -1
-            vert_flag[iLOV] = False
-            if len(iLIE) > 0:
-                elem_flag[iLIE] = True
-                edge2elem_work[elem_flag[edge2elem_work]] = -1
-                elem_flag[iLIE] = False
+            consumed[iLIE] = True
+            vert_consumed[iLOV] = True
 
             # Step 8: IV = vertices of (OE ∪ IE) connectivity, minus OV
-            if len(iLOE) > 0 or len(iLIE) > 0:
-                layer_elems = np.concatenate((iLOE, iLIE))
-                lv = self.connectivity_list[layer_elems].ravel()
-                lv = lv[lv >= 0]
-                iLIV = np.setdiff1d(np.unique(lv), iLOV).astype(int)
-            else:
-                iLIV = np.empty(0, dtype=int)
+            layer_elems = np.concatenate((iLOE, iLIE))
+            lv = _sorted_unique(self.connectivity_list[layer_elems])
+            is_ov[iLOV] = True
+            iLIV = lv[(lv >= 0) & ~is_ov[lv]]
+            is_ov[iLOV] = False
             self.layers["IV"].append(iLIV)
 
             iL += 1
             _tick()
+
+            # Step 1 of the next layer: edges with one active element left. Only
+            # edges of consumed elements can have become one, except after layer 0,
+            # when a seed filter can leave boundary edges behind.
+            if iL == 1 and seed_nodes is not None:
+                near = np.arange(n_edges)
+            else:
+                near = elem2edge[layer_elems].ravel()
+                near = _sorted_unique(near[near >= 0])
+            iLbEdgeIDs = near[(~consumed[edge2elem[near]]).sum(axis=1) == 1]
 
         self.n_layers = iL
 
@@ -3528,8 +3538,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 non-integer node id. A subclass of ``ValueError``.
         """
         filename = Path(filename)
-        with open(filename, encoding='utf-8') as f:
-            lines = f.readlines()
+        lines = TextLines.from_file(filename)
         notes = None if strict else []
         mesh = cls._from_fort14_lines(
             lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
@@ -3574,17 +3583,25 @@ class CHILmesh(CHILmeshPlotMixin):
                     past="Read", _progress=_progress) as _t:
             node_ids: list = []
             elem_ids: list = []
-            pts, i = _read_fort14_points(lines, i, n_verts, node_ids)
-            node_ids = np.fromiter(map(int, node_ids), np.int64, len(node_ids))
-            order, node_src, pos = _plan_ids(node_ids, "fort.14")
-            if order is not None:
-                pts = pts[order]
+            fast = _fast_fort14_points(lines, i, n_verts)
+            if fast is not None:  # ids are 1..N in order
+                (pts, i), node_src, pos = fast, None, None
+            else:
+                pts, i = _read_fort14_points(lines, i, n_verts, node_ids)
+                node_ids = np.fromiter(map(int, node_ids), np.int64, len(node_ids))
+                order, node_src, pos = _plan_ids(node_ids, "fort.14")
+                if order is not None:
+                    pts = pts[order]
             _t.tick(n_verts)
-            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
+            fast = _fast_fort14_connectivity(lines, i, n_elems, n_verts, None) if pos is None else None
+            if fast is not None:
+                (conn, i), elem_src = fast, None
+            else:
+                conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
+                elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
+                if elem_src is not None:
+                    conn = conn[elem_order]
             _t.tick(n_elems)
-            elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
-            if elem_src is not None:
-                conn = conn[elem_order]
 
         mesh = cls(
             connectivity=conn,
@@ -3592,7 +3609,7 @@ class CHILmesh(CHILmeshPlotMixin):
             grid_name=grid_name,
             compute_layers=False,
             compute_adjacencies=False,
-            build_spatial_indices=False,  # built once below (#340)
+            build_spatial_indices=False,  # deferred once below (#340)
         )
 
         if _warn_path is not None:
@@ -3618,7 +3635,7 @@ class CHILmesh(CHILmeshPlotMixin):
             mesh._peel(_progress=_progress)
         elif compute_adjacencies:
             mesh._build_adjacencies()
-        mesh._build_spatial_indices()
+        mesh._defer_spatial_indices()
 
         return mesh
 
@@ -3633,6 +3650,12 @@ class _MeshIdError(ValueError):
     Raised by the fort.14 and 2dm readers; never swallowed by the boundary
     reader. Messages name the file format (``fort.14`` or ``2dm``).
     """
+
+
+def _sorted_unique(a: np.ndarray) -> np.ndarray:
+    """``np.unique`` as int; a plain sort is faster on the short arrays of a peel."""
+    a = np.sort(a, axis=None).astype(int, copy=False)
+    return a[np.concatenate([[True], a[1:] != a[:-1]])] if len(a) else a
 
 
 def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
@@ -3682,67 +3705,28 @@ def _set_source_ids(mesh, node_src, elem_src) -> None:
         mesh.source_element_ids = np.asarray(elem_src, dtype=np.int64)
 
 
-_WS_ASCII = np.zeros(256, dtype=bool)
-_WS_ASCII[[9, 10, 11, 12, 13, 28, 29, 30, 31, 32]] = True
+def _fast_fort14_points(lines, i: int, n_verts: int):
+    """Bulk node parse for ids ``1..N`` in order; None to fall back."""
+    rows = number_rows(lines, i, n_verts, np.float64)
+    if rows is None or rows.shape[1] < 3:
+        return None
+    pts = np.zeros((n_verts, 3))
+    k = min(rows.shape[1], 4)
+    pts[:, :k - 1] = rows[:, 1:k]
+    return pts, i + n_verts
 
 
-def _bulk_tokens(lines: list, i: int, n: int):
-    """Tokens of ``lines[i:i+n]`` as ``(tokens, k)`` or None.
-
-    None unless every one of the n lines is present, newline-terminated, ASCII
-    and holds the same token count k >= 1. The per-line count is checked on
-    the bytes (str.split whitespace set), so a short row cannot hide behind a
-    long one.
-    """
-    if n <= 0 or i < 0:
-        return None
-    blk = lines[i:i + n]
-    if len(blk) != n:
-        return None
-    text = "".join(blk)
-    # n lines, each ending in "\n", and n newlines in all: one per line, at its end.
-    if (not text.isascii() or text.count("\n") != n
-            or not all(map(str.endswith, blk, repeat("\n")))):
-        return None
-    b = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
-    ws = _WS_ASCII[b]
-    start = ~ws
-    start[1:] &= ws[:-1]
-    nl = np.flatnonzero(b == 10)
-    if len(nl) != n:
-        return None
-    first = np.concatenate(([0], nl[:-1] + 1))
-    per = np.add.reduceat(start.view(np.uint8), first, dtype=np.int64)
-    k = int(per[0])
-    if k < 1 or not np.all(per == k):
-        return None
-    tokens = text.split()
-    if len(tokens) != n * k:
-        return None
-    return tokens, k
-
-
-def _fast_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int, ids_out):
+def _fast_fort14_connectivity(lines, i: int, n_elems: int, n_verts: int, ids_out):
     """Bulk element parse for a dense, single-size file; None to fall back."""
-    try:
-        got = _bulk_tokens(lines, i, n_elems)
-        if got is None or got[1] not in (5, 6):
-            return None
-        tokens, k = got
-        arr = np.array(tokens, dtype=np.int64).reshape(n_elems, k)
-        if not np.array_equal(arr[:, 0], np.arange(1, n_elems + 1)):
-            return None
-        if not np.all(arr[:, 1] == k - 2):
-            return None
-        conn = arr[:, 2:]
-        if conn.min() < 1 or conn.max() > n_verts:
-            return None  # let the loop raise the exact message
-        conn = (conn - 1).astype(int)
-    except Exception:
+    rows = number_rows(lines, i, n_elems, np.int64)
+    if rows is None or rows.shape[1] not in (5, 6) or not (rows[:, 1] == rows.shape[1] - 2).all():
         return None
+    conn = rows[:, 2:]
+    if conn.min() < 1 or conn.max() > n_verts:
+        return None  # let the loop raise the exact message
     if ids_out is not None:
         ids_out.extend(range(1, n_elems + 1))
-    return conn, i + n_elems
+    return (conn - 1).astype(int, copy=False), i + n_elems
 
 
 def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:

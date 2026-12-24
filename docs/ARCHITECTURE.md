@@ -28,7 +28,7 @@ bit-for-bit (`n_layers` parity holds across both; see
 |---|---|---|
 | Edge lookup | **O(k)**, k = edges at the smaller vertex | `EdgeMap` row scan |
 | Adjacency build | **O(n log n)** | vectorized `np.unique` / argsort |
-| Layer peel (`_peel`, Python) | **O(edges × layers)** | each layer scans the full edge arrays |
+| Layer peel (`_peel`) | **O(n log n)** | a sort groups the edges by vertex; each layer then reads only the rows at its frontier |
 | Nearest-neighbour query (nearest_vertices, nearest_elements, find_elements_in_radius) | KD-tree search | cKDTree |
 | Point location (find_element) | KD-tree candidate search, then exact containment tests; cost grows with local size grading | cKDTree on centroids |
 | Vertex valence / 1-ring | **O(1) + O(degree)** | dict lookup |

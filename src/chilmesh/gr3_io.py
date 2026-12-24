@@ -259,5 +259,5 @@ def read_gr3(filename, compute_layers: bool = True,
         mesh._peel()
     elif compute_adjacencies:
         mesh._build_adjacencies()
-    mesh._build_spatial_indices()
+    mesh._defer_spatial_indices()
     return mesh

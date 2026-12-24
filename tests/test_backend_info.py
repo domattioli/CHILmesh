@@ -97,7 +97,6 @@ import sys
 import types
 
 import numpy as np
-import pytest
 
 
 def test_namespace_stub_reports_cpp_unavailable():
@@ -154,28 +153,14 @@ def test_stub_with_api_reports_cpp_available():
         importlib.reload(cpp_backend)  # restore real detection
 
 
-def test_slow_path_warning_when_pure_python(monkeypatch):
-    """#202: pure-Python layer peel of a large mesh warns once (non-silent)."""
-    if CPP_AVAILABLE or RUST_AVAILABLE:
-        pytest.skip("compiled fast backend present; slow-path warning N/A")
-    cm = sys.modules["chilmesh.CHILmesh"]
-    monkeypatch.setattr(cm, "_SLOW_PATH_ELEM_THRESHOLD", 1)
-    monkeypatch.setattr(cm, "_SLOW_PATH_WARNED", False)
-    pts = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
-    conn = np.array([[0, 1, 2], [0, 2, 3]])
-    with pytest.warns(UserWarning, match="pure-Python backend"):
-        cm.CHILmesh(connectivity=conn, points=pts, compute_layers=True)
-
-
-def test_no_slow_path_warning_below_threshold(monkeypatch, recwarn):
-    """Small meshes never trigger the slow-path warning."""
-    if CPP_AVAILABLE or RUST_AVAILABLE:
-        pytest.skip("compiled fast backend present; slow-path warning N/A")
-    cm = sys.modules["chilmesh.CHILmesh"]
-    monkeypatch.setattr(cm, "_SLOW_PATH_ELEM_THRESHOLD", 10_000)
-    monkeypatch.setattr(cm, "_SLOW_PATH_WARNED", False)
-    pts = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
-    conn = np.array([[0, 1, 2], [0, 2, 3]])
-    cm.CHILmesh(connectivity=conn, points=pts, compute_layers=True)
-    slow = [w for w in recwarn.list if "pure-Python backend" in str(w.message)]
-    assert slow == []
+def test_no_warning_on_the_pure_python_peel(monkeypatch, recwarn):
+    """The Python peel follows the mesh size now, so it no longer warns (#202)."""
+    monkeypatch.setenv("CHILMESH_BACKEND", "python")
+    n = 180
+    i = np.arange((n + 1) ** 2).reshape(n + 1, n + 1)
+    a, b, c, d = i[:-1, :-1].ravel(), i[:-1, 1:].ravel(), i[1:, 1:].ravel(), i[1:, :-1].ravel()
+    x, y = np.meshgrid(np.arange(n + 1.0), np.arange(n + 1.0))
+    mesh = chilmesh.CHILmesh(connectivity=np.vstack([np.c_[a, b, c], np.c_[a, c, d]]), points=np.c_[x.ravel(), y.ravel()])
+    assert mesh.n_layers == n // 2 and mesh._peel_backend == "python"
+    assert sum(len(v) for k in ("OE", "IE") for v in mesh.layers[k]) == mesh.n_elems
+    assert not recwarn.list

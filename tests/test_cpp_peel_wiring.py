@@ -72,6 +72,15 @@ def test_non_manifold_mesh_stays_python(monkeypatch):
     assert mesh._peel_backend == "python"
 
 
+def test_edge_shared_in_one_direction_is_listed_once(monkeypatch):
+    # Both elements lie on the same side of edge (0, 1): C++ lists that edge twice.
+    pts = np.array([[0, 0], [1, 0], [0.5, 1], [0.5, 2]], dtype=float)
+    conn = np.array([[0, 1, 2], [0, 1, 3]])
+    monkeypatch.setenv("CHILMESH_BACKEND", "cpp")
+    mesh = CHILmesh(connectivity=conn, points=pts)
+    assert mesh.n_edges == 5 and mesh._adjacency_backend == mesh._peel_backend == "python"
+
+
 def test_seeded_peel_stays_python(monkeypatch):
     pts, conn = _source("annulus")
     mesh = _build(monkeypatch, "cpp", pts, conn)

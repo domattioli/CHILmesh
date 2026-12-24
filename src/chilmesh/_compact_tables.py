@@ -84,6 +84,14 @@ class CompactSetDict(dict):
         """Number of rows currently held as Python sets."""
         return dict.__len__(self)
 
+    def flat(self) -> "tuple[np.ndarray, np.ndarray]":
+        """All stored rows as ``(keys, values)``; rows held as sets can differ."""
+        return np.repeat(np.arange(len(self._indptr) - 1), np.diff(self._indptr)), self._values
+
+    def built_keys(self) -> list:
+        """Keys of the rows held as Python sets."""
+        return list(dict.__iter__(self))
+
     def _row(self, k: int) -> Set[int]:
         return set(self._values[self._indptr[k]:self._indptr[k + 1]].tolist())
 

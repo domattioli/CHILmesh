@@ -19,20 +19,14 @@ static HalfEdgeMesh* _build(
     int vpe   = (int)conn.shape(1);
 
     // Pack points as x0..xN y0..yN for build()
-    std::vector<double> flat_pts(n_pts * 2);
+    std::vector<double> flat_pts(static_cast<size_t>(n_pts) * 2);
     for (int i = 0; i < n_pts; ++i) {
         flat_pts[i] = pts(i, 0);
-        flat_pts[n_pts + i] = pts(i, 1);
+        flat_pts[static_cast<size_t>(n_pts) + i] = pts(i, 1);
     }
 
-    // Flatten connectivity
-    std::vector<int32_t> flat_conn(n_el * vpe);
-    for (int e = 0; e < n_el; ++e)
-        for (int j = 0; j < vpe; ++j)
-            flat_conn[e * vpe + j] = conn(e, j);
-
     auto* mesh = new HalfEdgeMesh();
-    mesh->build(flat_pts.data(), n_pts, flat_conn.data(), n_el, vpe);
+    mesh->build(flat_pts.data(), n_pts, connectivity.data(), n_el, vpe);
     return mesh;
 }
 
@@ -67,8 +61,9 @@ PYBIND11_MODULE(chilmesh_cpp, m) {
         })
         .def_property_readonly("vert2edge", [](const HalfEdgeMesh& m) {
             py::list result;
-            for (const auto& ve : m.vert2edge) {
-                result.append(py::array_t<int32_t>(ve.size(), ve.data()));
+            for (size_t v = 0; v + 1 < m.vert_edge_ptr.size(); ++v) {
+                result.append(py::array_t<int32_t>(m.vert_edge_ptr[v + 1] - m.vert_edge_ptr[v],
+                                                   m.vert_edge_idx.data() + m.vert_edge_ptr[v]));
             }
             return result;
         })
@@ -101,6 +96,10 @@ PYBIND11_MODULE(chilmesh_cpp, m) {
         auto* mesh = _build(points, connectivity);
         mesh->build_adjacency();
         mesh->skeletonize();
+        // Nothing below reads the half-edges again; free the largest arrays.
+        for (auto* a : {&mesh->vert_he, &mesh->face_he, &mesh->vert_he_ptr, &mesh->vert_he_idx})
+            std::vector<int32_t>().swap(*a);
+        std::vector<HalfEdge>().swap(mesh->half_edges);
         return mesh;
     }, py::return_value_policy::take_ownership,
        "Build half-edge mesh with adjacency and skeletonization. Returns CppMesh.");
@@ -117,7 +116,8 @@ PYBIND11_MODULE(chilmesh_cpp, m) {
             throw std::runtime_error("Adjacency not built. Use full_init.");
         if (vertex_id < 0 || vertex_id >= mesh.n_verts)
             throw std::out_of_range("vertex_id out of range");
-        const auto& ve = mesh.vert2edge[vertex_id];
-        return py::array_t<int32_t>(ve.size(), ve.data());
+        int32_t first = mesh.vert_edge_ptr[vertex_id];
+        return py::array_t<int32_t>(mesh.vert_edge_ptr[vertex_id + 1] - first,
+                                    mesh.vert_edge_idx.data() + first);
     }, "Return edge IDs incident to vertex.");
 }
