@@ -1877,8 +1877,14 @@ class CHILmesh(CHILmeshPlotMixin):
         Returns:
             ``True`` on success.
 
+        The third coordinate is the depth, ``points[:, 2]``, positive down and
+        written without a sign change. Gmsh draws z upward, so deep water shows
+        as a hill.
+
         Raises:
             ValueError: If version is not "2.2" or "4.1".
+
+        Tested by: tests/test_gmsh_io.py.
         """
         from . import gmsh_io
 

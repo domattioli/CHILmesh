@@ -423,7 +423,8 @@ def write_msh(
 
     Parameters:
         filename: Output path
-        points: (n_nodes, 2 or 3) numpy array of node coordinates
+        points: (n_nodes, 2 or 3) numpy array of node coordinates; the third
+            column is the depth, positive down, written as z without a sign change
         connectivity: (n_elems, 3 or 4) array of vertex indices (0-based)
         grid_name: Optional title/name for the mesh
         version: Gmsh format version, "2.2" or "4.1" (default: "4.1")
@@ -505,11 +506,20 @@ def _write_msh_v4_1(
             f.write("4.1 0 8\n")
             f.write("$EndMeshFormat\n")
 
+            # One surface (tag 1) holds everything. Gmsh drops elements whose entity is not listed.
+            n_nodes = len(points)
+            xyz = np.zeros((n_nodes, 3))
+            xyz[:, :points.shape[1]] = points[:, :3]
+            box = " ".join(f"{v:.8e}" for v in [*xyz.min(axis=0), *xyz.max(axis=0)])
+            f.write("$Entities\n")
+            f.write("0 0 1 0\n")  # numbers of points, curves, surfaces, volumes
+            f.write(f"1 {box} 0 0\n")  # tag, box, no physical tags, no bounding curves
+            f.write("$EndEntities\n")
+
             # Write nodes in a single block
             f.write("$Nodes\n")
-            n_nodes = len(points)
             f.write(f"1 {n_nodes} 1 {n_nodes}\n")  # 1 block, n_nodes nodes, min_tag=1, max_tag=n_nodes
-            f.write("0 1 0 {}\n".format(n_nodes))  # Node block header: dim=0, tag=1, parametric=0, count
+            f.write(f"2 1 0 {n_nodes}\n")  # Node block header: dim=2, tag=1, parametric=0, count
 
             # Node tags (1-based)
             for i in range(1, n_nodes + 1):
@@ -520,6 +530,7 @@ def _write_msh_v4_1(
                 x, y = pt[:2]
                 z = pt[2] if len(pt) >= 3 else 0.0
                 f.write(f"{x:.8e} {y:.8e} {z:.8e}\n")
+            f.write("$EndNodes\n")
 
             # Write elements
             f.write("$Elements\n")
@@ -556,7 +567,7 @@ def _write_msh_v4_1(
 
             # Write quad block if present
             if quad_elems:
-                f.write(f"2 2 3 {len(quad_elems)}\n")  # dim=2, tag=2, elemType=3 (quad), count
+                f.write(f"2 1 3 {len(quad_elems)}\n")  # dim=2, tag=1, elemType=3 (quad), count
                 for i, elem in quad_elems:
                     n1, n2, n3, n4 = elem + 1
                     f.write(f"{elem_tag} {n1} {n2} {n3} {n4}\n")
