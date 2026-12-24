@@ -88,7 +88,7 @@ def test_lost_barrier_data_warns_once_at_the_caller(tmp_path, ibtype, extra, loa
     _, rec = caught(load, p)
     assert len(rec) == 1 and rec[0].filename == __file__
     text = str(rec[0].message)
-    assert "1 barrier segment(s)" in text and str(ibtype) in text and "read_fort14_raw" in text
+    assert "1 barrier or periodic segment(s)" in text and str(ibtype) in text and "read_fort14_raw" in text
 
 
 def test_barrier_warning_covers_report_and_chil(tmp_path):
@@ -234,8 +234,6 @@ def test_nvel_may_count_the_back_nodes(tmp_path, nvel):
 @pytest.mark.parametrize("read", READERS)
 @pytest.mark.parametrize("tail", [
     [],
-    ["0", "0", "0", "0", "1", "generic boundaries", "3 7 9.5"],
-    ["0", "0", "1", "2", "2 0", "1", "2", "2 ! generic boundaries", "4 5"],
     ["0", "0", "2", "4", "2 0", "1", "2", "2", "3", "4"],  # a header without a type
     ["2", "4", "2 0", "1", "2", "2 = open boundary 2", "3", "4", "0", "0"],
 ])
@@ -283,3 +281,23 @@ def test_msh41_has_entities(tmp_path):
     assert [float(v) for v in rows[k + 2].split()] == [1, 0, 0, 5, 1, 1, 8, 0, 0]
     assert rows[rows.index("$Nodes") + 2] == "2 1 0 4" and "$EndNodes" in rows
     assert rows[rows.index("$Elements") + 2] == "2 1 2 2"
+
+
+@pytest.mark.parametrize("read", [mesh_of, read_fort14_raw, gr3_of])
+@pytest.mark.parametrize("tail, line", [
+    (["0", "0", "0", "0", "1", "generic boundaries", "3 7 9.5"], 13),
+    (["0", "0", "1", "2", "2 0", "1", "2", "", "2 ! generic boundaries", "4 5"], 17)])
+def test_rows_after_the_boundary_lists_warn(tmp_path, read, tail, line):
+    _, got = caught(read, put(tmp_path, tail))
+    assert len(got) == 1 and f"from line {line}, were not read" in str(got[0].message)
+    assert got[0].filename == __file__
+
+
+@pytest.mark.parametrize("read", [mesh_of, read_fort14_raw, gr3_of])
+def test_words_after_the_boundary_lists_do_not_warn(tmp_path, read):
+    assert not caught(read, put(tmp_path, ["0", "0", "0", "0", "made by hand"]))[1]
+
+
+def test_lost_periodic_pairs_warn(tmp_path):
+    _, got = caught(mesh_of, put(tmp_path, ["0", "0", "1", "2", "2 94", "1 3", "2 4"]))
+    assert len(got) == 1 and "ibtype 94" in str(got[0].message)

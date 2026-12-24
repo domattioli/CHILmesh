@@ -159,7 +159,8 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) ->
     * a block that ends early warns, see :func:`_boundary_ends_early`.
 
     No block, a file that ends after the NOPE block, and text after the last
-    segment are all fine. A row that is not a number is left to the parsers.
+    segment are all fine; rows of numbers there, such as ADCIRC's generic
+    boundaries, warn because no reader keeps them. A row that is not a number is left to the parsers.
     ``stacklevel`` is relative to the public reader that calls this helper: 2
     points at that reader's caller. With None nothing warns.
     """
@@ -238,6 +239,12 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) ->
             pos += want
         if stated not in (rows, rows + backs):
             wrong.append(f"{total} is {stated}, but the segments hold {rows} nodes")
+    else:
+        while pos < n and not lines[pos].strip():
+            pos += 1
+        if pos < n and stacklevel is not None and count(pos, "count after the boundary lists") is not None:
+            warnings.warn(f"{where}the rows after the boundary lists, from line {pos + 1}, were not read",
+                          UserWarning, stacklevel=stacklevel + 1)
     if wrong and stacklevel is not None:
         warnings.warn(f"{where}{'; '.join(wrong)}. The segments are read as they stand.",
                       UserWarning, stacklevel=stacklevel + 1)
@@ -744,8 +751,8 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     result is unchanged. (#311)
 
     Note:
-        Text after the boundary lists, such as ADCIRC's generic boundaries, is
-        allowed but not kept. ``boundaries_present`` is ``True`` only when a NOPE/NBOU block was
+        Text after the boundary lists is allowed but not kept; rows of numbers
+        there, such as ADCIRC's generic boundaries, warn. ``boundaries_present`` is ``True`` only when a NOPE/NBOU block was
         physically parsed, distinguishing a present-but-empty (0/0) boundary
         section from an absent one (#259). It stays ``False`` when
         ``parse_boundaries=False`` (the block was skipped, not inspected).

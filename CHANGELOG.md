@@ -18,7 +18,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - A triangle in a four-column table always repeats its first vertex, `[a, b, c, a]`. A table with only triangles kept `[a, b, c, c]`, and the edits of `MutableMesh` wrote that form.
 - `scipy>=1.11` is required (was 1.10). Older versions accept NaN coordinates in the spatial index.
 - `hausdorff_distance`, `score_mesh`, `paths_on_outer_vertices` and `MutableMesh.split_triangles` need less time or memory on large input. Results are unchanged.
-- `read_from_fort14` and `CHILmesh.load`, also of a `.chil` file, warn once when the file has barrier heights, coefficients or back nodes (ibtype 3, 4, 5, 13, 23, 24, 25, 64), which the mesh does not keep. `read_fort14_raw` reads them.
+- `read_from_fort14` and `CHILmesh.load`, also of a `.chil` file, warn once when the file has barrier heights, coefficients or back nodes (ibtype 3, 4, 5, 13, 23, 24, 25, 64) or periodic pairs (94), which the mesh does not keep. `read_fort14_raw` reads them.
+- The fort.14 and `.gr3` readers warn when rows of numbers follow the boundary lists, such as ADCIRC's generic boundaries. No reader keeps them.
 - Boundary lists follow the same rules in `read_from_fort14`, `read_fort14_raw` and `read_from_gr3` (#346). A negative count, and a node row where a segment header must stand, raise. A NETA or NVEL total that differs from the node rows warns; NVEL may count the back nodes or not. A missing total line after a count of 0 warns. Text after the lists is allowed, and a file without lists loads without a warning.
 - A fort.14 or `.gr3` node row without a depth raises when other rows have one: ADCIRC and SCHISM would take the next node id as the depth. If no row has a depth, 0.0 is used as before, now with a warning.
 - The fort.14, `.2dm`, `.gr3` and `.chil` writers raise `ValueError` with the node number for a NaN or infinite coordinate or depth. They used to write `nan`.

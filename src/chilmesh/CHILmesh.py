@@ -3764,7 +3764,7 @@ class CHILmesh(CHILmeshPlotMixin):
             lines, i, (pos, n_verts), notes, _warn_path, _stacklevel, lost)
         if lost and level is not None:
             warnings.warn(
-                f"{path}: the heights, coefficients and back nodes of {len(lost)} barrier segment(s) "
+                f"{path}: the heights, coefficients and back nodes of {len(lost)} barrier or periodic segment(s) "
                 f"(ibtype {', '.join(map(str, sorted(set(lost))))}) are not kept; "
                 "read_fort14_raw reads them", UserWarning, stacklevel=level)
 
@@ -3790,6 +3790,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
 
 _FORT14_BARRIERS = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
+_FORT14_PAIRED = _FORT14_BARRIERS | {94}  # and periodic boundaries: more than the node id in a row
 
 # Default id map for direct helper calls: dense ids, no upper bound.
 _NO_NMAP = (None, 1 << 62)
@@ -4101,7 +4102,7 @@ def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple 
                                notes: Opt[list] = None, lost: Opt[list] = None) -> int:
     """Parse the NBOU block, appending to ``segments``; returns the next index.
 
-    ``lost`` (a list) receives the ibtype of each barrier segment whose rows
+    ``lost`` (a list) receives the ibtype of each barrier or periodic segment whose rows
     hold more than the node id.
     """
     nbou, _ = _boundary_int(lines, i, "NBOU count"); i += 1
@@ -4111,7 +4112,7 @@ def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple 
         ibtype = _fort14_lead_int(hdr, 1, notes)
         first = i
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
-        if (lost is not None and ibtype in _FORT14_BARRIERS
+        if (lost is not None and ibtype in _FORT14_PAIRED
                 and any(len(_boundary_tokens(lines[k])) > 1 for k in range(first, i))):
             lost.append(ibtype)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
