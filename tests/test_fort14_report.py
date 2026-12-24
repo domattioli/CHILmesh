@@ -114,15 +114,15 @@ TRUNCATED_SEGMENT = """
 
 def test_truncated_boundary_block_reports(tmp_path):
     src = _write(tmp_path, TRUNCATED_NOPE)
-    mesh = CHILmesh.read_from_fort14(src, report=True)
+    mesh = CHILmesh.read_from_fort14(src, report=True, strict=False)
     es = mesh.last_fort14_report.by_block("open_boundaries")
     assert es and es[0].field == "NOPE" and es[0].status == "missing"
-    assert read_fort14_raw(src, report=True).report.by_block("open_boundaries")
+    assert read_fort14_raw(src, report=True, strict=False).report.by_block("open_boundaries")
 
 
 def test_truncated_segment_reports(tmp_path):
     src = _write(tmp_path, TRUNCATED_SEGMENT)
-    rep = CHILmesh.read_from_fort14(src, report=True).last_fort14_report
+    rep = CHILmesh.read_from_fort14(src, report=True, strict=False).last_fort14_report
     es = [e for e in rep.by_block("open_boundaries") if e.field == "nodes"]
     assert es and es[0].index == [0]
 

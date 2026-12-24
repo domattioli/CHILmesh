@@ -7,7 +7,7 @@ import pytest
 
 from chilmesh import CHILmesh
 from chilmesh.fort14_io import (
-    Fort14ParseError, TruncatedBoundaryWarning, read_fort14_raw, write_fort14_raw,
+    Fort14ParseError, read_fort14_raw, write_fort14_raw,
 )
 from chilmesh.gr3_io import Gr3ParseError
 
@@ -81,12 +81,10 @@ def test_gr3_land_header_with_comment(tmp_path):
     assert _load(p).boundary_segments[0]["ibtype"] == 0
 
 
-def test_gr3_truncated_block_warns(tmp_path):
+def test_gr3_truncated_block_is_refused(tmp_path):
     p = _write(tmp_path, ["2", "4", "2", "1", "2"], ".gr3")
-    with pytest.warns(TruncatedBoundaryWarning, match="NOPE declares 2 segments, found 1") as rec:
-        mesh = _load(p)
-    assert rec[0].filename == __file__
-    assert len(mesh.boundary_segments) == 1
+    with pytest.raises(Gr3ParseError, match="NOPE declares 2 segments, found 1"):
+        _load(p)
 
 
 @pytest.mark.parametrize("suffix", [".14", ".gr3"])

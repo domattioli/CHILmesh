@@ -7,7 +7,7 @@ import pytest
 
 from chilmesh import CHILmesh
 from chilmesh.fort14_io import (
-    FlowBoundary, Fort14ParseError, TruncatedBoundaryWarning, read_fort14_raw, write_fort14_raw,
+    FlowBoundary, Fort14ParseError, read_fort14_raw, write_fort14_raw,
 )
 from chilmesh.gr3_io import Gr3ParseError
 
@@ -242,9 +242,9 @@ def test_good_blocks_load_without_a_warning(tmp_path, read, tail):
 
 
 @pytest.mark.parametrize("read", READERS)
-def test_short_last_segment_loads_with_one_warning(tmp_path, read):
-    _, rec = caught(read, put(tmp_path, ["0", "0", "1", "4", "4 0", "1", "2"]))
-    assert [r.category for r in rec] == [TruncatedBoundaryWarning] and rec[0].filename == __file__
+def test_short_last_segment_is_refused(tmp_path, read):
+    with pytest.raises((Fort14ParseError, Gr3ParseError), match="declares 4 node rows, found 2"):
+        read(put(tmp_path, ["0", "0", "1", "4", "4 0", "1", "2"]))
 
 
 # --- files cut short -------------------------------------------------------------------

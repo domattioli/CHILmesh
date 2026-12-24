@@ -44,10 +44,12 @@ class LenientParseWarning(UserWarning):
 class TruncatedBoundaryWarning(UserWarning):
     """A fort.14 boundary block ends before the rows its header declares (#364).
 
-    Emitted by both readers, in strict and lenient mode, when the file ends
-    inside the NOPE/NBOU block: fewer segments than NOPE or NBOU declares, or
-    fewer node rows than a segment header declares. A missing total-node line
-    after a count of 0 also warns. The file still loads with what is present. The message names the file and the line where it ends.
+    With ``strict=False`` both readers emit it when the file ends inside the
+    NOPE/NBOU block: fewer segments than NOPE or NBOU declares, or fewer node
+    rows than a segment header declares. The file still loads with what is
+    present; by default it is refused. A missing total-node line after a count
+    of 0 loses nothing and warns in both modes. The message names the file and
+    the line where it ends.
     """
 
 
@@ -145,7 +147,7 @@ def _bare_header_is_node_row(lines, spans, first, stop) -> bool:
     return False
 
 
-def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) -> None:
+def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError, lenient=False) -> None:
     """Check the counts of the NOPE/NBOU block at line index ``i`` (#346, #364).
 
     The fort.14 and gr3 readers call this before they parse the block, so that
@@ -156,7 +158,8 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) ->
       segment before it declares the wrong number of nodes;
     * a NETA or NVEL total that differs from the node rows warns. Good files
       count NVEL with or without the back nodes, so both are accepted;
-    * a block that ends early warns, see :func:`_boundary_ends_early`.
+    * a block that ends before all the segments and nodes it declares raises
+      ``error``; with ``lenient`` it warns.
 
     No block, a file that ends after the NOPE block, and text after the last
     segment are all fine; rows of numbers there, such as ADCIRC's generic
@@ -179,9 +182,12 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) ->
         return value
 
     def ends(detail):
-        _boundary_ends_early(
-            f"{where}boundary block ends early at line {n}: {detail}. "
-            "The mesh loads with the rows that are present.", stacklevel, error)
+        text = f"{where}boundary block ends early at line {n}: {detail}"
+        if not lenient:
+            raise error(text)
+        if stacklevel is not None:
+            warnings.warn(f"{text}. The mesh loads with the rows that are present.",
+                          TruncatedBoundaryWarning, stacklevel=stacklevel + 2)
 
     pos, spans, wrong = i, [], []
     for label, total in (("NOPE", "NETA"), ("NBOU", "NVEL")):
@@ -248,16 +254,6 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError) ->
     if wrong and stacklevel is not None:
         warnings.warn(f"{where}{'; '.join(wrong)}. The segments are read as they stand.",
                       UserWarning, stacklevel=stacklevel + 1)
-
-
-def _boundary_ends_early(message, stacklevel, error) -> None:
-    """A boundary block promises more segments or nodes than the file has.
-
-    The only place that decides what happens then. To refuse such files, put
-    ``raise error(message)`` first.
-    """
-    if stacklevel is not None:
-        warnings.warn(message, TruncatedBoundaryWarning, stacklevel=stacklevel + 3)
 
 
 def _check_table(lines, i, n, what, path) -> None:
@@ -785,7 +781,7 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     boundaries_present = False
     if parse_boundaries and i < len(lines) and lines[i].strip():
         boundaries_present = True
-        _check_boundary_block(lines, i, path, _stacklevel)
+        _check_boundary_block(lines, i, path, _stacklevel, lenient=notes is not None)
         open_boundaries, flow_boundaries = _read_boundary_block(lines, i, path, notes)
 
     elif parse_boundaries and i < len(lines):

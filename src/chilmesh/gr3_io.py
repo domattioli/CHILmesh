@@ -171,10 +171,8 @@ def read_gr3(filename, compute_layers: bool = True,
 
     Boundary rows follow the fort.14 comment rule: text from ``!`` on is
     dropped, and a land header without an integer flag reads as flag 0. A
-    malformed boundary row raises :class:`Gr3ParseError` naming the line. A
-    block that ends before its declared counts are met warns
-    (:class:`~chilmesh.fort14_io.TruncatedBoundaryWarning`) and keeps the
-    segments read before that point. The counts are checked as in fort.14, see
+    malformed boundary row, and a block that ends before its declared counts
+    are met, raise :class:`Gr3ParseError` naming the line. The counts are checked as in fort.14, see
     :func:`~chilmesh.fort14_io._check_boundary_block`. (#346)
     """
     from .CHILmesh import CHILmesh

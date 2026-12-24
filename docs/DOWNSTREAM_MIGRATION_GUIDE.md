@@ -140,6 +140,7 @@ Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `c
 Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.
 - `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` now reject a short element row (fewer node ids than declared) and a node id that is not an integer (`1.9`). Before, the row was padded or the id truncated and the mesh loaded with wrong geometry.
 - The new errors are `fort14_io.Fort14ParseError` (fort.14) and `ValueError` (2dm). `Fort14ParseError` subclasses `ValueError`, so `except ValueError` keeps working. The message names the line and the element.
+- A file that ends before all its declared boundary nodes is refused too. Repair the file, or pass `strict=False` to load it with the nodes present.
 - `3.0`, `1e0` and tokens after the declared node count are still accepted. Calls with a path plus keywords need no change.
 - To read an old bad file as before, pass `strict=False`. It warns once with `fort14_io.LenientParseWarning`. A clean file read with `strict=False` warns nothing.
 

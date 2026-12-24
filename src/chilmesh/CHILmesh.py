@@ -3665,7 +3665,9 @@ class CHILmesh(CHILmeshPlotMixin):
                 kept (:func:`~chilmesh.fort14_io.read_fort14_raw` reads them);
                 no node row has a depth, and 0.0 is used; the NETA or NVEL
                 total differs from the node rows.
-            TruncatedBoundaryWarning: the boundary block ends early.
+            TruncatedBoundaryWarning: (``strict=False``) the boundary block ends
+                before all the segments and nodes it declares. The default
+                raises Fort14ParseError.
         """
         filename = Path(filename)
         notes = None if strict else []
@@ -3756,7 +3758,7 @@ class CHILmesh(CHILmeshPlotMixin):
             build_spatial_indices=False,  # deferred once below (#340)
         )
 
-        _check_boundary_block(lines, i, _warn_path, level)
+        _check_boundary_block(lines, i, path, level, lenient=notes is not None)
 
         # --- parse boundary segments (#129) ---
         lost: list = []
