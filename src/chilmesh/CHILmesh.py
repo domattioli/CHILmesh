@@ -1057,7 +1057,7 @@ class CHILmesh(CHILmeshPlotMixin):
         if name in ("_vertex_tree", "_centroid_tree") and self.__dict__.get("_spatial_deferred"):
             self._build_spatial_indices()
             return self.__dict__[name]
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return object.__getattribute__(self, name)  # raises the original error, also one from inside a property
 
     def _live_centroids(self) -> tuple:
         """Centroid KD-tree without deleted elements, and its element ids (None = all)."""

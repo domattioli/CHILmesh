@@ -313,3 +313,16 @@ def test_read_defers_the_search_trees_but_not_their_checks(tmp_path):
     p.write_text("".join(lines))
     with pytest.raises(ValueError, match="finite"):
         CHILmesh.read_from_fort14(p, compute_layers=False)
+
+
+def test_missing_attributes_keep_their_own_error():
+    class Sub(CHILmesh):
+        @property
+        def bad(self):
+            return self.points.no_such
+
+    m = Sub(connectivity=np.array([[0, 1, 2]]), points=np.eye(3)[:, :2], compute_layers=False)
+    with pytest.raises(AttributeError, match="ndarray.* 'no_such'"):
+        m.bad
+    with pytest.raises(AttributeError, match="'Sub' object has no attribute 'typo'"):
+        m.typo
