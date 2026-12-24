@@ -10,9 +10,9 @@ and source repository.
 | Version | Supported |
 |---|---|
 | Latest published release on [PyPI](https://pypi.org/project/chilmesh/) | ✅ receives fixes |
-| Any older release | ❌ upgrade to the latest release |
+| Any older release | ⚠️ best-effort only |
 
-Security fixes ship in a new release. They are not backported.
+Security fixes go to the latest release first. Patches for older releases are best-effort and not guaranteed.
 
 ## Reporting a vulnerability
 

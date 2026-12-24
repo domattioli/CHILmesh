@@ -33,6 +33,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - `read_fort24` raises `ValueError` for a gap in the node numbers or a constituent without nodes. A gap used to cut the constituent and add a false one.
 - `write_fort22_besttrack` writes a `StormRecord` that was built in code. It used to write a blank line. A record without all untyped columns raises `ValueError`.
 - `MeshAdapterForADMESH.get_element_angles_summary` ignores the padding slot of triangles in a mixed mesh and counts elements, not angles, as documented.
+- `smooth_mesh('sdf')` and `optimize_with_admesh_truss` interpolate the depths and keep the boundary segments. They set every depth to 0 and dropped the segments. Extra keywords of `smooth_mesh('sdf')` now reach the optimizer; they were ignored.
 - `copy.copy` of an `EdgeMap` is independent of the original.
 - `MutableMesh.swap_edge` raises `RuntimeError` when the two triangles form a concave quad, as documented. It used to swap them into two overlapping triangles without an error. `smooth_topology` skips such edges now; it could fold a valid mesh over itself. `swap_edge` also raises `ValueError` when one of the two elements is a quad; it used to cut the quad down to a triangle.
 - `MutableMesh.collapse_edge` no longer changes the shape of the domain. When one endpoint is on the boundary, that endpoint survives; before, the lower id always survived and part of the domain could disappear. It raises `ValueError` when both endpoints are on the boundary, or when one of the two elements is a quad.

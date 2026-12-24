@@ -33,6 +33,7 @@ from __future__ import annotations
 
 
 import numpy as np
+from scipy.spatial import cKDTree
 import warnings
 from typing import Callable, Optional, Tuple
 from . import CHILmesh
@@ -587,7 +588,8 @@ def optimize_with_admesh_truss(
     -------
     CHILmesh
         Fresh CHILmesh instance. Adjacencies and layers are recomputed from
-        scratch. The input mesh is not modified.
+        scratch. Depths are interpolated from the input mesh, and boundary
+        segments keep their nodes under the new vertex ids. The input mesh is not modified.
 
     Raises
     ------
@@ -620,8 +622,39 @@ def optimize_with_admesh_truss(
         **kwargs
     )
 
-    # T020: Rewrap in fresh CHILmesh with 3D points (z=0)
-    points_3d = np.column_stack([points_opt, np.zeros(len(points_opt))])
-    mesh_out = CHILmesh(connectivity=triangles_opt, points=points_3d)
-
+    # T020: Rewrap in fresh CHILmesh with the depths and boundary segments of the input
+    if np.array_equal(points_opt, points[:, :2]) and np.array_equal(triangles_opt, triangles):
+        new_id = {v: v for v in range(len(points))}  # input returned unchanged
+        depth = points[:, 2].copy()
+    else:
+        # The boundary points come first, in the order of boundary_indices.
+        new_id = {int(v): k for k, v in enumerate(boundary_indices)}
+        depth = _depths_at(mesh, points_opt)
+        depth[:len(boundary_indices)] = points[boundary_indices, 2]
+    mesh_out = CHILmesh(connectivity=triangles_opt, points=np.column_stack([points_opt, depth]))
+    segments = []
+    for seg in getattr(mesh, "boundary_segments", None) or []:
+        nodes = [new_id.get(int(v)) for v in seg["nodes"]]
+        if None in nodes:
+            warnings.warn("truss smoothing dropped a boundary segment that has interior nodes",
+                          UserWarning, stacklevel=2)
+            continue
+        segments.append({**seg, "nodes": np.array(nodes, dtype=int)})
+    mesh_out.boundary_segments = segments
+    mesh_out.boundaries_present = getattr(mesh, "boundaries_present", False)
     return mesh_out
+
+
+def _depths_at(mesh: CHILmesh, xy: np.ndarray) -> np.ndarray:
+    """Depths of a triangle mesh at ``xy``: linear inside it, else that of the nearest vertex."""
+    out, tree = np.empty(len(xy)), None
+    for k, p in enumerate(xy):
+        elem = int(mesh.find_element(p))
+        if elem < 0:
+            tree = tree or cKDTree(mesh.points[:, :2])
+            out[k] = mesh.points[tree.query(p)[1], 2]
+            continue
+        a, b, c = mesh.points[mesh.connectivity_list[elem, :3]]
+        u, v = np.linalg.solve(np.column_stack([b[:2] - a[:2], c[:2] - a[:2]]), p - a[:2])
+        out[k] = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])
+    return out

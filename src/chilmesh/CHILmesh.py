@@ -109,8 +109,8 @@ class CHILmesh(CHILmeshPlotMixin):
         Access Patterns:
         >>> edges = mesh.get_vertex_edges(v)  # Set[int]
         >>> elems = mesh.get_vertex_elements(v)  # Set[int]
-        >>> v1, v2 = mesh.edge2vert(edge_id)
-        >>> elem_ids = mesh.edge2elem(edge_id)
+        >>> v1, v2 = mesh.edge2vert(edge_id)[0]
+        >>> elem_ids = mesh.edge2elem(edge_id)[0]
 
     Examples:
         Load from Valence catalog:
@@ -2123,7 +2123,8 @@ class CHILmesh(CHILmeshPlotMixin):
                 lengths that follow ``size_fn`` (see those docstrings).
                 'sdf': spring-based truss optimization against a signed-distance
                 function (ADMESH warm-start). Requires sdf=<callable>; triangle-only;
-                rebuilds the mesh (geometry + topology).
+                rebuilds the mesh (geometry + topology). Depths are interpolated;
+                boundary segments are kept. Extra keywords go to the optimizer.
             acknowledge_change: If True, acknowledges the change in the mesh
         """
         assert acknowledge_change, "acknowledge_change must be True to change mesh -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
@@ -2132,7 +2133,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 raise ValueError("method='sdf' requires sdf=<callable>")
             from .admesh_warmstart import optimize_with_admesh_truss
             saved_grid_name = self.grid_name
-            optimized = optimize_with_admesh_truss(self, sdf, size_fn=size_fn)
+            optimized = optimize_with_admesh_truss(self, sdf, size_fn=size_fn, **kwargs)
             self.__dict__.update(optimized.__dict__)
             # The optimized mesh may carry no trees, and the update keeps this
             # mesh's old centroid cache: make the next query rebuild (#366).
@@ -3061,7 +3062,7 @@ class CHILmesh(CHILmeshPlotMixin):
             dict with keys:
                 - 'node_count' (int)
                 - 'element_count' (int)
-                - 'element_type' (str): 'tri', 'quad', or 'mixed'
+                - 'element_type' (str): 'Triangular', 'Quadrilateral' or 'Mixed-Element'
                 - 'bounding_box' (dict): with keys 'min_x', 'max_x', 'min_y', 'max_y'
 
         Example:

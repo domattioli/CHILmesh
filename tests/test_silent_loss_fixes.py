@@ -204,3 +204,34 @@ def test_split_triangles_matches_one_by_one(pad):
     assert new.tolist() == np.concatenate(old).tolist()
     assert np.array_equal(bulk.connectivity_list, single.connectivity_list)
     assert np.allclose(bulk.points, single.points)
+
+
+# --- truss smoothing -----------------------------------------------------------
+@pytest.mark.parametrize("guard", [False, True])
+def test_sdf_smoothing_keeps_depths_and_boundary(guard):
+    n = 9
+    rng = np.random.default_rng(3)
+    x, y = (g.ravel() for g in np.meshgrid(np.linspace(0, 1, n), np.linspace(0, 1, n)))
+    inside = (x > 0) & (x < 1) & (y > 0) & (y < 1)
+    x, y = x + inside * rng.uniform(-.03, .03, n * n), y + inside * rng.uniform(-.03, .03, n * n)
+    order = rng.permutation(n * n)  # boundary vertices are not first
+    pts = np.empty((n * n, 3))
+    pts[order] = np.column_stack([x, y, 5 + 2 * x - 3 * y])
+    quads = [(j * n + i, j * n + i + 1, (j + 1) * n + i + 1, (j + 1) * n + i) for j in range(n - 1) for i in range(n - 1)]
+    tris = order[np.array([t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])]
+    mesh = CHILmesh(connectivity=tris, points=pts)
+    south = order[:n]
+    mesh.boundary_segments, mesh.boundaries_present = [{"kind": "open", "ibtype": None, "nodes": south.copy()}], True
+    where = mesh.points[south, :2].copy()
+
+    def sdf(p):
+        return -np.minimum(np.minimum(p[:, 0], 1 - p[:, 0]), np.minimum(p[:, 1], 1 - p[:, 1]))
+
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mesh.smooth_mesh("sdf", True, sdf=sdf, niter=20, enforce_non_degradation=guard)
+        with pytest.raises(TypeError):
+            mesh.smooth_mesh("sdf", True, sdf=sdf, bogus=3)
+    assert np.allclose(mesh.points[:, 2], 5 + 2 * mesh.points[:, 0] - 3 * mesh.points[:, 1])
+    assert mesh.boundaries_present and np.array_equal(mesh.points[mesh.boundary_segments[0]["nodes"], :2], where)
