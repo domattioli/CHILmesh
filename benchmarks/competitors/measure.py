@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 from .cache import utc_now
-from .protocol import ProtocolState, ProtocolError, clock_metadata
+from .protocol import ProtocolState
 
 _POLL_S = .010
 
