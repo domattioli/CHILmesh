@@ -14,6 +14,32 @@ To keep old behavior, pin the version you need, for example `chilmesh<2`. Only t
 
 ## v2.0.0
 
+**No notice was given for this release, and we are sorry.** Our policy promises a two-week notice before a breaking change, and an older API that stays for two more releases. Version 2.0.0 has neither, because its changes stop wrong meshes and wrong scores that 1.9.0 gave without a warning. The policy holds for later releases.
+
+### Upgrade from 1.x
+
+1. Not ready? Stay on the old version: `pip install "chilmesh<2"`. It gets no more fixes.
+2. Upgrade in a separate environment: `pip install "chilmesh>=2,<3"`. For the C++ backend, use `"chilmesh[cpp]>=2,<3"`.
+3. Load your mesh files with warnings on. This script lists the files that 2.0.0 refuses, with the line to repair, and the files that lose data:
+
+   ```python
+   import sys
+   import warnings
+   from chilmesh import CHILmesh
+
+   warnings.simplefilter("always")
+   for path in sys.argv[1:]:
+       try:
+           CHILmesh.load(path)
+           print("ok     ", path)
+       except ValueError as error:
+           print("refused", path, error)
+   ```
+
+4. Repair the refused files. Until then, `strict=False` loads most damaged fort.14 and `.2dm` files as 1.x did, with a warning.
+5. Run your own tests, and compare your code with the lists below. Look first at quad quality thresholds, at `elem2edge` values used as an index, and at calls to `swap_edge`, `collapse_edge` and `insert_vertex`.
+6. Something else broke? Open an [issue](https://github.com/domattioli/CHILmesh/issues) with the mesh or a small example.
+
 ### Strict fort.14 and 2dm element rows (#364)
 
 Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.

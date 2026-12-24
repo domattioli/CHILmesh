@@ -393,7 +393,7 @@ The verbs `info`, `convert`, `smooth` and `plot` do not accept `.chil`.
 
 ## Stability guarantees
 
-A breaking change to a method marked Stable needs a major version bump, a 2-week notice, and migration guidance. Version 2.0.0 has such changes: see the [migration guide](DOWNSTREAM_MIGRATION_GUIDE.md).
+A breaking change to a method marked Stable needs a major version bump, a 2-week notice, and migration guidance. Version 2.0.0 has such changes and came without the notice: see the [migration guide](DOWNSTREAM_MIGRATION_GUIDE.md#v200).
 
 ### Deprecations (v0.1.1 to v0.2.0)
 

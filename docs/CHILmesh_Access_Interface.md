@@ -182,6 +182,7 @@ def admesh_metadata(self) -> Dict[str, Any]:
 - Breaking changes come only in major versions, such as 2.0.0.
 - Notice: minimum 2 weeks, given in a GitHub issue tagged `breaking-change`.
 - Transition: the old API stays deprecated for at least 2 releases before removal.
+- Exception: version 2.0.0 came without the notice and the transition. The [migration guide](DOWNSTREAM_MIGRATION_GUIDE.md#v200) says why and how to upgrade.
 
 ---
 

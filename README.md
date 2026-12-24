@@ -42,7 +42,7 @@
 
 ## 1. Status & Roadmap
 
-**Current release: 2.0.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x; downstream projects can pin `chilmesh>=2.0,<3`.
+**Current release: 2.0.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x: follow the [upgrade steps](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200), or stay on `chilmesh<2`.
 
 - **Now:** a native `.chil` container format ([#201](https://github.com/domattioli/CHILmesh/issues/201)); benchmarks against competing mesh libraries ([#301](https://github.com/domattioli/CHILmesh/issues/301)).
 - **Next:** MCP server tools ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a streaming GPU mesh view ([#167](https://github.com/domattioli/CHILmesh/issues/167)); a full-lifecycle benchmark on the STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).

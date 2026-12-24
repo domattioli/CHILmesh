@@ -6,7 +6,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [2.0.0] - Unreleased
 
-Code that ran on 1.9.0 can behave differently. Read the Breaking list before you upgrade.
+Code that ran on 1.9.0 can behave differently. Read the Breaking list before you upgrade, and follow the steps in the [migration guide](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200). To stay on the old behavior, use `pip install "chilmesh<2"`.
+
+We are sorry that this release comes without the two-week notice that our policy promises. Its changes stop wrong meshes and wrong scores that 1.9.0 gave without a warning.
 
 ### Breaking
 
