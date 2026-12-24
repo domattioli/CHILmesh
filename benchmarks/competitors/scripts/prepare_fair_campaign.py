@@ -109,6 +109,9 @@ def require_image_revision(environments, head):
     built, dirty = environments.get("chilmesh_revision"), environments.get("chilmesh_tree_dirty")
     if not re.fullmatch("[0-9a-f]{40,64}", head or ""):
         raise SystemExit(f"cannot read the commit of the repo folder (git says {head!r})")
+    if environments.get("locks_reviewed") is not True:
+        raise SystemExit("the environments were not installed from the reviewed locks; "
+                         "rebuild them with docker/fair_envs.sh and without FAIR_RESOLVE")
     if not built or dirty is None:
         raise SystemExit("environments.json does not record the CHILmesh commit that was installed; "
                          "rebuild the environments with docker/fair_envs.sh")

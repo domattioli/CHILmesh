@@ -26,7 +26,7 @@ def _locks(tmp_path):
         lock.write_text(f"{tool}==1.0\nnumpy==2.0.0\nnetCDF4==1.7.0\n")
         envs.append(dict(tool=tool, lock_path=str(lock), lock_sha256=hashlib.sha256(lock.read_bytes()).hexdigest(),
                          compatible=True))
-    doc = {"environments": envs, "chilmesh_revision": HEAD, "chilmesh_tree_dirty": False}
+    doc = {"environments": envs, "chilmesh_revision": HEAD, "chilmesh_tree_dirty": False, "locks_reviewed": True}
     (d / "environments.json").write_text(json.dumps(doc))
     return d, doc
 
@@ -264,6 +264,8 @@ def test_prepare_unresolved_scope_is_noted_not_fatal(capsys):
     ({"chilmesh_tree_dirty": True}, "uncommitted changes"),
     ({"chilmesh_revision": ""}, "does not record"),  # what a git ownership refusal used to leave behind
     ({"chilmesh_tree_dirty": None}, "does not record"),
+    ({"locks_reviewed": False}, "reviewed locks"),
+    ({"locks_reviewed": None}, "reviewed locks"),
 ])
 def test_prepare_refuses_another_installed_commit(tmp_path, monkeypatch, change, message):
     _, envs = _locks(tmp_path)
