@@ -79,7 +79,8 @@ of which the innermost approximate the medial region.**
   *quantized, mesh-discrete analogue of the distance field*, `ℓ(e)` tracks
   graph-distance-to-boundary in elements, not Euclidean distance.
 - **Algorithm.** CHILmesh `_peel()`:
-  vectorized boundary-ring removal, `O(n)` in element count, storing
+  vectorized boundary-ring removal. The Python peel scans every edge once per
+  layer, so its cost grows with edge count times layer count. It stores
   `OE`/`IE`/`OV`/`IV` (outer/inner elements and vertices) per layer.
 - **Why it is not skeletonization.** Layerization removes **every** boundary
   element each pass with no topology test, so the active set shrinks to empty
@@ -124,5 +125,5 @@ layers.
 
 - **The layer peel is not a medial axis, skeleton or distance transform.** See the definitions above.
 - **The size function can trade worst-element quality for size accuracy.** On the 1.5.0 benchmark it lowers the mean size error by 4% to 20% but can lower the minimum aspect ratio, for example 0.614 → 0.453 on Test_Case_2 with FEM. Its two strength constants were tuned on the same meshes ([`benchmarks/size_smoothing.md`](benchmarks/size_smoothing.md)).
-- **The .2dm writer drops boundary records.** `save('.2dm')` then `read_from_2dm` is lossless for geometry and topology but not for fort.14 boundary metadata ([#228](https://github.com/domattioli/CHILmesh/issues/228)).
-- **Smoothing does not change topology.** Quality gains come from vertex moves only; the ADMESH truss smoother is triangle-only. Topological repair is the separate mutation API.
+- **The .2dm format keeps only part of the boundary records.** `save('mesh.2dm')` then `read_from_2dm` keeps topology and the boundary node lists, as `NS` nodestrings. The segment kind (open or flow) and the IBTYPE are lost, and coordinates are written with 10 decimals ([#228](https://github.com/domattioli/CHILmesh/issues/228)).
+- **FEM, angle-based and Laplacian smoothing do not change topology.** Their quality gains come from vertex moves only. The ADMESH truss smoother is triangle-only and can change the triangulation. Topological repair is the separate mutation API.

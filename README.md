@@ -147,7 +147,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 - **Two-dimensional only.** Vertices carry a z value, but topology, quality and smoothing operate in the plane.
 - **The default install is pure Python.** The `[cpp]` extra adds the C++ backend for the half-edge build, adjacency and layer peel; vertex dictionaries, adjacency validation and the spatial index stay in Python.
 - **The GPU renderer is experimental**, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
-- **Smoothing does not change topology**, and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
+- **FEM, angle-based and Laplacian smoothing do not change topology** (the truss smoother can), and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
 - **Timings in [`docs/BENCHMARK.md`](docs/BENCHMARK.md) are single-machine records for the versions named there**, not claims about the current release.
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>

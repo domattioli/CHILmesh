@@ -8,7 +8,7 @@
 
 ## Overview
 
-Most existing code keeps working with CHILmesh v1.0.0+; `CHILmesh` is still importable. The one exception is v1.4.0, which renamed several symbols without aliases. Read [v1.4.0 Breaking Renames](#-v140-breaking-renames-187) before you widen a `chilmesh` pin.
+Most existing code keeps working with CHILmesh v1.0.0+; `CHILmesh` is still importable. There are two exceptions. v1.4.0 renamed several symbols without aliases, and v2.0.0 changes some behavior. Read [v1.4.0 Breaking Renames](#-v140-breaking-renames-187) and the v2.0.0 sections under [What's New](#whats-new-in-v100) before you widen a `chilmesh` pin.
 
 - The `Mesh` alias is the preferred idiom since v1.0.0. Adopt it when convenient.
 - The optional C++ backend produces output bit-identical to the Python backend.
@@ -49,17 +49,19 @@ The names `skeletonize`, `_skeletonize`, `_layerize`, `reskeletonize_local`, and
 
 `method` and `acknowledge_change` stay positional-or-keyword. These calls are safe:
 
-- `mesh.smooth_mesh("laplacian", True)`
-- `mesh.smooth_mesh(method=..., acknowledge_change=True)`
+- `mesh.smooth_mesh("fem", True)`
+- `mesh.smooth_mesh(method="angle-based", acknowledge_change=True)`
+
+The methods are `"fem"`, `"angle-based"` and `"sdf"`. Any other name raises `ValueError`. `"sdf"` needs `sdf=` and a triangle-only mesh.
 
 `sdf` and `size_fn` are now **keyword-only**. Switch any call that passed them positionally to keyword form.
 
 ```python
-# Before (≤1.3.x) — positional sdf breaks on 1.4.x
-mesh.smooth_mesh("laplacian", True, my_sdf)
+# Wrong: positional sdf raises TypeError (≥1.4.0)
+mesh.smooth_mesh("sdf", True, my_sdf)
 
-# After (≥1.4.0) — sdf/size_fn keyword-only
-mesh.smooth_mesh("laplacian", True, sdf=my_sdf)
+# Right: sdf/size_fn are keyword-only
+mesh.smooth_mesh("sdf", True, sdf=my_sdf)
 ```
 
 ### Migrating a call site
@@ -88,7 +90,7 @@ layers = peel()
 
 ## Do I Need to Change My Code?
 
-**No**, apart from the v1.4.0 renames above. Existing code works without modification.
+**No**, apart from the v1.4.0 renames above and the v2.0.0 changes below. Other existing code works without modification.
 
 You should update eventually. The benefits are clearer code (bridge adapters), better error messages, and new quality metrics.
 
@@ -109,15 +111,16 @@ from chilmesh import Mesh
 mesh = Mesh.read_from_fort14("ocean.14")
 ```
 
-`Mesh` is an alias for `CHILmesh` with no behaviour change. Existing imports work through the v1.x series. A `DeprecationWarning` lands in v1.1.0. Removal comes no earlier than v2.0.0.
+`Mesh` is an alias for `CHILmesh` with no behaviour change. Existing `CHILmesh` imports still work in v2.0.0, with no warning.
 
 ### Optional C++ Backend
-Initialization can opt into the bundled C++ half-edge extension. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`, 36 parametrized cases).
+Initialization can opt into the bundled C++ half-edge extension. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`, 76 parametrized cases).
 
 ```python
 import chilmesh
 chilmesh.backend_info()
-# {'available': ['cpp', 'rust', 'python'], 'selected': 'cpp', ...}
+# With the C++ extension installed:
+# {'available': ['cpp', 'python'], 'selected': 'cpp', 'versions': {...}}
 ```
 
 Set the `CHILMESH_BACKEND` environment variable to force a backend (`python`, `cpp`, or `rust`). When it is unset, CHILmesh selects the first available backend (order: C++ → Rust → Python).
@@ -207,15 +210,21 @@ neighbors = get_neighbors(mesh, 0)
 ```
 
 #### Recommended Update (Optional)
+`MeshAdapterForADMESH` and `MeshAdapterForADMESHDomains` have no neighbor method. Use the public API directly:
 ```python
 from chilmesh import CHILmesh
-from chilmesh.bridge import MeshAdapterForADMESH
 
 mesh = CHILmesh.read_from_fort14("domain.fort.14")
-adapter = MeshAdapterForADMESH(mesh)
 
-# Much clearer - adapter handles the logic
-neighbors = adapter.get_element_neighbors(0)
+def get_neighbors(mesh, elem_id):
+    neighbors = set()
+    edges = mesh.elem2edge(elem_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
+        neighbors.update({e1, e2} - {elem_id, -1})
+    return neighbors
+
+neighbors = get_neighbors(mesh, 0)
 ```
 
 ### ADMESH Quick Start
@@ -274,7 +283,7 @@ mesh = CHILmesh.read_from_fort14("domain.fort.14")
 boundary_edges = mesh.boundary_edges()
 boundary_verts = set()
 for edge_id in boundary_edges:
-    v1, v2 = mesh.edge2vert(edge_id)
+    v1, v2 = mesh.edge2vert(edge_id)[0]
     boundary_verts.add(v1)
     boundary_verts.add(v2)
 
@@ -291,7 +300,7 @@ mesh = CHILmesh.read_from_fort14("domain.fort.14")
 boundary_edges = mesh.boundary_edges()
 boundary_verts = set()
 for edge_id in boundary_edges:
-    v1, v2 = mesh.edge2vert(edge_id)
+    v1, v2 = mesh.edge2vert(edge_id)[0]
     boundary_verts.add(v1)
     boundary_verts.add(v2)
 
@@ -363,11 +372,15 @@ def get_neighbors(mesh, elem_id):
     return neighbors
 ```
 
-**New (v0.2.0+ with adapter):**
+**New (shorter, same public API):**
 ```python
-from chilmesh.bridge import MeshAdapterForADMESH
-adapter = MeshAdapterForADMESH(mesh)
-neighbors = adapter.get_element_neighbors(elem_id)
+def get_neighbors(mesh, elem_id):
+    neighbors = set()
+    edges = mesh.elem2edge(elem_id)
+    for edge_id in edges[edges >= 0]:  # -1 = padded slot in mixed meshes
+        e1, e2 = mesh.edge2elem(edge_id)[0]
+        neighbors.update({e1, e2} - {elem_id, -1})
+    return neighbors
 ```
 
 ### Pattern 2: Quality Assessment
@@ -395,7 +408,7 @@ mean_qual = report['mean']
 boundary_edges = mesh.boundary_edges()
 boundary_verts = set()
 for edge_id in boundary_edges:
-    v1, v2 = mesh.edge2vert(edge_id)
+    v1, v2 = mesh.edge2vert(edge_id)[0]
     boundary_verts.add(v1)
     boundary_verts.add(v2)
 ```
@@ -417,11 +430,12 @@ boundary_verts = boundaries[0]
 **Relevant CAI Methods:**
 ```python
 # Direct methods
-elem_neighbors = mesh.elem2edge(elem_id)
+elem_edges = mesh.elem2edge(elem_id)
 quality, angles, stats = mesh.elem_quality(elem_ids)
 elements_at_edges = mesh.edge2elem(edge_id)
 
-# New bridge methods (v0.2.0+)
+# Methods of the legacy research adapter in chilmesh.bridge (v0.2.0+);
+# the other two adapters do not have them
 neighbors = adapter.get_element_neighbors(elem_id)
 quality_neighborhood = adapter.get_element_quality_neighborhood(elem_id)
 refinement_region = adapter.get_refinement_region(seed_elems)
@@ -435,7 +449,7 @@ refinement_region = adapter.get_refinement_region(seed_elems)
 quality, angles, stats = mesh.elem_quality()
 interior_angles = mesh.interior_angles()
 
-# New bridge methods (v0.2.0+)
+# MeshAdapterForADMESH methods (v0.2.0+)
 report = adapter.get_mesh_quality_report()
 angle_summary = adapter.get_element_angles_summary()
 ```
@@ -449,7 +463,7 @@ boundary_edges = mesh.boundary_edges()
 vertices = mesh.points
 connectivity = mesh.connectivity_list
 
-# New bridge methods (v0.2.0+)
+# MeshAdapterForADMESHDomains methods (v0.2.0+)
 boundaries = adapter.get_domain_boundaries()
 connectivity_info = adapter.get_mesh_connectivity_info()
 ```
@@ -479,28 +493,24 @@ python -c "from chilmesh.bridge import MeshAdapterForADMESH; print('OK')"
 
 ### Error: "KeyError: 'Vert2Edge'"
 
-**Cause:** Your code accesses internal adjacency structures directly.
+**Cause:** The mesh has no adjacency tables. This happens after `compute_layers=False` without `compute_adjacencies=True`, or after `invalidate_adjacencies()`. `get_vertex_edges`, `get_vertex_elements`, `edge2vert`, `elem2edge` and `edge2elem` raise a `KeyError` in this state. `boundary_edges` works without the tables.
 
-**Old (broken in 0.2.0):**
+**Fix:** build the tables, then query.
 ```python
-# DON'T do this - it breaks in 0.2.0
-edges = mesh.adjacencies['Vert2Edge'][v]
-```
-
-**New (recommended):**
-```python
-# Use the public API instead
+mesh.rebuild_adjacencies()
 edges = mesh.get_vertex_edges(v)
 ```
+
+`mesh.adjacencies['Vert2Edge'][v]` still works, but `get_vertex_edges(v)` is the public API and returns a new set.
 
 ### Performance Issues
 
 **Problem:** Code runs slower after the upgrade.
 
-1. Verify that you run 0.2.0 or later:
+1. Check which version you run:
    ```python
    import chilmesh
-   print(chilmesh.__version__)  # Should be 0.2.0 or later
+   print(chilmesh.__version__)
    ```
 
 2. Profile:
@@ -517,23 +527,24 @@ edges = mesh.get_vertex_edges(v)
 | CHILmesh | an earlier internal prototype | ADMESH | Valence | Notes |
 |----------|----------|--------|----------------|-------|
 | 0.1.1    | ✅ Legacy | ✅ Legacy | ✅ Legacy | Old version, still works |
-| 0.2.0    | ✅ Recommended | ✅ Recommended | ✅ Recommended | Current, use this |
-| 0.2.x    | ✅ Recommended | ✅ Recommended | ✅ Recommended | Bug fixes, recommended |
+| 0.2.0    | ✅ | ✅ | ✅ | Old version |
+| 0.2.x    | ✅ | ✅ | ✅ | Bug fixes |
 | 1.0.0    | ✅ | ✅ | ✅ | `Mesh` alias, C++ backend |
 | 1.4.0+   | ⚠️ | ⚠️ | ⚠️ | **#187 breaking renames; see [above](#-v140-breaking-renames-187)** |
+| 2.0.0    | ⚠️ | ⚠️ | ⚠️ | Strict file reads and other behavior changes; see [above](#v200-other-behavior-changes) |
 
 ---
 
 ## FAQ
 
 **Q: Will my code break when upgrading?**
-Not from 0.2.0 alone; CHILmesh 0.2.0 is backward compatible and all existing APIs work unchanged. Version 1.4.0 is the exception: see [v1.4.0 Breaking Renames](#-v140-breaking-renames-187).
+Not from 0.2.0 alone; CHILmesh 0.2.0 is backward compatible and all existing APIs work unchanged. The exceptions are 1.4.0 ([breaking renames](#-v140-breaking-renames-187)) and 2.0.0 ([behavior changes](#v200-other-behavior-changes)).
 
 **Q: Should I use the bridge adapters?**
 Optional but recommended. Code becomes clearer. Adopt them at your own pace.
 
 **Q: What if I need old behavior?**
-Stay on v0.1.1. Upgrading is recommended.
+Pin the version you need, for example `chilmesh<2`. Only the latest published release gets security fixes.
 
 **Q: Can I mix old and new code?**
 Yes. Old patterns and bridge adapters work in the same codebase during migration.
@@ -542,7 +553,7 @@ Yes. Old patterns and bridge adapters work in the same codebase during migration
 Yes. Adapter methods are part of CAI and stay stable through v1.0.
 
 **Q: How much code do I need to change?**
-None is required. Migration is optional.
+None, unless you call a name renamed in 1.4.0 or rely on behavior that changed in 2.0.0. Bridge adapters are optional.
 
 ---
 
@@ -567,19 +578,17 @@ Report at: https://github.com/domattioli/CHILmesh/issues
 
 ## Example Integration Projects
 
-The `examples/` directory holds complete working examples:
-- `refinement.py` - legacy research mesh adaptation workflow
-- `admesh_quality.py` - ADMESH quality assessment
-- `registry_setup.py` - Valence domain initialization
+The `examples/` directory holds small scripts that run on the bundled meshes:
+- `01_quickstart.py` - load a mesh, print statistics, save a plot
+- `02_fort14_roundtrip.py` - write and read `.fort.14`
+- `03_smoothing.py` - angle-based smoother
+- `04_spatial_queries.py` - point location, radius search and nearest vertices
 
 ---
 
 ## Support Timeline
 
-**CHILmesh 0.2.0 Support:**
-- Release date: April 2026
-- Bug fix support: Until 0.3.0 release
-- Security support: Until 1.0.0 release
+The latest published release is supported. See [`SECURITY.md`](../SECURITY.md).
 
 **Migration Support:**
 - Expect 1-4 hours to update your project.
