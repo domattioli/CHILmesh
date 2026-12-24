@@ -107,6 +107,55 @@ def test_plane_elements_stay_plane(pts):
     assert m.find_element(pts.mean(axis=0)) == 0
 
 
+def _bands(widths, kind, height=8.0, rows=4):
+    """Plane mesh of columns with the given widths, from x = 0."""
+    x, y = np.meshgrid(np.r_[0.0, np.cumsum(widths)], np.linspace(-height, height, rows + 1))
+    i = np.arange(x.size).reshape(x.shape)
+    q = np.stack([i[:-1, :-1], i[:-1, 1:], i[1:, 1:], i[1:, :-1]], -1).reshape(-1, 4)
+    conn = {"tri": np.r_[q[:, [0, 1, 2]], q[:, [0, 2, 3]]], "quad": q,
+            "mixed": np.r_[q[::2], np.c_[q[1::2, :3], q[1::2, 0]], np.c_[q[1::2][:, [0, 2, 3]], q[1::2, 0]]]}[kind]
+    return np.c_[x.ravel(), y.ravel()], conn
+
+
+def _turned(conn, how, seed=3):
+    """The same elements with the corners of none, all or a random half in the other order."""
+    pick = {"ccw": np.zeros(len(conn), bool), "cw": np.ones(len(conn), bool),
+            "random": np.random.default_rng(seed).random(len(conn)) < .5}[how]
+    out = conn.copy()
+    out[pick] = out[pick][:, ::-1]
+    return out
+
+
+@pytest.mark.parametrize("how", ["ccw", "cw", "random"])
+@pytest.mark.parametrize("kind", ["tri", "quad", "mixed"])
+@pytest.mark.parametrize("widths", [[350.0], [350.0, 3.0], [2.0, 330.0, 3.0], [1.0, 1.0, 340.0]])
+def test_wide_plane_mesh_is_not_a_date_line_mesh(widths, kind, how):
+    pts, conn = _bands(widths, kind)
+    m = CHILmesh(connectivity=_turned(conn, how), points=pts)
+    far = CHILmesh(connectivity=_turned(conn, how), points=pts + [0.0, 1000.0])  # not a latitude
+    assert m.signed_area().sum() == pytest.approx(sum(widths) * 16.0)
+    np.testing.assert_allclose(m.signed_area(), far.signed_area())
+    np.testing.assert_allclose(m.interior_angles(), far.interior_angles(), atol=1e-9)
+    np.testing.assert_allclose(m.centroids[:, 0], far.centroids[:, 0])
+    assert m.find_element(np.array([sum(widths) / 2, 1.1])) == far.find_element(np.array([sum(widths) / 2, 1001.1])) >= 0
+    m.smooth(1)
+
+
+def test_two_wide_plane_triangles():
+    m = CHILmesh(points=np.array([[0, 0], [350, 0], [350, 50], [0, 50.0]]), connectivity=np.array([[0, 1, 2], [0, 2, 3]]))
+    np.testing.assert_allclose(m.signed_area(), 8750.0)
+
+
+@pytest.mark.parametrize("how", ["ccw", "cw", "random"])
+@pytest.mark.parametrize("west", [170.0, 350.0])
+@pytest.mark.parametrize("kind", ["tri", "quad", "mixed"])
+def test_date_line_is_found_for_any_corner_order(kind, west, how):
+    conn, flat, jump, _ = _strip(kind, west)
+    a, b = (CHILmesh(connectivity=_turned(conn, how), points=p) for p in (flat, jump))
+    np.testing.assert_array_equal(a.connectivity_list, b.connectivity_list)
+    np.testing.assert_allclose(a.signed_area(), b.signed_area(), atol=1e-10)
+
+
 def test_fort14_round_trip_keeps_the_file_order(tmp_path):
     conn, _, jump, _ = _strip("tri")
     m = CHILmesh(connectivity=conn.copy(), points=jump, compute_layers=False)

@@ -526,7 +526,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 xa, xb, xc = px[a], px[b], px[c]
                 ya, yb, yc = py[a], py[b], py[c]
                 if (np.maximum(np.maximum(xa, xb), xc) - np.minimum(np.minimum(xa, xb), xc) > _date_line.MIN_SPAN).any():
-                    xa, xb, xc = _date_line.unwrap_x(np.column_stack([xa, xb, xc]), np.column_stack([ya, yb, yc])).T
+                    xa, xb, xc = self._corner_xy(np.column_stack([a, b, c]))[:, :, 0].T
                 areas[i:i + _AREA_BLOCK] = 0.5 * (
                     xa * (yb - yc) + xb * (yc - ya) + xc * (ya - yb))
             return areas
@@ -567,14 +567,24 @@ class CHILmesh(CHILmeshPlotMixin):
 
         return areas
     
+    def _on_date_line(self, sample=None) -> bool:
+        """True when elements of this mesh cross the date line; decided once, again with the spatial indices.
+
+        ``sample``: vertex-id rows of some elements that could, to decide without a search for them.
+        """
+        if self.__dict__.get("_date_line") is None:
+            self._date_line = _date_line.mesh_crosses(
+                self.points, self.connectivity_list, sample if np.shape(sample)[1:] in ((3,), (4,)) else None)
+        return self._date_line
+
     def _corner_xy(self, rows: np.ndarray) -> np.ndarray:
         """Plane corners of vertex-id rows; rows that cross the date line are unwrapped."""
-        return _date_line.corner_xy(self.points, rows)
+        return _date_line.corner_xy(self.points, rows, self._on_date_line)
 
     def _refuse_date_line(self, what: str) -> None:
         """Raise when an element crosses the date line; ``what`` works on raw x and y."""
         x, y = self.points[:, 0], self.points[:, 1]
-        if self.n_elems and _date_line.may_cross(x):
+        if self._on_date_line():
             conn = live_connectivity(self.connectivity_list)
             n = int(_date_line.crosses(x[conn], y[conn]).sum())
             if n:
@@ -1049,11 +1059,10 @@ class CHILmesh(CHILmeshPlotMixin):
         Also drops the cached centroids and the reach structure used by
         ``find_element`` so they are recomputed from the current mesh (#366).
         """
+        self._date_line = None  # decided anew for the current mesh
+        self._on_date_line()
         self._vertex_tree = cKDTree(self.points[:, :2])
         self._centroid_tree = cKDTree(self._get_centroids())
-        x = self.points[:, 0]
-        self._date_line = _date_line.may_cross(x) and bool(
-            _date_line.crosses(x[self.connectivity_list], self.points[:, 1][self.connectivity_list]).any())
         self._centroids_cache = None      # `centroids` recomputes on next access
         self._reach_index = None          # built on the first find_element fallback query
         self._spatial_dirty = False
@@ -1116,7 +1125,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         n_cols = self.connectivity_list.shape[1]
         mean = self._corner_xy(self.connectivity_list[:, :n_cols]).mean(axis=1)
-        if _date_line.may_cross(self.points[:, 0]):  # an unwrapped element can end up past the last longitude
+        if _date_line.may_cross(self.points[:, 0]) and self._on_date_line():  # an unwrapped element can end up past the last longitude
             mean[mean[:, 0] > self.points[:, 0].max(), 0] -= 360
         return mean
 

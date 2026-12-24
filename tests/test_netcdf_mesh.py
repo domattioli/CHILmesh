@@ -266,10 +266,11 @@ def test_non_integer_ids_and_transposed_table_without_face_dimension(tmp_path):
 
 # --- date line and longitude range -------------------------------------------
 @needs_nc
-@pytest.mark.parametrize("lon", [[179, 181, 179, 181], [179, -179, 179, -179], [359, 1, 359, 1]])
+@pytest.mark.parametrize("lon", [[178, 180, 182] * 2, [178, 180, -178] * 2, [359, 1, 3] * 2])
 def test_longitudes(tmp_path, lon):
-    m = load(ugrid(tmp_path / "a.nc", [[0, 1, 3], [0, 3, 2]], x=lon, y=[0, 0, 1, 1], xy_dtype="f4"))
-    assert m.points[:, 0].tolist() == lon and m.connectivity_list.tolist() == [[0, 1, 3], [0, 3, 2]]
+    tris = [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]]
+    m = load(ugrid(tmp_path / "a.nc", tris, x=lon, y=[0, 0, 0, 1, 1, 1], xy_dtype="f4"))
+    assert m.points[:, 0].tolist() == lon and m.connectivity_list.tolist() == tris
     assert np.allclose(m.signed_area(), 1.0)
 
 
