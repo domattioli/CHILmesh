@@ -3191,16 +3191,19 @@ class CHILmesh(CHILmeshPlotMixin):
         The catalog record is duck-typed: any object with ``connectivity``
         (ndarray, n_elems × 3|4) and ``points`` (ndarray, n_verts × 2|3)
         attributes qualifies. This avoids a hard dependency on the
-        ``admesh_domains`` package — consumers can pass any compatible object.
+        ``valence_domains`` package — consumers can pass any compatible object.
 
-        Alternatively, if the record has a ``type`` attribute, routes to the
-        appropriate file reader:
-        - type == "SMS_2DM" (or "2dm"): calls read_from_2dm(record.filename)
-        - type == "fort14", "FORT14", "ADCIRC": calls read_from_fort14(record.filename)
+        Alternatively, a record that names a mesh file is read with the
+        matching reader. The file is ``record.path`` when that exists, else
+        ``record.filename``. ``record.type``, or ``record.format`` in current
+        Valence records, names the reader (upper or lower case):
+        - "SMS_2DM" or "2dm": read_from_2dm
+        - "fort14", "ADCIRC" or "ADCIRC_GRD": read_from_fort14
+        - none: read_from_fort14; any other: the same with a UserWarning
 
         Parameters:
             record: An object with ``.connectivity`` and ``.points`` attributes,
-                or a ``type`` and ``filename`` attribute for file-based loading.
+                or with ``.path`` or ``.filename`` for file-based loading.
                 Optionally ``.grid_name`` (str) for naming the mesh.
             compute_layers: If False, skip layerization for fast init.
             compute_adjacencies: Forwarded to the file reader / constructor. (#192)
@@ -3208,47 +3211,42 @@ class CHILmesh(CHILmeshPlotMixin):
         Returns:
             A CHILmesh instance.
 
+        Raises:
+            FileNotFoundError: If the record names a file that is not on this
+                computer. A Valence record's ``load()`` downloads it and
+                returns the path; pass that to :meth:`load`.
+
         Example:
-            >>> from admesh_domains import get_mesh
+            >>> from valence_domains import get_mesh
             >>> record = get_mesh("WNAT/hagen@v1")
-            >>> mesh = CHILmesh.from_admesh_domain(record)
+            >>> mesh = CHILmesh.from_admesh_domain(record)  # a mesh of a local registry
+            >>> mesh = CHILmesh.load(record.load())         # or a downloaded one
         """
-        # Check for filename attribute for file-based routing
+        # A file, unless the record holds the arrays; then only ``filename`` asks for one.
         filename = getattr(record, "filename", None)
-        if filename is not None:
-            filepath = Path(filename)
-            if not filepath.exists():
+        has_arrays = getattr(record, "connectivity", None) is not None and getattr(record, "points", None) is not None
+        path = None if has_arrays and filename is None else getattr(record, "path", None)
+        names = [Path(name) for name in (path, filename) if name is not None]
+        if names:
+            filepath = next((name for name in names if name.exists()), None)
+            if filepath is None:
                 raise FileNotFoundError(
-                    f"File not found: {filepath}. "
-                    "If using Valence, call mesh_record.load() first."
+                    f"File not found: {names[0]}. "
+                    "If using Valence, call mesh_record.load() first and pass the path it returns to CHILmesh.load()."
                 )
 
             record_type = getattr(record, "type", None)
-            if record_type is not None:
-                record_type_lower = str(record_type).lower()
-                if record_type_lower in ("sms_2dm", "2dm"):
-                    return cls.read_from_2dm(
-                        filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
-                    )
-                elif record_type_lower in ("fort14", "adcirc", "adcirc_grd"):
-                    return cls.read_from_fort14(
-                        filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
-                    )
-                else:
-                    # Unknown type: warn and fall back to fort14 reader
-                    warnings.warn(
-                        f"Unrecognised mesh type '{record_type}', falling back to ADCIRC reader.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                    return cls.read_from_fort14(
-                        filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
-                    )
-            else:
-                # No type: default to fort14 reader
-                return cls.read_from_fort14(
-                    filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
+            if record_type is None:
+                record_type = getattr(record, "format", None)
+            kind = "adcirc" if record_type is None else str(record_type).lower()
+            if kind not in ("sms_2dm", "2dm", "fort14", "adcirc", "adcirc_grd"):
+                warnings.warn(
+                    f"Unrecognised mesh type '{record_type}', falling back to ADCIRC reader.",
+                    UserWarning,
+                    stacklevel=2,
                 )
+            reader = cls.read_from_2dm if kind in ("sms_2dm", "2dm") else cls.read_from_fort14
+            return reader(filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies)
 
         # Fall through to duck-typed path (connectivity + points attributes)
         name = getattr(record, "grid_name", None)
