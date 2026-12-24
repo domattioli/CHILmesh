@@ -1,8 +1,6 @@
 """ADCIRC fort.13 (nodal attributes) file I/O for CHILmesh.
 
-Supports reading and writing ADCIRC fort.13 nodal attribute files with
-round-trip fidelity. Node IDs in fort.13 are 1-based; internally CHILmesh
-uses 0-based indexing.
+Node IDs in a fort.13 are 1-based; in CHILmesh they are 0-based.
 """
 from __future__ import annotations
 
@@ -115,7 +113,7 @@ def _parse_f13_data_row(line: str, attr: NodalAttribute, num_nodes: int, where: 
     """Parse one nondefault row into ``(0-based node id, values)``.
 
     The node id must be an integer; integer-valued float forms (``3.0``) are
-    accepted, ``1.9`` is not. ``where`` prefixes that error, e.g. ``"f.13 line 9: "`` (#364).
+    accepted, ``1.9`` is not. ``where`` prefixes that error, e.g. ``"f.13 line 9: "``.
     """
     tokens = line.split()
     if len(tokens) != 1 + attr.values_per_node:
@@ -147,7 +145,7 @@ def _parse_f13_data_block(
     """Parse one attribute data block into the matching attribute.
 
     ``path`` and ``linenos`` (file line number of each entry of ``lines``) let
-    a bad node id name the file and line (#364).
+    a bad node id name the file and line.
 
     Returns the index of the first line after the block.
     """
@@ -195,7 +193,7 @@ def read_fort13(filename: str | Path) -> Fort13:
     Raises:
         Fort13ParseError: If file is malformed, or a node id is not an integer
             (``1.9``; integer-valued forms such as ``3.0`` are accepted). The
-            message names the file and line. (#364)
+            message names the file and line.
     """
     filename = Path(filename)
     with open(filename, 'r', encoding='utf-8') as f:

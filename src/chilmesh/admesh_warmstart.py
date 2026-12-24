@@ -1,33 +1,8 @@
 """
-ADMESH Warm-Start Truss Optimizer Adapter
+Optimize an existing triangulation with ADMESH's distmesh truss algorithm.
 
-This module implements a warm-start wrapper around ADMESH's distmesh truss algorithm,
-enabling optimization of existing triangulations while preserving boundary points bit-exactly.
-
-**Functional Requirements** (FR-001a, FR-001b, FR-002 through FR-018):
-- Two layered entry points: array form (FR-001a) and CHILmesh wrapper (FR-001b)
-- Deterministic boundary identification (FR-002)
-- Boundary pinning via pfix mechanism (FR-003)
-- Warm-start initialization from existing points (FR-004)
-- Pre-truss validation: SDF, triangle-only, positive areas (FR-005-007)
-- Bit-exact boundary preservation (FR-008)
-- RNG seed control for determinism (FR-009)
-- Input immutability (FR-010)
-- Non-degradation graceful fallback (FR-011)
-- 4-row demo restructure (FR-012)
-- Fail-loud demo assertions (FR-013)
-- ADMESH import fallback (FR-014)
-- ADMESH version pinning to 05bc68f (FR-015)
-- Input-source agnosticism (FR-016)
-- Domain agnosticism (FR-017)
-- Extensibility examples (FR-018)
-
-See also:
-- contracts/api-contract.md: Function signatures, validation order, error catalog
-- contracts/visualization-output.md: 4-row demo structure and assertions
-- data-model.md: Runtime entities and state transitions
-- quickstart.md: Worked examples for extensibility contract
-- research.md: Design rationale and cross-repo tracking (ADMESH-A, B, C)
+Boundary points are kept bit-exactly. Use :func:`optimize_with_admesh_truss` for
+a CHILmesh and :func:`optimize_with_admesh_truss_arrays` for plain arrays.
 """
 from __future__ import annotations
 
@@ -52,10 +27,9 @@ def distmesh1d(
 ) -> np.ndarray:
     """Relax nodes along a piecewise-linear curve to a target edge-length field.
 
-    1D analogue of distmesh: each node moves along the curve under symmetric
-    spring forces from its two neighboring edges. Spring rest length at edge
-    midpoint = h_fn(midpoint_xy). Node count is preserved; the underlying curve
-    geometry (segments) is preserved (nodes only slide along it).
+    1D analogue of distmesh: each node slides along the curve under spring
+    forces from its two neighboring edges. The rest length of an edge is h_fn
+    at its midpoint. The node count and the curve do not change.
 
     Parameters
     ----------
@@ -156,11 +130,6 @@ def _infer_boundary_from_triangles(triangles: np.ndarray) -> np.ndarray:
     -------
     boundary_indices : (B,) ndarray of int
         Unique boundary vertex indices, sorted deterministically via np.unique.
-
-    Notes
-    -----
-    This uses a hash-based edge counting approach for O(M) time complexity
-    and deterministic ordering (per FR-007, T005).
     """
     edges = np.vstack([
         triangles[:, [0, 1]],
@@ -278,7 +247,7 @@ def _validate_input(
     """
     Validate input and return normalized boundary indices and bbox.
 
-    Validation order (deterministic, per contracts/api-contract.md):
+    Validation order:
     1. V_TRI: Triangle-only check
     2. V_AREA: Positive signed area check
     3. Infer boundary_indices if None
@@ -433,14 +402,11 @@ def optimize_with_admesh_truss_arrays(
     Optimize an existing triangulation using ADMESH's distmesh truss algorithm,
     preserving boundary points bit-exactly.
 
-    This is the low-level, source-agnostic entry point. It accepts raw numpy arrays
-    and returns optimized (points, triangles) with no dependency on CHILmesh.
 
     Parameters
     ----------
     points : (N, 2) or (N, 3) ndarray
-        Vertex coordinates. Z column (if present) is preserved as zero in the
-        output but never used by the truss.
+        Vertex coordinates. A Z column is ignored; the output has x and y only.
     triangles : (M, 3) ndarray of int
         Triangle vertex indices. Quad / mixed-element inputs raise NotImplementedError.
     sdf : callable
@@ -454,22 +420,38 @@ def optimize_with_admesh_truss_arrays(
         Target edge length. If None, computed as the mean input edge length.
     bbox : (xmin, ymin, xmax, ymax) or None
         Bounding box. If None, inferred from input points with 5% margin.
-    dptol, ttol, Fscale, deltat, geps_factor, niter, seed : truss-loop tunables
-        Forwarded verbatim to the vendored distmesh2d_warmstart. See research.md R3
-        for descriptions.
+    dptol : float
+        Stop when interior nodes move less than this tolerance (default 1e-3).
+    ttol : float
+        Relative node movement that triggers a new triangulation (default 0.1).
+    Fscale : float
+        Internal pressure factor, > 1 (default 1.2).
+    deltat : float
+        Euler time step (default 0.2).
+    geps_factor : float
+        Boundary tolerance as a fraction of h0 (default 1e-3).
+    niter : int
+        Maximum iterations (default 500).
+    seed : int
+        RNG seed (default 0).
+    track_best_quality : bool
+        If True (default), return the best mesh found, not the last one.
+    quality_drop_threshold : float
+        Stop when quality drops by more than this fraction from its peak
+        (default 0.10).
     sdf_tolerance : float
         Tolerance for boundary-on-SDF check (default 1e-6).
     enforce_non_degradation : bool
-        If True (default), output median quality < input median quality causes
-        the input to be returned unchanged plus a RuntimeWarning. If False,
-        always return the truss-loop output regardless of quality.
+        If True (default), the input is returned, with a RuntimeWarning, when
+        the output has a lower median quality.
 
     Returns
     -------
     points_out : (Nout, 2) ndarray
         Optimized vertex coordinates. Boundary points (the ones at indices
         `boundary_indices` in the input) appear at indices 0..B-1 of the output
-        in the same order, byte-equal to the input boundary subset.
+        in the same order, byte-equal to the input boundary subset. When the
+        input is returned, the points keep the input order.
     triangles_out : (Mout, 3) ndarray of int
         Final triangulation from the truss loop's last Delaunay rebuild.
 
@@ -482,8 +464,6 @@ def optimize_with_admesh_truss_arrays(
         - Boundary points fail the SDF-zero-set check (|sdf(p)| >= sdf_tolerance).
         - Input points fall outside the supplied/inferred bbox.
         - Triangles cross the date line or lie at a pole.
-    ImportError
-        If ADMESH cannot be imported.
     RuntimeWarning (emitted, not raised)
         - Truss loop hit niter cap without convergence (returns best-so-far).
         - Output quality regressed and enforce_non_degradation=True (returns input).
@@ -571,36 +551,27 @@ def optimize_with_admesh_truss(
     **kwargs,
 ) -> CHILmesh:
     """
-    CHILmesh-native wrapper around `optimize_with_admesh_truss_arrays`.
-
-    Extracts (points, triangles, boundary_indices) from `mesh`, calls the
-    array form, and rewraps the result in a fresh CHILmesh.
-
-    All kwargs are forwarded to the array form. See `optimize_with_admesh_truss_arrays`
-    for the full parameter list and behavior.
+    Optimize a CHILmesh with `optimize_with_admesh_truss_arrays`.
 
     Parameters
     ----------
     mesh : CHILmesh
-        Input mesh. Must be triangle-only. Must have a non-empty boundary
-        (i.e., be an open / non-closed manifold).
+        Input mesh. Must be triangle-only and have a boundary.
     sdf, size_fn, **kwargs
         See `optimize_with_admesh_truss_arrays`.
 
     Returns
     -------
     CHILmesh
-        Fresh CHILmesh instance. Adjacencies and layers are recomputed from
-        scratch. Depths are interpolated from the input mesh, and boundary
-        segments keep their nodes under the new vertex ids. The input mesh is not modified.
+        New mesh with its own adjacencies and layers. Depths are interpolated
+        from the input mesh, and boundary segments keep their nodes under the
+        new vertex ids. The input mesh is not modified.
 
     Raises
     ------
     All exceptions from `optimize_with_admesh_truss_arrays`, plus:
     NotImplementedError
-        If `mesh` is mixed-element (has both triangles and quads). The error
-        message says "high-level wrapper requires triangle-only CHILmesh; use
-        the array form with manual filtering for mixed meshes".
+        If the element table of `mesh` has 4 columns.
     """
     # T019: Check triangle-only (FR-001b, FR-006)
     if mesh.connectivity_list.shape[1] != 3:

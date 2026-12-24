@@ -14,11 +14,7 @@ from .. import chilplotting as _cp
 
 
 class CHILmeshPlotMixin:
-    """Mixin providing fast, vectorized plotting for CHILmesh objects.
-
-    All methods delegate to :mod:`chilmesh.chilplotting`; see that module for
-    the generator-agnostic array primitives (``plot_mesh``, ``plot_filled``, …).
-    """
+    """Plot methods of a CHILmesh. They call :mod:`chilmesh.chilplotting`."""
 
     def axis_chilmesh(self, ax: Optional[plt.Axes] = None) -> plt.Axes:
         """Configure axes with equal aspect and mesh-fitted limits."""
@@ -40,7 +36,7 @@ class CHILmeshPlotMixin:
 
     def plot_edge(self, edge_ids=None, color='g', linewidth=2.5,
                   linestyle='-', ax=None) -> Tuple[plt.Figure, plt.Axes]:
-        """Plot edges using a single vectorized LineCollection call."""
+        """Plot edges."""
         return _cp.plot_edge(self, edge_ids=edge_ids, color=color,
                              linewidth=linewidth, linestyle=linestyle, ax=ax)
 

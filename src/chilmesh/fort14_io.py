@@ -1,16 +1,11 @@
-"""ADCIRC fort.14 (mesh) byte-faithful I/O for CHILmesh.
+"""Lossless reader and writer for ADCIRC fort.14 mesh files.
 
-``CHILmesh.read_from_fort14`` is lossy by design for identity-preserving
-consumers: it numbers nodes and elements by position (file ids that are not
-1..N in order are kept beside the mesh), normalizes element **winding** to CCW in the constructor, and **pads**
-mixed tri/quad connectivity to 4 columns. This module is the faithful
-counterpart — it preserves id columns, original winding, true per-element
-arity (no padding), and the full NOPE/NBOU boundary block including
-barrier/weir columns — so a downstream identity/registry layer (Valence #214)
-can re-derive byte-identical digests. The CCW-normalizing ``CHILmesh``
-constructor is left untouched.
-
-Additive module on the ``fort13_io`` / ``fort15_io`` precedent.
+``CHILmesh.read_from_fort14`` numbers nodes and elements by position (file ids
+that are not 1..N in order are kept beside the mesh), turns elements
+counter-clockwise, and pads mixed tri/quad connectivity to 4 columns. The
+``*_raw`` functions here keep the id columns, the winding, the number of nodes
+of each element, and the full NOPE/NBOU boundary block with its barrier and
+weir columns.
 """
 from __future__ import annotations
 
@@ -33,7 +28,7 @@ class Fort14ParseError(ValueError):
 
 
 class LenientParseWarning(UserWarning):
-    """A ``strict=False`` read accepted malformed values (#364).
+    """A ``strict=False`` read accepted malformed values.
 
     Emitted once per read, after a successful parse, when the lenient reader
     padded a short element row or truncated a fractional id. A clean file read
@@ -42,7 +37,7 @@ class LenientParseWarning(UserWarning):
 
 
 class TruncatedBoundaryWarning(UserWarning):
-    """A fort.14 boundary block ends before the rows its header declares (#364).
+    """A fort.14 boundary block ends before the rows its header declares.
 
     With ``strict=False`` both readers emit it when the file ends inside the
     NOPE/NBOU block: fewer segments than NOPE or NBOU declares, or fewer node
@@ -54,7 +49,7 @@ class TruncatedBoundaryWarning(UserWarning):
 
 
 def _int_token(tok, what, notes=None, ctx="", lead=""):
-    """Integer value of the file token ``tok`` (#364).
+    """Integer value of the file token ``tok``.
 
     A token is an integer when ``int(tok)`` works, or when ``float(tok)`` works
     and is integer-valued, so ``3``, ``+3``, ``3.0`` and ``1e0`` pass while
@@ -62,8 +57,8 @@ def _int_token(tok, what, notes=None, ctx="", lead=""):
 
     With ``notes=None`` (strict) a bad token raises ``ValueError``
     ``"{ctx}non-integer {what} {tok!r}"``. With a ``notes`` list (lenient) the
-    old expression ``int(float(tok))`` runs, so a fractional token truncates
-    and ``nan``/``inf`` raise as they did before; each truncation appends
+    expression ``int(float(tok))`` runs, so a fractional token truncates
+    and ``nan``/``inf`` raise; each truncation appends
     ``"{lead}{ctx}non-integer {what} {tok!r}"`` to ``notes``.
     """
     try:
@@ -100,7 +95,7 @@ def _warn_lenient(fmt, notes, stacklevel) -> None:
 
 
 def _boundary_tokens(line) -> list:
-    """Tokens of a NOPE/NBOU row, without a trailing ``!`` comment (#346).
+    """Tokens of a NOPE/NBOU row, without a trailing ``!`` comment.
 
     The comment may touch the last token: ``75!c`` gives ``["75"]``.
     """
@@ -108,7 +103,7 @@ def _boundary_tokens(line) -> list:
 
 
 def _boundary_int(lines, i, what) -> tuple:
-    """Leading integer of boundary row ``lines[i]``; returns ``(value, tokens)`` (#346).
+    """Leading integer of boundary row ``lines[i]``; returns ``(value, tokens)``.
 
     Raises ``IndexError`` when the file has ended (only blank lines remain) and
     ``ValueError`` naming the 1-based line when the row holds no integer.
@@ -148,7 +143,7 @@ def _bare_header_is_node_row(lines, spans, first, stop) -> bool:
 
 
 def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError, lenient=False) -> None:
-    """Check the counts of the NOPE/NBOU block at line index ``i`` (#346, #364).
+    """Check the counts of the NOPE/NBOU block at line index ``i``.
 
     The fort.14 and gr3 readers call this before they parse the block, so that
     all of them follow the same rules:
@@ -295,14 +290,14 @@ def _lead_int(tokens, idx, notes=None):
     """IBTYPE-style integer from ``tokens[idx]``, or None.
 
     Shared by ``read_fort14_raw`` and ``CHILmesh.read_from_fort14`` so both
-    agree (#334). A token that starts with a non-numeric character (``!``,
+    agree. A token that starts with a non-numeric character (``!``,
     ``=``, a letter) is a trailing comment: None. A numeric-looking token
     parses as an integer, accepting integer-valued float form (``0.0``,
     ``1.0e0``). The callers strip ``!`` comments first, so ``0!c`` in a file
-    reads as 0 (#346). A numeric-looking token that is not an integer (``2x``,
+    reads as 0. A numeric-looking token that is not an integer (``2x``,
     ``1.9``, ``inf``) warns and reads as None. With a ``notes`` list
     (``strict=False``) a fractional token truncates instead (``1.9`` reads 1)
-    and is recorded in ``notes``. (#364)
+    and is recorded in ``notes``.
     """
     if idx >= len(tokens):
         return None
@@ -320,21 +315,20 @@ def _lead_int(tokens, idx, notes=None):
 
 @dataclass
 class OpenBoundary:
-    """An ADCIRC NOPE open-boundary segment (faithful)."""
+    """An ADCIRC NOPE open-boundary segment."""
     nodes: list                     # NBDV node ids, as written (1-based)
     ibtype: Optional[int] = None    # IBTYPEE (usually absent)
 
 
 @dataclass
 class FlowBoundary:
-    """An ADCIRC NBOU flow/land-boundary segment (faithful).
+    """An ADCIRC NBOU flow/land-boundary segment.
 
     ``nodes`` is always the primary node column (NBVV). For internal-barrier
     ibtypes, ``back_nodes`` is the paired node (IBCONN) and ``heights`` the
     crest height; ``coeffs`` holds the remaining per-node coefficient columns.
-    ``node_extra`` retains the raw trailing tokens per node verbatim so the
-    segment round-trips losslessly regardless of ibtype. The writer uses the
-    other three fields only when it is empty.
+    ``node_extra`` keeps the trailing tokens of each node row as text. The
+    writer uses the other three fields only when it is empty.
     """
     ibtype: Optional[int]
     nodes: list
@@ -346,7 +340,7 @@ class FlowBoundary:
 
 @dataclass
 class Fort14ReportEntry:
-    """One finding of an opt-in fort.14 field report (#311).
+    """One finding of a fort.14 field report.
 
     ``status`` is ``"missing"`` (the file lacks a field the format defines and
     the field stays missing), ``"defaulted"`` (a default value is filled in) or
@@ -363,7 +357,7 @@ class Fort14ReportEntry:
 
 @dataclass
 class Fort14Report:
-    """Opt-in field report for a fort.14 read (#311).
+    """Field report for a fort.14 read or write.
 
     Entries are ordered with ``IBTYPEE`` first, then by block order in the
     file. An empty ``entries`` list means nothing was missing, defaulted or
@@ -381,7 +375,7 @@ class Fort14Report:
 
 @dataclass
 class Fort14Raw:
-    """Faithful in-memory record of an ADCIRC fort.14 file."""
+    """Contents of an ADCIRC fort.14 file, as :func:`read_fort14_raw` returns them."""
     grid_name: str
     n_nodes: int
     n_elems: int
@@ -485,8 +479,7 @@ def _read_element_rows(lines: list, i: int, n_elems: int, path, notes=None) -> t
 def _parse_open_segment(lines: list, cur: _Cursor, notes=None) -> OpenBoundary:
     """Parse one NOPE segment: a header row then NVDLL node rows.
 
-    Stops early (without error) if the file ends mid-segment, mirroring the
-    tolerant legacy behaviour.
+    Stops early (without error) if the file ends mid-segment.
     """
     parts = _boundary_tokens(lines[cur.i]); cur.i += 1
     nvdll = int(parts[0])
@@ -654,7 +647,7 @@ def _truncation_entries(lines: list, raw: Fort14Raw) -> list:
 
 
 def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort14Report:
-    """Build the field report for a parsed file (#311).
+    """Build the field report for a parsed file.
 
     ``mesh_level=True`` adds the entries for data that ``CHILmesh.read_from_fort14``
     discards (id columns, flow-boundary extra columns) on top of the raw ones.
@@ -730,37 +723,34 @@ def read_fort14_raw(filename, parse_boundaries: bool = True, report: bool = Fals
     Parameters:
         filename: path to the fort.14 file.
         parse_boundaries: if False, skip the boundary block and return empty
-            ``open_boundaries`` / ``flow_boundaries``. Default True preserves
-            all boundary data for byte-faithful I/O.
+            ``open_boundaries`` / ``flow_boundaries``. Default True.
         strict: if True (default), a count or id that is not an integer raises
             :class:`Fort14ParseError`. Integer-valued float forms (``3.0``,
-            ``1e0``) are accepted. If False, such a token is truncated as
-            before (``1.9`` reads 1) and one :class:`LenientParseWarning`
+            ``1e0``) are accepted. If False, such a token is truncated
+            (``1.9`` reads 1) and one :class:`LenientParseWarning`
             names the first of them. A short element row raises in both modes.
             So does a node row without a depth beside rows that have one; if no
             row has a depth, 0.0 is used with a ``UserWarning``.
             A fractional IBTYPEE or IBTYPE token reads as ``None`` with a
-            ``UserWarning`` when strict. (#364)
+            ``UserWarning`` when strict.
 
     Raises:
         Fort14ParseError: on a malformed header, node/element block, or
             boundary block, on a file that ends inside a table, a negative
             count, a node row where a segment header must stand, on a short
             element row, and (``strict=True``) on a
-            non-integer count or id. A legacy mesh with no boundary block is
+            non-integer count or id. A mesh with no boundary block is
             accepted (empty ``open_boundaries`` / ``flow_boundaries``).
 
     ``report`` (default False): when True, ``Fort14Raw.report`` holds a
     :class:`Fort14Report` listing missing, defaulted and dropped fields per
-    block, ``IBTYPEE`` first. When False the attribute is ``None`` and the
-    result is unchanged. (#311)
+    block, ``IBTYPEE`` first. When False the attribute is ``None``.
 
     Note:
         Text after the boundary lists is allowed but not kept; rows of numbers
-        there, such as ADCIRC's generic boundaries, warn. ``boundaries_present`` is ``True`` only when a NOPE/NBOU block was
-        physically parsed, distinguishing a present-but-empty (0/0) boundary
-        section from an absent one (#259). It stays ``False`` when
-        ``parse_boundaries=False`` (the block was skipped, not inspected).
+        there, such as ADCIRC's generic boundaries, warn. ``boundaries_present``
+        is ``True`` when a NOPE/NBOU block was parsed, also an empty (0/0) one.
+        It stays ``False`` with ``parse_boundaries=False``.
     """
     path = Path(filename)
     notes = None if strict else []
@@ -845,9 +835,9 @@ def _flow_node_columns(b: FlowBoundary, k: int) -> list:
 def write_fort14_raw(raw: Fort14Raw, filename) -> bool:
     """Write a :class:`Fort14Raw` back to ADCIRC fort.14 format.
 
-    Node/element id columns, winding, and arity are emitted as stored; flow
-    boundary node lines are reproduced from ``node_extra`` (raw tokens), so a
-    record obtained from :func:`read_fort14_raw` round-trips losslessly. For a
+    Ids, winding, and nodes per element are written as stored. Flow boundary
+    node lines come from ``node_extra``, so a record from
+    :func:`read_fort14_raw` loses nothing. For a
     :class:`FlowBoundary` with an empty ``node_extra`` they are written from
     ``back_nodes``, ``heights`` and ``coeffs``. After a change to these fields
     of a boundary that was read from a file, set ``node_extra = []``.

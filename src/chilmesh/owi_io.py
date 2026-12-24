@@ -1,4 +1,4 @@
-"""Oceanweather (OWI) WIN/PRE grid files: ADCIRC fort.221 and fort.222 (spec 005 US7).
+"""Oceanweather (OWI) WIN/PRE grid files: ADCIRC fort.221 and fort.222.
 
 fort.221 holds pressure and fort.222 holds wind. Each snapshot has one header
 line followed by ``ilat * ilon`` values in ``F10.4``, eight per line, with
@@ -71,8 +71,6 @@ def read_owi(path) -> List[OWISnapshot]:
     >>> snaps = read_owi(p)
     >>> snaps[0].values.shape
     (2, 3)
-
-    Tested by: tests/test_owi.py::test_wind_u_v_blocks.
     """
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         lines = f.read().split("\n")
@@ -135,8 +133,6 @@ def write_owi(snapshots: List[OWISnapshot], path) -> None:
     >>> write_owi([wind], p)
     >>> read_owi(p)[0].u.tolist()
     [[1.0, 1.0]]
-
-    Tested by: tests/test_owi.py::test_round_trip.
     """
     if not snapshots:
         raise ValueError("no snapshots to write")

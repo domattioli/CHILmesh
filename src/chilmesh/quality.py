@@ -1,9 +1,4 @@
-"""Standalone element quality computation without mesh object construction.
-
-This module provides raw-array functions to compute per-element quality metrics
-without requiring a full CHILmesh object. Useful for quality assessment of
-element arrays before mesh construction or in standalone analysis.
-"""
+"""Element quality, Courant number and CFL checks on plain arrays, without a CHILmesh object."""
 from __future__ import annotations
 
 import numpy as np
@@ -255,10 +250,6 @@ def element_quality(
 ) -> np.ndarray:
     """Compute per-element quality scores without constructing a CHILmesh object.
 
-    Computes quality metrics for triangular and quadrilateral elements given
-    vertex coordinates and connectivity. Handles mixed tri/quad meshes with
-    variable-length connectivity rows.
-
     Parameters
     ----------
     verts : np.ndarray
@@ -279,13 +270,14 @@ def element_quality(
         - 'min_angle': Minimum interior angle (radians).
         - 'max_angle': Maximum interior angle (radians).
         - 'skew', 'skewness', 'angular_skewness', 'angular skewness': Angular deviation metric.
-          Both underscore and space variants accepted. Range [0, 1].
-          1 = ideal angles (60° for tri, 90° for quad), 0 = degenerate.
+          Range [0, 1]. 1 = ideal angles (60° for tri, 90° for quad), 0 = degenerate.
+        - 'equiangle_skewness', 'equiangle skewness', 'eas': The opposite scale,
+          0 = ideal angles, 1 = degenerate.
 
     Returns
     -------
     np.ndarray
-        Quality scores, shape (n_elems,). One value per element.
+        Quality scores, shape (n_elems,).
 
     Raises
     ------
@@ -305,7 +297,7 @@ def element_quality(
     not a plane mesh, and a ``UserWarning`` says so. Elements at a pole have no
     right value and give a ``UserWarning``.
 
-    Quad angle convention (#260, #275). Quad interior angles come from an
+    Quad angle convention. Quad interior angles come from an
     unsigned ``arccos`` of the two edge directions at each corner, so every
     angle lies in [0, 180] degrees. Consequently:
 
@@ -313,13 +305,9 @@ def element_quality(
       the four unsigned interior angles. A concave quad's reflex angle
       theta > 180 degrees is therefore reported as ``360 - theta``.
     - For a concave or degenerate quad the unsigned angles sum to less than
-      360 degrees. The ``<= 359.99`` check on that sum then makes
-      ``equiangle_skewness`` return 1.0 (the worst value) and ``skew``
-      return 0.0 (the worst value) instead of a max/min-angle formula.
-      Example: nodes (0, 0), (2, 0), (0.8, 0.5), (0, 2) give
-      ``equiangle_skewness`` 1.0, where a plain max/min-angle formula on the
-      same unsigned angles would give about 0.749. This rule is intentional
-      and kept stable across releases: 1.0 is the "bad element" signal.
+      360 degrees. When the sum is ``<= 359.99``, ``equiangle_skewness`` is 1.0
+      and ``skew`` is 0.0, the worst values. Example: nodes (0, 0), (2, 0),
+      (0.8, 0.5), (0, 2) give ``equiangle_skewness`` 1.0.
 
     Examples
     --------

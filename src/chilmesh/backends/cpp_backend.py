@@ -1,7 +1,6 @@
 """C++ half-edge backend for CHILmesh.
 
-This module wraps the compiled chilmesh_cpp extension (pybind11/C++17).
-It provides the same logical interface as the Rust backend wrapper.
+Wraps the compiled chilmesh_cpp extension.
 
 Usage::
 
@@ -36,7 +35,7 @@ def _require_cpp() -> None:
 
 
 def fast_init(points: np.ndarray, connectivity: np.ndarray) -> Any:
-    """Build half-edge mesh without adjacency or skeletonization.
+    """Build a half-edge mesh without adjacency or layers.
 
     Parameters
     ----------
@@ -57,7 +56,7 @@ def fast_init(points: np.ndarray, connectivity: np.ndarray) -> Any:
 
 
 def full_init(points: np.ndarray, connectivity: np.ndarray) -> Any:
-    """Build half-edge mesh with adjacency and skeletonization.
+    """Build a half-edge mesh with adjacency and layers.
 
     Parameters
     ----------

@@ -1,10 +1,10 @@
-"""Best-track fort.22 reader and writer for ADCIRC NWS 8 and NWS 20 (spec 005 US7).
+"""Best-track fort.22 reader and writer for ADCIRC NWS 8 and NWS 20.
 
 A best-track fort.22 is an ATCF b-deck: comma separated columns, one record
 per line, several records per time (one per wind-radius threshold). Only the
 columns CHILmesh interprets are typed; every other column is kept as text in
 record order and written back unchanged, so the writer needs no per-version
-column list (NWS 20 simply has more untyped columns than NWS 8).
+column list (NWS 20 has more untyped columns than NWS 8).
 """
 from __future__ import annotations
 
@@ -132,8 +132,6 @@ def read_fort22_besttrack(path, nws: int = 8) -> StormTrack:
     >>> track = read_fort22_besttrack(p)
     >>> track.records[0].vmax, track.records[0].lon
     (45.0, -59.0)
-
-    Tested by: tests/test_fort22.py::test_typed_fields_from_real_atcf_file.
     """
     _check_nws(nws)
     records = []
@@ -165,8 +163,6 @@ def write_fort22_besttrack(track: StormTrack, path, nws: int = 8) -> None:
     >>> write_fort22_besttrack(track, os.path.join(d, "fort.22"), nws=8)
     >>> read_fort22_besttrack(os.path.join(d, "fort.22")).records[0].pmin
     1006.0
-
-    Tested by: tests/test_fort22.py::test_round_trip_real_file.
     """
     _check_nws(nws)
     lines = []

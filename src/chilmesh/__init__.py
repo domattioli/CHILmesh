@@ -1,21 +1,17 @@
-"""CHILmesh — 2D mesh library for hydrodynamic domains.
+"""CHILmesh: 2D mesh library for hydrodynamic domains.
 
 Primary import:
     from chilmesh import Mesh
     mesh = Mesh.read_from_fort14('mesh.14')
 
-Backend selection (C++ / Rust / Python) is automatic; introspect with
-``chilmesh.backend_info()`` and force a specific backend via the
-``CHILMESH_BACKEND`` environment variable.
+``CHILmesh`` is an alias of ``Mesh``.
 
-The legacy name ``CHILmesh`` is kept as an alias of ``Mesh`` for backward
-compatibility with code that imported the class directly.
+The C++ backend is used when it is installed, else Python.
+``chilmesh.backend_info()`` shows the choice; set the ``CHILMESH_BACKEND``
+environment variable to ``cpp`` or ``python`` to change it.
 
-Lazy loading (#255): the heavy mesh/plotting/geometry surface (which pulls in
-numpy + matplotlib) is loaded on first attribute access via PEP 562
-``__getattr__``. Only the stdlib-pure ``fort14_io`` names are imported eagerly,
-so lightweight consumers can ``from chilmesh import read_fort14_raw`` without
-dragging in numpy or matplotlib.
+Names load on first use, so ``from chilmesh import read_fort14_raw`` does not
+import numpy or matplotlib.
 """
 from __future__ import annotations
 

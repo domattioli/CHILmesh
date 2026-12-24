@@ -1,10 +1,8 @@
-"""Geodesic and planar geometry helpers (CRS-aware edge length).
+"""Geodesic and planar geometry functions on plain arrays.
 
-Raw-array functions independent of mesh object construction, mirroring the
-style of :mod:`chilmesh.quality`. The CRS is caller-declared ("cartesian"
-projected planar units vs "spherical" lon/lat degrees) — for ADCIRC inputs it
-can be resolved from fort.15 ICS (1=cartesian, 2=spherical), see
-:class:`chilmesh.fort15_io.Fort15`.
+The caller names the CRS: "cartesian" for projected planar units, "spherical"
+for lon/lat degrees. For ADCIRC inputs, fort.15 ICS gives it (1=cartesian,
+2=spherical), see :class:`chilmesh.fort15_io.Fort15`.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Element coloring over node-sharing adjacency (spec 005 US2)."""
+"""Element coloring over node-sharing adjacency."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -50,8 +50,6 @@ def color_elements(mesh) -> ElementColoring:
         >>> c = color_elements(mesh)
         >>> check_coloring(mesh, c)
         True
-
-    Tested by: tests/test_coloring.py::test_mixed_mesh, ::test_deterministic, ::test_all_bundled_meshes.
     """
     n = mesh.n_elems
     if "Vert2Elem" not in mesh.adjacencies:
@@ -78,8 +76,6 @@ def check_coloring(mesh, colors) -> bool:
         True
         >>> check_coloring(mesh, [0] * mesh.n_elems)
         False
-
-    Tested by: tests/test_coloring.py::test_check_coloring_detects_bad.
     """
     c = colors.colors if isinstance(colors, ElementColoring) else np.asarray(colors)
     if len(c) != mesh.n_elems:
