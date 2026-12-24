@@ -113,7 +113,7 @@ def _fair(args):
         from .w2.run import run_fair_campaign
         try:
             rows = run_fair_campaign(manifest, prepared['identities'], prepared['references'], prepared['commands'], out,
-                                     conversions=prepared.get('conversions'))
+                                     conversions=prepared.get('conversions'), keep_rows=False)
         except (campaign.CampaignError, KeyError, OSError, ValueError) as exc:
             if not (out/'evidence'/'campaign.json').exists():
                 campaign.finalize_unstarted_campaign(manifest,out,'preparation/preflight: '+str(exc))

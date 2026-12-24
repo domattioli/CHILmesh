@@ -6,7 +6,7 @@ import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
 from ._compact_tables import CompactSetDict, row_reader
-from ._deleted_rows import live_connectivity
+from ._deleted_rows import live_connectivity, live_mask
 from ._progress import track as _track
 from .fort14_io import (
     Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
@@ -1050,6 +1050,20 @@ class CHILmesh(CHILmeshPlotMixin):
         self._reach_index = None          # built on the first find_element fallback query
         self._spatial_dirty = False
 
+    def _live_centroids(self) -> tuple:
+        """Centroid KD-tree without deleted elements, and its element ids (None = all)."""
+        tree = self._centroid_tree
+        cached = getattr(self, '_live_tree', None)
+        if cached is None or cached[0] is not tree:
+            keep = live_mask(self.connectivity_list)
+            if keep.all():
+                cached = (tree, tree, None)
+            else:
+                ids = np.flatnonzero(keep)
+                cached = (tree, cKDTree(np.asarray(tree.data)[ids]), ids)
+            self._live_tree = cached
+        return cached[1:]
+
     def _invalidate_spatial_indices(self) -> None:
         """Mark the KD-trees and cached centroids stale; the next spatial query rebuilds them."""
         self._spatial_dirty = True
@@ -1230,8 +1244,9 @@ class CHILmesh(CHILmeshPlotMixin):
             raise ValueError(f"radius must be >= 0, got {radius}")
         self._ensure_spatial_indices()
         point = np.asarray(point)
-        elem_ids = self._centroid_tree.query_ball_point(point, radius)
-        return np.array(elem_ids, dtype=int)
+        tree, ids = self._live_centroids()
+        elem_ids = np.array(tree.query_ball_point(point, radius), dtype=int)
+        return elem_ids if ids is None else ids[elem_ids]
 
     def nearest_vertices(self, point: np.ndarray, k: int = 1) -> np.ndarray:
         """
@@ -1272,14 +1287,16 @@ class CHILmesh(CHILmeshPlotMixin):
             >>> elems = mesh.nearest_elements(np.array([0.5, 0.5]), k=5)
         """
         point = np.asarray(point)
-        k = min(k, self.n_elems)
-        if k <= 0:
+        if min(k, self.n_elems) <= 0:
             return np.array([], dtype=int)
         self._ensure_spatial_indices()
-        _, elem_ids = self._centroid_tree.query(point, k=k)
-        if k == 1:
-            return np.array([elem_ids], dtype=int)
-        return np.array(elem_ids, dtype=int)
+        tree, ids = self._live_centroids()
+        k = min(k, tree.n)
+        if k <= 0:
+            return np.array([], dtype=int)
+        _, elem_ids = tree.query(point, k=k)
+        elem_ids = np.atleast_1d(np.asarray(elem_ids, dtype=int))
+        return elem_ids if ids is None else ids[elem_ids]
 
     def _resolve_seed_nodes(self, seed_boundary_kinds: Opt[List[str]], seed_ibtypes: Opt[List[int]]) -> Opt[np.ndarray]:
         """Return the union of node arrays from boundary segments matching the filter (#129).
@@ -1601,7 +1618,7 @@ class CHILmesh(CHILmeshPlotMixin):
         A quad is scored on all four vertices, as ``chilmesh.element_quality``
         does: ``aspect_ratio`` is the lower value of triangles (v0, v1, v2) and
         (v0, v2, v3); the angle metrics use the four corner angles, each in
-        [0, pi]. Before 1.10.0 a quad was scored as the triangle (v0, v1, v2). (#344)
+        [0, pi]. Before 2.0.0 a quad was scored as the triangle (v0, v1, v2). (#344)
 
         Parameters:
             metric: Quality metric to compute. One of 'aspect_ratio', 'min_angle', 'max_angle'.
@@ -1609,7 +1626,8 @@ class CHILmesh(CHILmeshPlotMixin):
                 If None, all elements are evaluated.
 
         Returns:
-            Array of quality values, one per element.
+            Array of quality values, one per element. The value of a deleted
+            element (a row of -1) has no meaning; leave it out with ``elem_ids``.
 
         Raises:
             ValueError: If metric is unknown.
@@ -2769,6 +2787,10 @@ class CHILmesh(CHILmeshPlotMixin):
         n = self.n_verts
 
         tri_indices, quad_indices = self._detect_element_types()
+        live = live_mask(self.connectivity_list)
+        tri_indices = np.asarray(tri_indices, dtype=int)
+        quad_indices = np.asarray(quad_indices, dtype=int)
+        tri_indices, quad_indices = tri_indices[live[tri_indices]], quad_indices[live[quad_indices]]
 
         if len(quad_indices) == 0:
             rows, cols, data = self._tri_stiffness_assembly(tri_indices, p, n)
@@ -2789,6 +2811,11 @@ class CHILmesh(CHILmeshPlotMixin):
         K = csr_matrix((data, (rows, cols)), shape=(2*n, 2*n))
 
         pinned = self._smoother_pinned_nodes(quad_indices, freeze_quad_nodes)
+        # A vertex without an element has no stiffness: keep it where it is.
+        loose = np.ones(n, dtype=bool)
+        loose[self.connectivity_list[live].ravel()] = False
+        if loose.any():
+            pinned = set(pinned) | set(np.flatnonzero(loose).tolist())
 
         if solver == "direct":
             c = self._solve_pinned_penalty(K, F, p, pinned, kinf)

@@ -39,7 +39,7 @@ class EdgeMap:
         return self
 
     def __setstate__(self, state: dict) -> None:
-        # Maps pickled before 1.10.0 hold one plain dict named _map.
+        # Maps pickled before 2.0.0 hold one plain dict named _map.
         old = state.pop("_map", None)
         self.__init__()
         self.__dict__.update(state)

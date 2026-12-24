@@ -1,6 +1,7 @@
 """NetCDF ADCIRC output readers (spec 005 US5). Needs the optional extra ``netcdf``."""
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 import numpy as np
@@ -20,6 +21,22 @@ def _import_netcdf4():
             "reading NetCDF ADCIRC output needs netCDF4; install the optional "
             "extra: pip install 'chilmesh[netcdf]'") from exc
     return netCDF4
+
+
+def check_not_truncated(dataset, path) -> None:
+    """Raise ``ValueError`` when a classic-format file is shorter than its variables.
+
+    The netCDF library reads the missing part of a cut classic file as zeros
+    without an error. The header is not counted, so a cut of a few bytes at the
+    very end is not seen.
+    """
+    if not str(dataset.data_model).startswith("NETCDF3"):
+        return
+    need = sum(int(v.size) * v.dtype.itemsize for v in dataset.variables.values())
+    have = os.path.getsize(path)
+    if have < need:
+        raise ValueError(f"{path}: file is truncated ({have} bytes, "
+                         f"its variables need at least {need})")
 
 
 def _clean(a) -> np.ndarray:
@@ -59,6 +76,7 @@ def read_adcirc_output_nc(path, mesh=None, step: Optional[int] = None,
     nc4 = _import_netcdf4()
     location = _location(path)
     with nc4.Dataset(str(path)) as d:
+        check_not_truncated(d, path)
         names = set(d.variables)
         if "station_name" in names:
             location = "stations"

@@ -17,20 +17,31 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   - A binary file must have exactly the size its header implies, or `ValueError`. An unknown FileFmtVersion or IMHS raises `ValueError`; a 3D IMHS raises `NotImplementedError`. With `mesh`, a node or element count that differs raises `ValueError` naming both counts.
   - Checked against real files from `adcirc/adcirc-testsuite` by `scripts/check_adcirc_testsuite.py --stage B4` (new stage; five binary and three NetCDF files pinned by SHA-256, with NP, NE, time and iteration compared with each case): the binary form without the radiation stress block, the binary harmonic analysis block, and the NetCDF form including radiation stress and harmonic analysis variables.
   - Experimental, read from the ADCIRC source with no real file to check against: the binary wave radiation stress block (none of the test suite's binary files has it), the binary means and variances block, the `ch1` array for IMHS 10, the NetCDF means and variances variables, and big-endian binary files.
-  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros.
+  - A classic-format NetCDF file shorter than its variables need raises `ValueError`; the netCDF library reads the missing part as zeros. `read_adcirc_output_nc` has the same check now.
   - `HotStart` and `read_hotstart` are new top-level names.
 
 ### Fixed
 - `MutableMesh.swap_edge` raises `RuntimeError` when the two triangles form a concave quad, as documented. It used to swap them into two overlapping triangles without an error. `smooth_topology` skips such edges now; it could fold a valid mesh over itself. `swap_edge` also raises `ValueError` when one of the two elements is a quad; it used to cut the quad down to a triangle.
 - `MutableMesh.collapse_edge` no longer changes the shape of the domain. When one endpoint is on the boundary, that endpoint survives; before, the lower id always survived and part of the domain could disappear. It raises `ValueError` when both endpoints are on the boundary, or when one of the two elements is a quad.
+- `MutableMesh.insert_vertex` keeps every vertex and the area of the domain. It used to remove all elements around the point, which could drop up to three vertices or change the area. It removes only triangles whose circumcircle holds the point now, so a Delaunay mesh stays Delaunay. A point on an existing vertex raises `ValueError`.
+- New vertices from `insert_vertex`, `split_triangle`, `split_triangles`, `split_edge` and `split_boundary_edge` get an interpolated depth. They used to get the depth of vertex 0.
+- `MutableMesh.smooth_topology` scans all edges in each pass. It used to stop each pass after one swap, so `max_passes` limited the number of swaps.
 - Files written after `merge_elements`, `remove_vertex`, `collapse_edge` or `insert_vertex` load again. The fort.14, `.2dm`, `.gr3`, `.msh` and `.chil` writers wrote each deleted element with node id 0. They leave deleted elements out now and give one `UserWarning`; later elements get new ids in the file. `insert_vertex` marks a deleted element with `-1`, like the other edits; it used `0`.
+- `nearest_elements` and `find_elements_in_radius` no longer return deleted elements. `direct_smoother` works on a mesh with deleted elements and keeps vertices without an element in place; it used to raise.
 - `color_elements` and `check_coloring` work on a mesh with deleted rows, for example after `merge_elements`. They used to raise `KeyError(-1)`.
 - `MutableMesh.swap_edge` on a mixed tri/quad mesh no longer turns a swapped triangle into a quad (#378). It rewrote the first three entries of each 4-column row and left the old padding entry, which could name a vertex that had left the triangle. `smooth_topology` uses `swap_edge` and was affected too. Triangle-only meshes were not affected.
 - `read_from_gr3` builds the spatial indices once instead of twice (#345). The `.2dm` and `.msh` readers were checked and already build them once.
 
-## [1.10.0] - 2026-12-21
+## [2.0.0] - 2026-12-21
 
-Correctness release. Several malformed inputs that used to load silently now raise or warn, and quad quality scores change; read the Changed section before upgrading.
+Correctness release. It was prepared as 1.10.0, which was never published. The number is 2.0.0 because code that ran on 1.9.0 can behave differently.
+
+**What can break**
+- Some malformed fort.14 and `.2dm` files that used to load now raise. `strict=False` restores the old read.
+- Quad scores from `element_quality` change.
+- `elem2edge` and `adjacencies["Elem2Edge"]` hold -1, not 0, in the fourth slot of a triangle in a mixed mesh.
+- `MutableMesh.swap_edge` and `collapse_edge` refuse edits that would overlap elements or change the domain, and `collapse_edge` can keep the other endpoint.
+- Files written after a delete leave deleted elements out, so later elements get new ids in the file.
 
 ### Added
 - `strict: bool = True` (keyword-only, last) on `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` (forwarded for `.14`, `.fort14` and `.2dm`; `.chil` and `.gr3` are always strict). `strict=False` restores the old lossy read and emits one `fort14_io.LenientParseWarning` (new, a `UserWarning`; not exported from `chilmesh`) naming the first malformed value. A clean file read with `strict=False` warns nothing (#364).

@@ -1,4 +1,4 @@
-"""References for behaviour that 1.10.0 changed on purpose.
+"""References for behaviour that 2.0.0 changed on purpose.
 
 ``_legacy_reference`` is frozen and must not be edited. These wrappers apply the
 two intended changes on top of it, without calling the live code under test:

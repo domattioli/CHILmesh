@@ -357,9 +357,18 @@ def validate_lock_files(environments):
     return True
 
 
+ROW_SUMMARY = ('campaign_id','manifest_sha256','cell_id','series_id','repeat_id','repeat_index','execution_order',
+               'tool','operation','backend','reference_id','outcome','reason')
+
+
 def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manifest,
-                     lock_check=validate_lock_files, lock_path=None, cgroup_check=None, finalize=None):
+                     lock_check=validate_lock_files, lock_path=None, cgroup_check=None, finalize=None,
+                     keep_rows=True):
     """Serial append-only controller seam; execute receives one frozen entry.
+
+    keep_rows=False returns only the bookkeeping fields of each row. The full row,
+    with the whole mesh a child returned, is then in its attempt file only, so the
+    controller does not grow with every finished run.
 
     Inputs, references and commands must be prepared before this function. A new
     schedule with explicit replacement lineage is required to replace a series.
@@ -402,7 +411,8 @@ def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manif
                 _require(row[key]==manifest[key],f'attempt {key} differs from manifest')
             for key in ('cell_id','series_id','repeat_id','repeat_index','execution_order','tool','operation','backend'):
                 _require(row[key]==entry[key],f'attempt {key} differs from schedule')
-            write_fair_record(row,path);rows.append(row)
+            write_fair_record(row,path)
+            rows.append(row if keep_rows else {k:row[k] for k in ROW_SUMMARY});del row
         write_record_hashes(paths,out_dir/'evidence'/'record-hashes.json')
         return rows
 

@@ -109,3 +109,38 @@ def test_gr3_id_map_skips_deleted_elements(tmp_path):
     with pytest.warns(UserWarning, match="deleted"):
         ids = mesh.write_to_gr3(tmp_path / "o.gr3")["element_id_map"]
     assert len(ids) == mesh.n_elems - 1 and 125 not in ids and ids[126] == 26
+
+
+@pytest.mark.parametrize("edit", EDITS)
+def test_element_searches_skip_deleted_elements(edit):
+    mesh = grid()
+    EDITS[edit](mesh)
+    live = set(np.flatnonzero(mesh.connectivity_list[:, 0] >= 0).tolist())
+    everywhere = mesh.points.mean(axis=0)[:2]
+    assert set(mesh.nearest_elements(everywhere, k=mesh.n_elems).tolist()) == live
+    assert set(mesh.find_elements_in_radius(everywhere, 1e3).tolist()) == live
+    for p in mesh.points[[0, -1], :2]:
+        got = mesh.nearest_elements(p, k=1)
+        assert got.shape == (1,) and int(got[0]) in live
+
+
+@pytest.mark.parametrize("solver", ["direct", "iterative"])
+@pytest.mark.parametrize("edit", EDITS)
+def test_fem_smoother_runs_after_a_delete(edit, solver):
+    mesh = grid()
+    inner = np.setdiff1d(np.arange(36), mesh.edge2vert(mesh.boundary_edges()).ravel())
+    mesh.points[inner, :2] += np.random.default_rng(0).uniform(-.2, .2, (len(inner), 2))
+    mesh.rebuild_adjacencies()
+    EDITS[edit](mesh)
+    old = mesh.points.copy()
+    new = mesh.direct_smoother(solver=solver)
+    used = np.unique(mesh.connectivity_list[mesh.connectivity_list[:, 0] >= 0])
+    loose = np.setdiff1d(np.arange(mesh.n_verts), used)
+    assert np.isfinite(new).all() and not np.allclose(new, old)
+    assert np.array_equal(new[loose], old[loose])
+    # Same answer as on a clean mesh that never had deleted rows or loose vertices.
+    remap = np.full(mesh.n_verts, -1)
+    remap[used] = np.arange(len(used))
+    clean = CHILmesh(connectivity=remap[mesh.connectivity_list[mesh.connectivity_list[:, 0] >= 0]],
+                     points=old[used])
+    assert np.allclose(new[used], clean.direct_smoother(solver=solver), atol=1e-5)

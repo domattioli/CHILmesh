@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import selectors
 import signal
 import subprocess
@@ -104,6 +105,20 @@ def termination_trigger(returncode, *, before=None, after=None, attributable=Fal
     return 'none'
 
 
+def _wait_placed(pid, child_cgroup, timeout_s=.2):
+    """True once /proc shows `pid` in its own cgroup; False after `timeout_s` or when the process is gone."""
+    deadline=time.perf_counter()+timeout_s
+    while True:
+        try:
+            lines=(Path('/proc')/str(pid)/'cgroup').read_text().splitlines()
+            state=(Path('/proc')/str(pid)/'stat').read_text().rsplit(')',1)[1].split()[0]
+        except (OSError,IndexError): return False
+        path=next((l.split('::',1)[1].split(' ')[0] for l in lines if l.startswith('0::')),'')
+        if path=='/'+Path(child_cgroup).name: return True
+        if state=='Z' or time.perf_counter()>=deadline: return False
+        time.sleep(.0005)
+
+
 def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                  rss_limit_bytes=None, repeat_id=None, artifact_dir=None,
                  sample_reader=read_rss_sample, cgroup_reader=None, oom_attributable=False,
@@ -115,7 +130,6 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
     """
     from .machine import child_cgroup_snapshot
     cgroup_reader = cgroup_reader or child_cgroup_snapshot
-    cg_fd = None
     directory = Path(artifact_dir) if artifact_dir is not None else Path(tempfile.mkdtemp(prefix='chilmesh-measure-'))
     directory.mkdir(parents=True, exist_ok=True)
     out_path, err_path, result_path = (directory/n for n in ('stdout.txt','stderr.txt','result.json'))
@@ -143,17 +157,23 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                                  CHILMESH_RESULT_FD=str(structured.fileno()),CHILMESH_REPEAT_ID=repeat_id)
                 inherited=[child_in,child_out,structured.fileno()]
             try:
-                if child_cgroup is not None: cg_fd=os.open(os.path.join(child_cgroup,'cgroup.procs'),os.O_WRONLY)
-                # preexec_fn forces fork and is unsafe with threads; this controller starts none.
-                # The write moves the forked child into its cgroup before execve, so program loading is charged to it.
-                proc=subprocess.Popen(list(cmd),stdout=out,stderr=err,env=child_env,cwd=cwd,
-                                      start_new_session=True,pass_fds=inherited,
-                                      preexec_fn=(lambda: os.write(cg_fd,b'0')) if cg_fd is not None else None)
+                argv=list(cmd)
+                if child_cgroup is not None:
+                    procs=os.path.join(child_cgroup,'cgroup.procs')
+                    os.close(os.open(procs,os.O_WRONLY))  # a missing or read-only file is a start failure
+                    program=shutil.which(argv[0],path=child_env.get('PATH')) if cwd is None or os.path.isabs(argv[0]) else argv[0]
+                    if program is None: raise FileNotFoundError(f'no such program: {argv[0]}')
+                    # The shell moves itself into the cgroup and then becomes the program (same PID), so
+                    # program loading is charged to the child. A preexec_fn would do the same but forces
+                    # fork(), which copies the page tables of this controller: that took longer with every
+                    # finished run and broke the load cadence on large meshes. Without it Popen uses vfork.
+                    argv=['/bin/sh','-c','printf 0 > "$0" || exit 126; exec "$@"',procs,*argv]
+                proc=subprocess.Popen(argv,stdout=out,stderr=err,env=child_env,cwd=cwd,
+                                      start_new_session=True,pass_fds=inherited)
+                placed=child_cgroup is not None and _wait_placed(proc.pid,child_cgroup)
             except (OSError,subprocess.SubprocessError) as exc:
                 result['reason']=f'could not start command: {exc}'
                 termination['launch_s']=None;termination['launch_utc']=None
-            finally:
-                if cg_fd is not None: os.close(cg_fd)
             if proc is not None:
                 spawn=time.perf_counter();termination['spawn_s']=spawn
                 def sample():
@@ -163,8 +183,6 @@ def run_measured(cmd, *, timeout_s, env=None, cwd=None, tail_bytes=4000,
                 if state:
                     for fd in (child_in,child_out): os.close(fd);fds.remove(fd)
                 if child_cgroup is not None:
-                    try: placed=(Path('/proc')/str(proc.pid)/'cgroup').read_text().strip().split('::',1)[-1].split(' ')[0]=='/'+Path(child_cgroup).name
-                    except OSError: placed=False
                     from .machine import cgroup_snapshot
                     cgroup_reader=lambda pid,previous=None: cgroup_snapshot(child_cgroup) if placed else dict(
                         cgroup=None,memory_events=None,memory_peak_bytes=None,memory_peak_scope=None,missing={'cgroup':'child not in its assigned cgroup'})

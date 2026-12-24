@@ -323,6 +323,10 @@ def test_serial_executor_keeps_order_append_only_and_replacement(tmp_path):
     rows=C.execute_schedule(manifest,tmp_path,execute=execute,host_manifest=manifest['host_manifest'],runtime_manifest=runtime(),lock_check=lambda env:True,lock_path=tmp_path/'host.lock',cgroup_check=lambda p:{'memory_events':{'oom_kill':0}})
     assert seen==[e['repeat_id'] for e in manifest['schedule']]
     assert len(rows)==3 and len(list((tmp_path/'attempts').glob('*.json')))==3
+    slim=C.execute_schedule(manifest,tmp_path/'slim',execute=execute,host_manifest=manifest['host_manifest'],runtime_manifest=runtime(),lock_check=lambda env:True,lock_path=tmp_path/'host.lock',cgroup_check=lambda p:{'memory_events':{'oom_kill':0}},keep_rows=False)
+    assert slim==[{k:r[k] for k in C.ROW_SUMMARY} for r in rows]
+    assert 'adapter_result' not in slim[0] and len(list((tmp_path/'slim'/'attempts').glob('*.json')))==3
+    del seen[3:]
     with pytest.raises(FileExistsError):
         C.execute_schedule(manifest,tmp_path,execute=execute,host_manifest=manifest['host_manifest'],runtime_manifest=runtime(),lock_check=lambda env:True,lock_path=tmp_path/'host.lock',cgroup_check=lambda p:{'memory_events':{'oom_kill':0}})
     assert len(seen)==3

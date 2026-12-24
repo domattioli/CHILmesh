@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chilmesh"
-version = "1.10.0"
+version = "2.0.0"
 description = "2D mesh library for hydrodynamic domains, with a Python API and an optional C++ backend"
 authors = [{name = "Dominik O. Mattioli"}, {name = "Ethan J. Kubatko"}]
 license = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0"
