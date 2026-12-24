@@ -149,7 +149,6 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 - **The default install is pure Python.** The `[cpp]` extra adds the C++ backend for the adjacency tables and the layer peel; adjacency validation and the spatial index stay in Python.
 - **The GPU renderer is experimental**, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
 - **FEM, angle-based and Laplacian smoothing do not change topology** (the truss smoother can), and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
-- **Timings in [`docs/BENCHMARK.md`](docs/BENCHMARK.md) are single-machine records for the versions named there**, not claims about the current release.
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
@@ -157,7 +156,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 
 - [`docs/API.md`](docs/API.md): API reference, capabilities table, registry errors
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): adjacency tables, backends
-- [`docs/BENCHMARK.md`](docs/BENCHMARK.md): historical timing records and method
+- [`docs/BENCHMARK.md`](docs/BENCHMARK.md): how to time CHILmesh, and backend parity
 - [`docs/CONCEPTS.md`](docs/CONCEPTS.md): layers, medial axis, skeleton; extra limitations
 - [`tests/TESTING.md`](tests/TESTING.md): pytest markers and parity tests
 

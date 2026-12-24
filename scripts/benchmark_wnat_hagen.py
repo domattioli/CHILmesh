@@ -7,8 +7,7 @@ Usage:
 If MESH_PATH is omitted the script looks for the mesh in the default
 Valence clone location (/tmp/valence-domains/registry_data/meshes/).
 
-Outputs a markdown table suitable for pasting into docs/BENCHMARK.md and,
-optionally, a JSON file for CI archival / diff-over-time comparisons.
+Outputs a markdown table and, optionally, a JSON file for CI archival / diff-over-time comparisons.
 """
 from __future__ import annotations
 
