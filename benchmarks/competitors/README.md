@@ -1,6 +1,7 @@
 # Competitor benchmark harness
 
-Measures CHILmesh against adcircpy, thalassa, xarray, oceanmesh and OceanMesh2D.
+Measures CHILmesh against adcircpy, ocsmesh, thalassa, xarray, oceanmesh and OceanMesh2D.
+ocsmesh runs only in the fair comparison (schema v2).
 The harness is not part of the sdist (`prune benchmarks`) and needs Python 3.11 or newer.
 
 Two workflows run:
@@ -156,10 +157,37 @@ CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh -
 - **Installed commit.** The measured CHILmesh is the one installed when the image was built. `docker/fair_envs.sh`
   records its commit in `environments.json`. Prepare refuses if that commit is not the HEAD of the repo folder, if it
   was not recorded, or if the tree had uncommitted changes. After a new commit, rebuild the image.
+- **Fixed versions.** `docker/Dockerfile.fair` names the base image by digest. Every Python package comes from the reviewed
+  locks `envs/requirements-<tool>-fair.lock`, and the build stops when an installed set differs from its lock. `chilmesh`
+  and `chilmesh-cpp` are built from the same checkout. `FAIR_RESOLVE=1 docker/fair_envs.sh` makes new locks for review;
+  prepare refuses an image built that way. The workflow `fair-image-build.yml` builds the image and imports every tool.
 - **Exit codes.** The wrapper appends the exit code of cgroup setup, preflight and `fair-run` to
   `<out>/run.log`, one dated line each, so an unattended run leaves its result next to its evidence.
+- **Stop early.** `--run --stop-early` ends the campaign with exit code 3 after the first run that the gate would refuse:
+  an invalid run, a CHILmesh failure, a wrong output, or a competitor that failed for another reason than its own limit.
+  The runs that are left are recorded as `not-run`. A competitor that hits its time or memory limit is a result.
+  `--no-archive` skips `evidence-archive.tar.gz`.
 - **Thread count.** `OMP_NUM_THREADS=1` makes plain `nproc` report 1. Use `nproc --all` to read the core
   count of the host.
+
+### Accept or refuse a finished campaign
+
+```bash
+python -m benchmarks.competitors fair-gate --campaign results/fair/run --commit FULL_SHA [--mesh-sha256 HEX]
+```
+
+Exit code 0 means: the five cells (`parse` with chilmesh, adcircpy and ocsmesh; `adjacency-cpp` and `adjacency-python`) and
+all their repeats are present; every run is `ok`, or a competitor was stopped by its own limit during the read; every output
+matches the independent reference; both adjacency parts ran on the backend that the cell names; the sample, load and cache
+checks pass when they are computed again from the saved samples; the measured commit is `--commit`. A spread above 10% is
+a note, not a failure. The gate needs no mesh and no `result.json`, and records name their files relative to the campaign
+folder, so it gives the same answer on a downloaded copy. `fair-report` describes a campaign; it does not accept one.
+
+### Rerun
+
+Run the whole mesh again as a new campaign, never single runs:
+`--prepare ... --campaign-id NEW --replaces OLD_CAMPAIGN/OLD_SERIES --rationale "why"`. The first series of a campaign is
+called `original`; the series of a rerun has the name of its campaign.
 
 ### One paid Google machine
 
@@ -168,9 +196,15 @@ CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh -
 The project name is an argument, so keep the written request out of the repository.
 
 On the machine, `scripts/check_mesh.py mesh` first reads every mesh once, untimed, through the real worker and under the
-limits of its mesh class. It stops the machine when the C++ backend declines a mesh, when a limit is hit, or when memory or
+limits of its mesh class. It stops the machine when a mesh does not have the expected SHA-256, when the C++ backend declines a mesh, when a limit is hit, or when memory or
 disk is too small. `check_mesh.py prepared` then requires a verified reference and a command for every scheduled cell.
 Both write their reason to `vm.log` and `stop-reason.txt`. The machine deletes itself after a stop and after the last run.
+
+The meshes run in the order ENPAC2003, STOFS2D, EC2015, without NetCDF. Each one runs with `--stop-early` and then goes through
+`fair-gate`. When the first mesh of the job is not accepted, the job ends; a later mesh ends only itself. EC2015 needs
+`--ec2015-sha256`, the hash from the record of an earlier run. All meshes come through Valence; `--ec2015-from bucket` is the
+exception for a time when Valence does not serve EC2015. `--replaces` and `--rationale` are for a job with one mesh.
+Mesh files, reference files and `raw/*/result.json` are never uploaded, and no archive is built.
 
 A finished attempt file does not repeat the whole mesh. `adapter_result.output.bulk_output` names the `result.json` that
 holds the node and element lists, with its SHA-256.
