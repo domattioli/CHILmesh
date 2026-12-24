@@ -106,6 +106,16 @@ def test_flow_boundary_that_does_not_fit_is_refused(tmp_path, b, why):
     assert not (tmp_path / "o.14").exists()
 
 
+# --- 2dm --------------------------------------------------------------------------
+def test_2dm_string_with_one_node_is_kept(tmp_path):
+    p = tmp_path / "m.2dm"
+    p.write_text("MESH2D\nE3T 1 1 2 3 1\nND 1 0 0 0\nND 2 1 0 0\nND 3 0 1 0\nNS 1 -2\nNS -3\n")
+    for path in (p, tmp_path / "o.2dm"):
+        mesh = CHILmesh.read_from_2dm(path, compute_layers=False)
+        assert [s["nodes"].tolist() for s in mesh.boundary_segments] == [[0, 1], [2]]
+        mesh.write_to_2dm(tmp_path / "o.2dm")
+
+
 
 def test_msh41_has_entities(tmp_path):
     mesh = CHILmesh(np.array([[0, 1, 2, 0], [0, 2, 3, 0]]), np.array([[0, 0, 5], [1, 0, 6], [1, 1, 7], [0, 1, 8.]]))

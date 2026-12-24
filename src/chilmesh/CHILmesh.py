@@ -3419,7 +3419,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 f.write(f"ND {i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
             for seg in segs:
                 ids = [int(n) + 1 for n in seg["nodes"]]
-                if len(ids) < 2:
+                if not ids:
                     continue
                 ids[-1] = -ids[-1]
                 for j in range(0, len(ids), 10):
@@ -3581,7 +3581,7 @@ class CHILmesh(CHILmeshPlotMixin):
                    compute_adjacencies=compute_adjacencies)
         mesh.boundary_segments = [
             {"kind": "nodestring", "ibtype": None, "nodes": np.array(ns, dtype=int)}
-            for ns in strings if len(ns) >= 2
+            for ns in strings
         ]
         _set_source_ids(mesh, node_src, elem_src)
         _warn_lenient("2dm", notes, _stacklevel)
