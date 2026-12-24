@@ -42,7 +42,7 @@
 
 ## 1. Status & Roadmap
 
-**Current release: 2.0.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x (see the changelog); downstream projects can pin `chilmesh>=2.0,<3`. CHILmesh reads and writes ADCIRC, SMS and Gmsh meshes, peels concentric element layers, smooths and measures quality on triangular, quadrilateral and mixed meshes, and offers an optional C++ backend.
+**Current release: 2.0.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x; downstream projects can pin `chilmesh>=2.0,<3`.
 
 - **Now:** a native `.chil` container format ([#201](https://github.com/domattioli/CHILmesh/issues/201)); benchmarks against competing mesh libraries ([#301](https://github.com/domattioli/CHILmesh/issues/301)).
 - **Next:** MCP server tools ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a streaming GPU mesh view ([#167](https://github.com/domattioli/CHILmesh/issues/167)); a full-lifecycle benchmark on the STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
@@ -122,7 +122,7 @@ From the shell: `chilmesh validate ocean.chil` and `chilmesh summary ocean.chil 
 
 ## 4. Fetching meshes from Valence
 
-The `chilmesh.registry` module ships since 1.5.5. Meshes come through Valence, a token-gated mesh service. Sign in with GitHub at https://valence-api.iqh766c2.workers.dev. A GitHub account at least 30 days old gets a token at once; it is shown once. A token allows 500 downloads per day (the count resets at midnight UTC) and expires after one year.
+Meshes come through Valence, a token-gated mesh service. Sign in with GitHub at https://valence-api.iqh766c2.workers.dev. A GitHub account at least 30 days old gets a token at once; it is shown once. A token allows 500 downloads per day (the count resets at midnight UTC) and expires after one year.
 
 ```bash
 export VALENCE_TOKEN=<your token>
@@ -145,10 +145,10 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 
 ## 6. Limitations
 
-- **Two-dimensional only.** Vertices carry a z value, but topology, quality and smoothing operate in the plane.
-- **The default install is pure Python.** The `[cpp]` extra adds the C++ backend for the adjacency tables and the layer peel; adjacency validation and the spatial index stay in Python.
-- **The GPU renderer is experimental**, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
-- **FEM, angle-based and Laplacian smoothing do not change topology** (the truss smoother can), and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
+- Two-dimensional only. Vertices carry a z value, but topology, quality and smoothing operate in the plane.
+- The default install is pure Python. The `[cpp]` extra adds the C++ backend for the adjacency tables and the layer peel; adjacency validation and the spatial index stay in Python.
+- The GPU renderer is experimental, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
+- FEM, angle-based and Laplacian smoothing do not change topology (the truss smoother can), and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
