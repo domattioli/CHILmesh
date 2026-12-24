@@ -70,7 +70,7 @@ jobs:
         run: >-
           python -m pytest -v -p no:cacheprovider --doctest-modules
           src/chilmesh/partition.py src/chilmesh/coloring.py
-          src/chilmesh/adcirc_netcdf_io.py src/chilmesh/adcirc_output_io.py
+          src/chilmesh/adcirc_netcdf_io.py src/chilmesh/adcirc_output_io.py src/chilmesh/netcdf_mesh_io.py
           src/chilmesh/boundary_forcing_io.py src/chilmesh/fort22_io.py src/chilmesh/owi_io.py
           src/chilmesh/CHILmesh.py::chilmesh.CHILmesh.CHILmesh.write_to_2dm
 

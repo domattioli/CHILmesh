@@ -56,7 +56,7 @@
 pip install chilmesh             # PyPI, pure Python
 pip install "chilmesh[cpp]"      # adds the prebuilt C++ backend
 pip install "chilmesh[gpu]"      # adds the experimental GPU renderer
-pip install "chilmesh[netcdf]"   # adds netCDF4 for read_adcirc_output_nc and NetCDF hot start files
+pip install "chilmesh[netcdf]"   # adds netCDF4 for NetCDF meshes, read_adcirc_output_nc and NetCDF hot start files
 pip install "chilmesh[partition]" # adds pymetis for partition_mesh(method="metis")
 ```
 
@@ -78,6 +78,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | SMS .2dm (with `NS` nodestrings) | `Mesh.read_from_2dm` | `Mesh.write_to_2dm` |
 | Gmsh .msh | `Mesh.read_from_msh` | `write_msh` |
 | SCHISM hgrid.gr3 | `Mesh.read_from_gr3` | `Mesh.write_to_gr3` |
+| NetCDF mesh (`.nc`): UGRID 2D, or the mesh in ADCIRC output such as fort.63.nc | `Mesh.read_from_netcdf` (needs `[netcdf]`) | none |
 
 Also: `color_elements` / `check_coloring` (element coloring), `partition_mesh` / `partition_report` (element partitioning), and `chilplotting.plot_field` (nodal results on the mesh).
 

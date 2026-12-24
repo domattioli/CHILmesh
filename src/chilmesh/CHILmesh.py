@@ -1961,6 +1961,59 @@ class CHILmesh(CHILmeshPlotMixin):
         return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                _stacklevel=_stacklevel + 1)
 
+    @classmethod
+    def read_from_netcdf(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None,
+                         *, mesh: Opt[str] = None, _stacklevel: int = 2) -> "CHILmesh":
+        """Read a mesh from a NetCDF file (needs the optional extra ``netcdf``).
+
+        The file content decides the layout:
+
+        * **UGRID 1.0**, a 2D ``mesh_topology``. ``start_index`` is 0 unless the
+          file says 1. Padded triangles in a table with quads, and a table with
+          the face dimension last (attribute ``face_dimension``), are read.
+        * **ADCIRC output** (fort.63.nc, maxele.63.nc and others): ``x``, ``y``,
+          ``element`` (one-based), ``depth`` and the open and flow boundary
+          segments. Results such as ``zeta`` are read by
+          :func:`~chilmesh.read_adcirc_output_nc`.
+
+        Depth goes to ``points[:, 2]``, positive down as in
+        :meth:`read_from_fort14`. ADCIRC files use ``depth`` unchanged. In a
+        UGRID file the depth is the one variable on the nodes, without a time
+        dimension, whose ``standard_name`` is a depth (``depth``,
+        ``sea_floor_depth_*``) or an altitude (``altitude``,
+        ``height_above_mean_sea_level`` and similar), or that has no
+        ``standard_name`` but the attribute ``positive``. An altitude, or
+        ``positive = "up"``, changes sign. With several such variables, or a
+        ``standard_name`` that contradicts ``positive``, no depth is read and a
+        ``UserWarning`` names them. Without any, the depth is 0.
+
+        Coordinates keep their values and units. x and y are told apart by
+        ``standard_name``, else by their order in ``node_coordinates``.
+
+        Parameters:
+            filename: Path to the file.
+            compute_layers: If False, skip layerization for fast init.
+            compute_adjacencies: See :meth:`read_from_fort14`.
+            mesh: Name of the ``mesh_topology`` variable to read. Needed only
+                when the file has several 2D meshes.
+
+        Raises:
+            ImportError: netCDF4 is not installed.
+            ValueError: no mesh in the file, several meshes and no ``mesh``, a
+                1D or 3D topology, a face with more than 4 nodes, a node id
+                out of range, a missing or non-finite coordinate, or a file
+                that is damaged or cut short.
+
+        Warns:
+            UserWarning: something of the mesh is not kept, such as the heights
+                and back nodes of ADCIRC barriers or a 1D mesh beside the 2D one.
+        """
+        from . import netcdf_mesh_io
+
+        return netcdf_mesh_io.read_netcdf_mesh(
+            filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies, mesh=mesh,
+            _stacklevel=_stacklevel + 1)
+
     def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False,
                          report: bool = False, _progress=None) -> bool:
         """
@@ -3252,7 +3305,9 @@ class CHILmesh(CHILmeshPlotMixin):
         Load a mesh from a file.
 
         Supported formats: ADCIRC fort.14 (`.14`, `.fort14`), SMS 2dm (`.2dm`),
-        SCHISM hgrid (`.gr3`), experimental `.chil` container.
+        SCHISM hgrid (`.gr3`), NetCDF (`.nc`, UGRID or ADCIRC output, needs the
+        ``netcdf`` extra; see :meth:`read_from_netcdf`), experimental `.chil`
+        container.
 
         Parameters:
             filename: Input file path.
@@ -3260,8 +3315,8 @@ class CHILmesh(CHILmeshPlotMixin):
             compute_adjacencies: Forwarded to the reader. (#192)
             limits: ``chil_io.ChilLimits`` for a `.chil` file; ignored otherwise.
             strict: Forwarded to ``read_from_fort14`` (`.14`, `.fort14`) and
-                ``read_from_2dm`` (`.2dm`); ignored for `.chil` and `.gr3`,
-                which are always strict. Default True raises on a short
+                ``read_from_2dm`` (`.2dm`); ignored for `.chil`, `.gr3` and
+                `.nc`, which are always strict. Default True raises on a short
                 element row or a non-integer node id; False reads the old
                 lossy way and warns. (#364)
 
@@ -3294,8 +3349,12 @@ class CHILmesh(CHILmeshPlotMixin):
         elif path.suffix == ".gr3":
             return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                      _stacklevel=3)
+        elif path.suffix == ".nc":
+            return cls.read_from_netcdf(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                        _stacklevel=3)
         else:
-            raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
+            raise ValueError(f"Unrecognized file format: {path.suffix!r}. "
+                             "Supported: .14, .fort14, .2dm, .gr3, .nc, .chil")
 
     def write_to_2dm(self, filename: str, *, nodestrings: bool = True) -> None:
         """Write mesh to SMS 2dm format.

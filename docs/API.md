@@ -67,6 +67,19 @@ Loads a mesh from an SMS `.2dm` file. With `strict=True` (default) an `E3T` or `
 
 ---
 
+#### `read_from_netcdf(filename: Path, compute_layers: bool = True, compute_adjacencies=None, *, mesh: str | None = None) -> CHILmesh`
+
+Reads a mesh from a NetCDF file. Read only; needs the optional extra `netcdf`. `CHILmesh.load` calls it for the suffix `.nc`. The file content decides the layout:
+
+- **UGRID 1.0:** the variable with `cf_role = "mesh_topology"` and `topology_dimension = 2`. `node_coordinates`, `face_node_connectivity`, `face_dimension` (transposed table), `start_index` (default 0) and `_FillValue` (padded triangles) are used.
+- **ADCIRC output** (fort.63.nc, maxele.63.nc and others): `x`, `y`, `element`, `depth`, and the open and flow boundary segments. An open segment without an IBTYPEE in fort.14 can have `ibtype` 0 here (seen in files of ADCIRC v56).
+
+Depth goes to `points[:, 2]`, positive down as in fort.14. In a UGRID file it comes from the one constant node variable with the `standard_name` of a depth or an altitude, or with the attribute `positive` and no `standard_name`; an altitude changes sign. If the choice is ambiguous, no depth is read and a `UserWarning` names the variables.
+
+`mesh` names the topology variable when the file has several 2D meshes. `ValueError` is raised for a file without a mesh, several meshes without `mesh`, 1D or 3D topologies, faces with more than 4 nodes, node ids out of range, missing or non-finite coordinates, and a file that is damaged or cut short. Meshes inside NetCDF groups are not searched.
+
+---
+
 #### `write_to_fort14(filename: str, grid_name: str = None, *, strict: bool = False, report: bool = False) -> bool`
 **Stability:** Stable | **Complexity:** O(n)
 
@@ -400,6 +413,7 @@ A breaking change to a method marked Stable needs a major version bump, a 2-week
 | `fort14_io.Fort14ParseError` (a `ValueError`) | A fort.14 element row lists fewer node ids than it declares, or a count or node id is not an integer (#364) | Fix the file, or read with `strict=False` |
 | `fort14_io.LenientParseWarning` (a `UserWarning`) | A `strict=False` read of fort.14 or 2dm accepted malformed values (#364) | Fix the file; the mesh may not match it |
 | `fort14_io.TruncatedBoundaryWarning` (a `UserWarning`) | A fort.14 or gr3 boundary block ends before the rows its header declares; the mesh loads with the rows present (#364) | Fix the file |
+| `UserWarning` from `read_from_netcdf` | A part of the mesh is not kept: the depth is ambiguous or missing, ADCIRC barrier data or UGRID boundary edges are in the file, or a 1D or 3D topology stands beside the 2D one. The message names the variables | Read the named variables with netCDF4 if you need them |
 | `UserWarning` "Malformed boundary section" | A fort.14 boundary row holds no integer; the message names the line and the segments kept (#346). `read_fort14_raw` and the gr3 reader raise instead | Fix the row |
 | `RuntimeError` | Mesh state violation | Ensure mesh valid after modification |
 | `IOError` | File not found | Verify file path exists |
@@ -462,7 +476,7 @@ print(new_elem, mesh.advancing_front_boundary_edges())
 
 | Area | What ships | Entry points |
 |---|---|---|
-| File formats | ADCIRC fort.14 (open and flow boundary node lists kept; barrier back nodes, heights and coefficients are not written, so `write_to_fort14` warns and `fort14_io.read_fort14_raw` / `write_fort14_raw` keep them), fort.13 nodal attributes, fort.15 control file; SMS Aquaveo .2dm (reader and writer keep `NS` nodestrings); ADCIRC output fort.61/62/63/64, maxele.63, maxvel.63 (ASCII and NetCDF); ADCIRC hot start fort.67/68, binary and NetCDF, read only, 2D runs only (`read_hotstart` returns a `HotStart`; the binary wave radiation stress block, the means and variances block and the IMHS 10 `ch1` array are experimental, read from the ADCIRC source with no real file to check against); boundary forcing fort.19, fort.20, fort.24; fort.22 best-track; OWI wind and pressure; Gmsh .msh 2.2 and 4.1; SCHISM hgrid.gr3 (`Mesh.read_from_gr3`, `Mesh.write_to_gr3`, see `docs/GR3_FORMAT.md`); header-only `summary()` for fort.14, .2dm, fort.13, fort.15, .msh, .npy and .npz without loading the mesh | `Mesh.read_from_fort14`, `read_fort13`, `read_fort15`, `Mesh.read_from_2dm`, `Mesh.read_from_msh`, `chilmesh.summary`, `read_adcirc_output`, `read_adcirc_output_nc`, `read_hotstart`, `read_fort19`, `read_fort20`, `read_fort24`, `read_fort22_besttrack`, `read_owi`, `Mesh.write_to_2dm` |
+| File formats | ADCIRC fort.14 (open and flow boundary node lists kept; barrier back nodes, heights and coefficients are not written, so `write_to_fort14` warns and `fort14_io.read_fort14_raw` / `write_fort14_raw` keep them), fort.13 nodal attributes, fort.15 control file; SMS Aquaveo .2dm (reader and writer keep `NS` nodestrings); ADCIRC output fort.61/62/63/64, maxele.63, maxvel.63 (ASCII and NetCDF); ADCIRC hot start fort.67/68, binary and NetCDF, read only, 2D runs only (`read_hotstart` returns a `HotStart`; the binary wave radiation stress block, the means and variances block and the IMHS 10 `ch1` array are experimental, read from the ADCIRC source with no real file to check against); boundary forcing fort.19, fort.20, fort.24; fort.22 best-track; OWI wind and pressure; Gmsh .msh 2.2 and 4.1; SCHISM hgrid.gr3 (`Mesh.read_from_gr3`, `Mesh.write_to_gr3`, see `docs/GR3_FORMAT.md`); NetCDF meshes, read only: UGRID 2D topologies and the mesh in ADCIRC output files (`Mesh.read_from_netcdf`); header-only `summary()` for fort.14, .2dm, fort.13, fort.15, .msh, .npy and .npz without loading the mesh | `Mesh.read_from_fort14`, `read_fort13`, `read_fort15`, `Mesh.read_from_2dm`, `Mesh.read_from_msh`, `chilmesh.summary`, `read_adcirc_output`, `read_adcirc_output_nc`, `read_hotstart`, `read_fort19`, `read_fort20`, `read_fort24`, `read_fort22_besttrack`, `read_owi`, `Mesh.write_to_2dm` |
 | Topology | Triangular, quadrilateral and mixed meshes on one API; seven adjacency tables; concentric layer peel with per-layer `OE`, `IE`, `OV`, `IV` and boundary-edge IDs | `Mesh.peel_layers`, `mesh.layers` |
 | Quality | Skew quality and interior angles per element; per-edge Courant number and a CFL gate from depths and a time step | `Mesh.elem_quality`, `courant_number`, `cfl_gate` |
 | Smoothing | Balendran direct FEM; Zhou-Shimada angle-based; ADMESH spring-based truss against a signed distance function; plain Laplacian. FEM, angle-based and truss accept an optional target size function. Boundary nodes stay fixed. FEM, angle-based and Laplacian keep the topology and accept mixed meshes; the truss is triangle-only and can change the triangulation | `Mesh.smooth_mesh(method=...)`, `Mesh.smooth` |
