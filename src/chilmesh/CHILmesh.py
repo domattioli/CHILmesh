@@ -3554,7 +3554,7 @@ class CHILmesh(CHILmeshPlotMixin):
         strings = [[_lookup_id(pos, n_nodes, v, "nodestring", "2dm") for v in ns]
                    for ns in strings]
         elem_order, elem_src, _ = _plan_ids(elem_ids, "2dm", "element")
-        if elem_src is not None:
+        if elem_order is not None:
             elems = [elems[j] for j in elem_order]
 
         # Handle padding for mixed-element meshes
@@ -3699,7 +3699,7 @@ class CHILmesh(CHILmeshPlotMixin):
             else:
                 conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
                 elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
-                if elem_src is not None:
+                if elem_order is not None:
                     conn = conn[elem_order]
             _t.tick(n_elems)
 
@@ -3762,8 +3762,10 @@ def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
     """Classify file ids; return ``(order, source_ids, pos)``.
 
     * ids exactly ``1..N`` in order: ``(None, None, None)``.
-    * ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1`` is
-      the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * node ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1``
+      is the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * element ids a permutation of ``1..N``: no ``order``, the rows keep the
+      file order; ``source_ids`` are the ids in that order.
     * truly sparse ids: rows in sorted-id order, ``source_ids`` the sorted ids,
       ``pos`` an ``{id: index}`` dict.
 
@@ -3783,7 +3785,7 @@ def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
             return None, None, None  # repeated element ids: keep file order
         raise _MeshIdError(f"{fmt} duplicate {kind} id {int(srt[dup[0]])}")
     if np.array_equal(srt, ref):
-        return order, None, None
+        return (None, ids, None) if kind == "element" else (order, None, None)
     return order, srt, {int(v): k for k, v in enumerate(srt)}
 
 
@@ -3798,7 +3800,7 @@ def _lookup_id(pos, n: int, nid: int, what: str, fmt: str) -> int:
 
 
 def _set_source_ids(mesh, node_src, elem_src) -> None:
-    """Record sorted file ids on ``mesh`` only for truly sparse ids."""
+    """Record on ``mesh`` the file ids, row by row, that are not ``1..N`` in order."""
     if node_src is not None:
         mesh.source_node_ids = np.asarray(node_src, dtype=np.int64)
     if elem_src is not None:

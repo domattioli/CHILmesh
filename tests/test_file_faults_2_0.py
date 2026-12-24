@@ -41,6 +41,41 @@ def caught(call, *a, **kw):
     return out, rec
 
 
+# --- ids -----------------------------------------------------------------------
+def test_permuted_element_ids_are_kept(tmp_path):
+    p = put(tmp_path, elems=["2 3 1 3 4", "1 3 1 2 3"])
+    mesh = mesh_of(p, report=True)
+    assert mesh.connectivity_list.tolist() == [[0, 2, 3], [0, 1, 2]]
+    assert mesh.source_element_ids.tolist() == [2, 1]
+    text = mesh.last_fort14_report.by_block("elements")[0].detail
+    assert "file order" in text and "source_element_ids" in text and "not kept" not in text
+    assert mesh.copy().source_element_ids.tolist() == [2, 1]
+    assert mesh.write_to_gr3(tmp_path / "m.gr3")["element_id_map"] == {2: 1, 1: 2}
+    mesh.write_to_fort14(tmp_path / "o.14", report=True)
+    assert mesh.last_fort14_write_report.by_block("elements")[0].status == "dropped"
+    assert not hasattr(mesh_of(tmp_path / "o.14"), "source_element_ids")
+
+
+def test_permuted_element_ids_in_2dm(tmp_path):
+    p = tmp_path / "m.2dm"
+    p.write_text("MESH2D\nE3T 2 1 3 4 1\nE3T 1 1 2 3 1\nND 1 0 0 1\nND 2 1 0 1\nND 3 1 1 1\nND 4 0 1 1\n")
+    mesh = CHILmesh.read_from_2dm(p, compute_layers=False)
+    assert mesh.source_element_ids.tolist() == [2, 1]
+    assert mesh.connectivity_list[0].tolist() == [0, 2, 3]
+
+
+def test_ids_in_order_leave_no_source_ids(tmp_path):
+    mesh = mesh_of(put(tmp_path))
+    assert getattr(mesh, "source_element_ids", None) is None
+    assert getattr(mesh, "source_node_ids", None) is None
+
+
+def test_permuted_node_ids_go_to_id_order(tmp_path):
+    mesh = mesh_of(put(tmp_path, nodes=[NODES[1], NODES[0], *NODES[2:]]))
+    assert mesh.points[:2, 0].tolist() == [0, 1]  # row k is node k + 1, so no id is lost
+    assert getattr(mesh, "source_node_ids", None) is None
+
+
 
 def test_msh41_has_entities(tmp_path):
     mesh = CHILmesh(np.array([[0, 1, 2, 0], [0, 2, 3, 0]]), np.array([[0, 0, 5], [1, 0, 6], [1, 1, 7], [0, 1, 8.]]))

@@ -580,9 +580,14 @@ def _build_report(lines: list, raw: Fort14Raw, mesh_level: bool = False) -> Fort
             dense = list(range(1, len(ids) + 1))
             if ids == dense:
                 continue
-            how = ("the mesh rows are in id order, not in file order" if sorted(ids) == dense else
-                   f"the mesh rows are in id order; the file ids are in mesh.{attr}")
-            add(Fort14ReportEntry(block, name, "dropped", len(ids), [], "file row order is not kept: " + how))
+            if sorted(ids) != dense:
+                how = ("file row order is not kept: the mesh rows are in id order; "
+                       f"the file ids are in mesh.{attr}")
+            elif block == "elements":
+                how = f"the mesh rows keep the file order; the file ids are in mesh.{attr}"
+            else:
+                how = "file row order is not kept: the mesh rows are in id order"
+            add(Fort14ReportEntry(block, name, "dropped", len(ids), [], how))
         extra = [k for k, b in enumerate(raw.flow_boundaries)
                  if any(b.node_extra)]
         if extra:
