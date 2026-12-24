@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 import warnings
 
@@ -22,6 +23,7 @@ from copy import deepcopy
 __all__ = ['CHILmesh', 'write_fort14']
 
 _ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
+_BLOCK = 1 << 18  # elements oriented at a time
 _FIND_ELEMENT_K = 20          # nearest-centroid fast path of find_element
 _BARY_TOL = 1e-10             # barycentric slack, dimensionless
 _DEGENERATE_TOL = 1e-12       # |2*area| <= tol * (longest edge)^2 means a triangle contains nothing
@@ -442,8 +444,10 @@ class CHILmesh(CHILmeshPlotMixin):
         applying the quad permutation ``[0, 3, 2, 1]`` to such a row would
         scramble it (B4).
         """
-        areas = self.signed_area()
-        cw_elements = np.where(areas < 0)[0]
+        # In pieces, so the corner coordinates of a large mesh are never all in memory.
+        cw_elements = np.concatenate([
+            s + np.flatnonzero(self.signed_area(np.arange(s, min(s + _BLOCK, self.n_elems))) < 0)
+            for s in range(0, max(self.n_elems, 1), _BLOCK)])
         if cw_elements.size == 0:
             return
 
@@ -512,8 +516,7 @@ class CHILmesh(CHILmeshPlotMixin):
         if self.connectivity_list.shape[1] == 3:
             # Pure triangular mesh — single vectorised path
             verts = self.connectivity_list[elem_ids]          # (n, 3)
-            xy = self.points[verts, :2]                       # (n, 3, 2)
-            x, y = xy[:, :, 0], xy[:, :, 1]
+            x, y = self.points[:, 0][verts], self.points[:, 1][verts]
             return 0.5 * (
                 x[:, 0] * (y[:, 1] - y[:, 2])
                 + x[:, 1] * (y[:, 2] - y[:, 0])
@@ -568,11 +571,8 @@ class CHILmesh(CHILmeshPlotMixin):
         Returns:
             Tuple of (tri_elems, quad_elems) arrays of element indices
         """
-        if elem_ids is None:
-            elem_ids = np.arange( self.n_elems )
-        
         # Convert to numpy array if not already
-        elem_ids = np.array( elem_ids )
+        elem_ids = np.arange( self.n_elems ) if elem_ids is None else np.array( elem_ids )
         
         if self.connectivity_list.shape[1] == 3:
             # All triangular elements
@@ -3538,22 +3538,22 @@ class CHILmesh(CHILmeshPlotMixin):
                 non-integer node id. A subclass of ``ValueError``.
         """
         filename = Path(filename)
-        lines = TextLines.from_file(filename)
         notes = None if strict else []
-        mesh = cls._from_fort14_lines(
-            lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
-            _warn_path=filename, _stacklevel=_stacklevel + 1)
-        _warn_lenient("fort.14", notes, _stacklevel)
-        if report:
-            from .fort14_io import _build_report, read_fort14_raw
-            try:
-                raw = read_fort14_raw(filename, strict=strict, _stacklevel=None)
-                mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
-            except Exception as e:  # the report must never fail a load that succeeded
-                from .fort14_io import Fort14Report, Fort14ReportEntry
-                mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
-                    "file", "parse", "dropped", 1, [],
-                    f"report failed: {type(e).__name__}: {e}")])
+        with closing(TextLines.from_file(filename)) as lines:
+            mesh = cls._from_fort14_lines(
+                lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
+                _warn_path=filename, _stacklevel=_stacklevel + 1)
+            _warn_lenient("fort.14", notes, _stacklevel)
+            if report:
+                from .fort14_io import _build_report, read_fort14_raw
+                try:
+                    raw = read_fort14_raw(filename, strict=strict, _stacklevel=None)
+                    mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
+                except Exception as e:  # the report must never fail a load that succeeded
+                    from .fort14_io import Fort14Report, Fort14ReportEntry
+                    mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
+                        "file", "parse", "dropped", 1, [],
+                        f"report failed: {type(e).__name__}: {e}")])
         return mesh
 
     @classmethod
@@ -3707,26 +3707,32 @@ def _set_source_ids(mesh, node_src, elem_src) -> None:
 
 def _fast_fort14_points(lines, i: int, n_verts: int):
     """Bulk node parse for ids ``1..N`` in order; None to fall back."""
-    rows = number_rows(lines, i, n_verts, np.float64)
-    if rows is None or rows.shape[1] < 3:
-        return None
-    pts = np.zeros((n_verts, 3))
-    k = min(rows.shape[1], 4)
-    pts[:, :k - 1] = rows[:, 1:k]
-    return pts, i + n_verts
+    def pick(rows):
+        if rows.shape[1] == 3:  # no depth
+            return np.column_stack([rows[:, 1:], np.zeros(len(rows))])
+        return rows[:, 1:4] if rows.shape[1] > 3 else None
+
+    pts = number_rows(lines, i, n_verts, np.float64, pick)
+    return None if pts is None else (pts, i + n_verts)
 
 
 def _fast_fort14_connectivity(lines, i: int, n_elems: int, n_verts: int, ids_out):
     """Bulk element parse for a dense, single-size file; None to fall back."""
-    rows = number_rows(lines, i, n_elems, np.int64)
-    if rows is None or rows.shape[1] not in (5, 6) or not (rows[:, 1] == rows.shape[1] - 2).all():
+    def pick(rows):
+        k = rows.shape[1] - 2
+        if k not in (3, 4) or not (rows[:, 1] == k).all():
+            return None
+        conn = rows[:, 2:]
+        if conn.min() < 1 or conn.max() > n_verts:
+            return None  # let the loop raise the exact message
+        return conn - 1
+
+    conn = number_rows(lines, i, n_elems, np.int64, pick)
+    if conn is None:
         return None
-    conn = rows[:, 2:]
-    if conn.min() < 1 or conn.max() > n_verts:
-        return None  # let the loop raise the exact message
     if ids_out is not None:
         ids_out.extend(range(1, n_elems + 1))
-    return (conn - 1).astype(int, copy=False), i + n_elems
+    return conn.astype(int, copy=False), i + n_elems
 
 
 def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
@@ -3856,6 +3862,22 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
     return conn, i
 
 
+def _fast_fort14_node_list(lines, i: int, n_seg: int, pos: Opt[dict], n_verts: int) -> Opt[list]:
+    """Boundary node rows without comments, all ids known; None to fall back."""
+    if not isinstance(lines, TextLines) or not 0 < n_seg <= len(lines) - i:
+        return None
+    text = lines.text(i, n_seg)
+    if "!" in text:
+        return None
+    try:
+        ids = [int(row.split(None, 1)[0]) for row in text.removesuffix("\n").split("\n")]
+        if pos is not None:
+            return [pos[nid] for nid in ids]
+    except (ValueError, IndexError, KeyError):
+        return None  # let the loop raise the exact message
+    return [nid - 1 for nid in ids] if min(ids) >= 1 and max(ids) <= n_verts else None
+
+
 def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NMAP) -> tuple:
     """Read ``n_seg`` boundary node rows; returns ``(0-based nodes, next index)``.
 
@@ -3863,6 +3885,9 @@ def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NM
     (None when ids run 1..N). An id outside the file raises ``_MeshIdError``.
     """
     pos, n_verts = nmap
+    nodes = _fast_fort14_node_list(lines, i, n_seg, pos, n_verts)
+    if nodes is not None:
+        return nodes, i + n_seg
     nodes = []
     for _ in range(n_seg):
         nid, _toks = _boundary_int(lines, i, "boundary node id")

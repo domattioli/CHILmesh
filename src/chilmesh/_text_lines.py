@@ -1,9 +1,9 @@
 """Bulk reading of number tables in text files (fort.14)."""
 from __future__ import annotations
 
-import warnings
+import codecs
 from collections.abc import Sequence
-from typing import Iterator, Optional, Tuple
+from typing import Callable, Iterator, Optional, Tuple
 
 import numpy as np
 
@@ -11,36 +11,95 @@ __all__ = ["TextLines", "number_rows"]
 
 _ROWS = 1 << 16  # rows parsed at a time, so the temporary arrays stay small
 _BYTES = 1 << 24
+_DIGITS_AND_SPACES = b"0123456789 \t\n\v\f\r"
+_INT_MAX = np.iinfo(np.int64).max
+
+
+def _line_starts(blocks) -> Optional[np.ndarray]:
+    """Offsets of the lines in the joined ``blocks``, then the total size.
+
+    None when a ``\\r`` without a ``\\n`` after it also ends a line. Bytes that
+    are not UTF-8 raise ``UnicodeDecodeError``.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    parts, size, lone, last = [np.zeros(1, dtype=np.int64)], 0, 0, b""
+    for block in blocks:
+        if b"\r" in block:
+            lone += block.count(b"\r") - block.count(b"\r\n")
+        if last == b"\r" and block.startswith(b"\n"):
+            lone -= 1
+        if not block.isascii() or decoder.getstate()[0]:
+            decoder.decode(block)
+        parts.append(np.flatnonzero(np.frombuffer(block, np.uint8) == 10) + size + 1)
+        size, last = size + len(block), block[-1:]
+    decoder.decode(b"", True)
+    if lone:
+        return None
+    if size and last != b"\n":
+        parts.append(np.array([size], dtype=np.int64))
+    return np.concatenate(parts)
 
 
 class TextLines(Sequence):
     """The lines of a UTF-8 text file, like ``readlines()``, without a ``str`` for each line.
 
     A line is decoded when it is read. Line ends are translated as in text mode.
+    :meth:`from_file` keeps the file open and holds one piece of it at a time.
     """
 
     def __init__(self, data: bytes) -> None:
         data = bytes(data)
-        if b"\r" in data:
-            data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-        if not data.isascii():
+        try:
+            at = _line_starts(data[s:s + _BYTES] for s in range(0, len(data), _BYTES))
+        except UnicodeDecodeError:
+            at = None
+        if at is None:
             data.decode("utf-8")  # raise now, as a text-mode read does
-        parts = [np.zeros(1, dtype=np.int64)]
-        for s in range(0, len(data), _BYTES):
-            chunk = np.frombuffer(data, np.uint8, min(_BYTES, len(data) - s), s)
-            parts.append(np.flatnonzero(chunk == 10) + s + 1)
-        if data and not data.endswith(b"\n"):
-            parts.append(np.array([len(data)], dtype=np.int64))
-        self._data = data
-        self._at = np.concatenate(parts)  # line k is data[_at[k]:_at[k + 1]]
+            data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            at = _line_starts([data])
+        self._file = None
+        self._data, self._from = data, 0  # the bytes held, and their place in the file
+        self._at = at  # line k is bytes _at[k] to _at[k + 1]
 
     @classmethod
     def from_file(cls, path) -> "TextLines":
-        with open(path, "rb") as f:
-            return cls(f.read())
+        f = open(path, "rb")
+        try:
+            at = _line_starts(iter(lambda: f.read(_BYTES), b"")) if f.seekable() else None
+        except UnicodeDecodeError:
+            at = None
+        if at is None:
+            with f:
+                if f.seekable():
+                    f.seek(0)
+                return cls(f.read())
+        lines = cls(b"")
+        lines._file, lines._at = f, at
+        return lines
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+
+    def __del__(self) -> None:
+        if getattr(self, "_file", None) is not None:
+            self._file.close()
 
     def __len__(self) -> int:
         return len(self._at) - 1
+
+    def _bytes(self, i: int, j: int) -> bytes:
+        """The bytes of lines ``i`` to ``j``, line ends as in the file."""
+        a, b = int(self._at[i]), int(self._at[j])
+        if self._file is not None and not self._from <= a <= b <= self._from + len(self._data):
+            self._data = b""  # let go before the next piece is read
+            self._file.seek(a)
+            self._data, self._from = self._file.read(max(b - a, _BYTES)), a
+        return self._data[a - self._from:b - self._from]
+
+    def text(self, i: int, n: int) -> str:
+        """Lines ``i`` to ``i + n`` as one string."""
+        return self._bytes(i, i + n).decode("utf-8").replace("\r\n", "\n")
 
     def __getitem__(self, k):
         if isinstance(k, slice):
@@ -48,41 +107,50 @@ class TextLines(Sequence):
         n = len(self)
         if not -n <= k < n:
             raise IndexError("list index out of range")
-        k %= n
-        return self._data[self._at[k]:self._at[k + 1]].decode("utf-8")
+        return self.text(k % n, 1)
 
     def chunks(self, i: int, n: int) -> Iterator[Tuple[bytes, np.ndarray]]:
-        """Lines ``i`` to ``i + n`` as ``(bytes, line offsets)`` pieces."""
+        """Lines ``i`` to ``i + n`` as ``(bytes, line offsets)`` pieces; a line may end in CRLF."""
         for s in range(i, i + n, _ROWS):
-            at = self._at[s:min(s + _ROWS, i + n) + 1]
-            yield self._data[at[0]:at[-1]], at - at[0]
+            e = min(s + _ROWS, i + n)
+            yield self._bytes(s, e), self._at[s:e + 1] - self._at[s]
 
 
-def _ids_are_plain(b: np.ndarray, start: np.ndarray, first_id: int) -> bool:
-    """True when the tokens at ``start`` are exactly ``first_id, first_id + 1, ...``."""
-    ids = np.arange(first_id, first_id + len(start))
-    width = np.searchsorted(10 ** np.arange(1, 19), ids, side="right") + 1
-    if not (b[start + width] <= 32).all():
-        return False
-    pos = start + width - 1
-    while True:
-        if not (b[pos] == ids % 10 + 48).all():
-            return False
-        ids = ids // 10
-        more = ids > 0
-        if not more.any():
-            return True
-        ids, pos = ids[more], pos[more] - 1
+def _numbers(raw: bytes, k: int, first_id: int, count: int, dtype) -> Optional[np.ndarray]:
+    """The ``count`` tokens of ``raw`` as numbers, or None.
+
+    None also when the first of each ``k`` tokens is not the next row number.
+    ``np.fromstring`` reads only digits here. On other text it warns, and for
+    floats it gives up and takes back the interpreter lock for each number,
+    which is very slow while another Python thread runs.
+    """
+    if dtype == np.int64 and not raw.translate(None, _DIGITS_AND_SPACES):
+        values = np.fromstring(raw, dtype=dtype, sep=" ")
+        ids = values[::k].tolist()
+        if len(values) != count or values.max() == _INT_MAX:  # too large ends as the limit
+            return None
+    else:
+        tokens = raw.split()
+        if len(tokens) != count:
+            return None
+        try:
+            ids = list(map(int, tokens[::k]))
+            values = np.fromiter(map(float if dtype == np.float64 else int, tokens), dtype, count)
+        except (ValueError, OverflowError):
+            return None
+    return values if ids == list(range(first_id, first_id + len(ids))) else None
 
 
-def number_rows(lines, i: int, n: int, dtype) -> Optional[np.ndarray]:
+def number_rows(lines, i: int, n: int, dtype,
+                pick: Optional[Callable] = None) -> Optional[np.ndarray]:
     """Rows ``lines[i:i+n]`` as an ``(n, k)`` array, or None.
 
     None unless each line ends in a newline, holds the same number of tokens
     (at least two), starts with its row number (1, 2, ...) and holds only
-    numbers of ``dtype``. The caller then reads the rows one by one, which
+    tokens that ``float`` or ``int`` reads, as ``dtype`` says. The caller then reads the rows one by one, which
     also gives the exact error message. ``lines`` is a :class:`TextLines` or a
-    list of ``str``.
+    list of ``str``. ``pick`` gets the rows piece by piece and returns the part
+    to keep, or None to refuse them all.
     """
     if n <= 0 or i < 0 or i + n > len(lines):
         return None
@@ -94,34 +162,30 @@ def number_rows(lines, i: int, n: int, dtype) -> Optional[np.ndarray]:
         if len(lines) != n or any(not row.endswith("\n") for row in rows):
             return None
         i = 0
-    out, done = None, 0
+    out, done, k = None, 0, 0
     for raw, at in lines.chunks(i, n):
-        # NUL ends a C string, and numpy reads "nan(x)" as a number.
-        if not raw.isascii() or not raw.endswith(b"\n") or b"\0" in raw or b"(" in raw:
+        if not raw.isascii() or not raw.endswith(b"\n"):
             return None
-        b = np.frombuffer(raw, np.uint8)
-        blank = b <= 32  # other control characters make numpy stop, so they end in None
+        blank = np.frombuffer(raw, np.uint8) <= 32
         first = ~blank
         first[1:] &= blank[:-1]
         starts = np.flatnonzero(first)
         rows = len(at) - 1
-        k = len(starts) // rows if out is None else out.shape[1]
+        k = k or len(starts) // rows
         if k < 2 or len(starts) != rows * k:
             return None
-        starts = starts.reshape(rows, k)
-        if not ((starts[:, 0] >= at[:-1]).all() and (starts[:, -1] < at[1:]).all()
-                and _ids_are_plain(b, starts[:, 0], done + 1)):
+        if not ((starts[::k] >= at[:-1]).all() and (starts[k - 1::k] < at[1:]).all()):
             return None
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error")  # numpy warns when it stops before the end
-                values = np.fromstring(raw, dtype=dtype, sep=" ")
-        except (ValueError, OverflowError, Warning):
+        values = _numbers(raw, k, done + 1, rows * k, dtype)
+        if values is None:
             return None
-        if len(values) != rows * k:
-            return None
+        values = values.reshape(rows, k)
+        if pick is not None:
+            values = pick(values)
+            if values is None:
+                return None
         if out is None:
-            out = np.empty((n, k), dtype=dtype)
-        out[done:done + rows] = values.reshape(rows, k)
+            out = np.empty((n,) + values.shape[1:], dtype=values.dtype)
+        out[done:done + rows] = values
         done += rows
     return out
