@@ -244,7 +244,7 @@ Operator-ratified naming (math frame: a stored ring is a discrete *level set*; t
 
 - **New public `CHILmesh.peel_layers()`**: canonical public entry for the onion-peel layer decomposition; returns `self.layers`.
 - `skeletonize` is now **reserved** for the future medial-axis operation (#223). It survives only as the compiled cpp/rust backend extension-API method name (cross-language rename deferred to a backend release cycle).
-- Decision record: `docs/LEXICON_PROPOSAL.md`; concept taxonomy: `docs/CONCEPTS.md`.
+- The terms are explained in `docs/CONCEPTS.md`.
 
 ### Fixed: `smooth_mesh` signature (#251)
 

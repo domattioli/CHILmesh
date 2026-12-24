@@ -187,7 +187,7 @@ def _check_boundary_block(lines, i, path, stacklevel, error=Fort14ParseError, le
         if not lenient:
             raise error(text)
         if stacklevel is not None:
-            warnings.warn(f"{text}. The mesh loads with the rows that are present.",
+            warnings.warn(f"{text}. The mesh loads with incomplete boundary lists.",
                           TruncatedBoundaryWarning, stacklevel=stacklevel + 2)
 
     pos, spans, wrong = i, [], []
