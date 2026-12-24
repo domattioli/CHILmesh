@@ -1,12 +1,8 @@
 # CHILmesh Public API Reference
 
-CHILmesh processes, smooths, and analyzes 2D triangular, quadrilateral, and mixed-element meshes. Every public method in this file is stable through v1.0. This file lists the methods first, then the capabilities, the mesh registry, and the command-line tools.
+CHILmesh processes, smooths, and analyzes 2D triangular, quadrilateral, and mixed-element meshes. This file lists the methods first, then the capabilities, the mesh registry, and the command-line tools.
 
-**Version:** 0.2.0  
-**Stability:** Stable (guaranteed through v1.0)  
-**Access Interface:** CHILmesh Access Interface (CAI)  
-**Last Updated:** 2026-04-27  
-**API Version:** 1.0
+The stable subset for downstream projects is in the [CHILmesh Access Interface](CHILmesh_Access_Interface.md).
 
 ## Contents
 
@@ -43,15 +39,16 @@ from chilmesh.bridge import (
 
 ### File I/O methods
 
-#### `read_from_fort14(path: Path, compute_layers: bool = True, compute_adjacencies=None, *, report: bool = False, strict: bool = True) -> CHILmesh`
+#### `read_from_fort14(filename: Path, compute_layers: bool = True, compute_adjacencies=None, *, report: bool = False, strict: bool = True) -> CHILmesh`
 **Stability:** Stable | **Complexity:** O(n log n)
 
 Loads a mesh from an ADCIRC `.fort.14` file.
 
 **Parameters:**
 
-- `path`: the fort.14 file path.
-- `compute_layers`: if False, the method skips skeletonization (fast bulk loading).
+- `filename`: the fort.14 file path.
+- `compute_layers`: if False, the method skips the layer peel (bulk loading).
+- `compute_adjacencies`: None (default) follows `compute_layers`. With `compute_layers=False`, pass True if you need topology queries such as `edge2vert` or `get_vertex_edges`; without it they raise `KeyError`. `boundary_edges` works without the tables.
 - `strict`: if True (default), an element row that lists fewer node ids than it declares, or a node id that is not an integer (`1.9`, `nan`, `x`), raises `Fort14ParseError` naming the line, the element and the counts or token. Integer-valued forms (`3.0`, `1e0`) are accepted, tokens after the declared node count are ignored, and the plain reader does not limit the row to 3 or 4 nodes. If False, the old lossy read is kept (a short row is padded, `1.9` reads 1) and one `chilmesh.fort14_io.LenientParseWarning` names the first defect; a clean file warns nothing. (#364)
 
 **Raises:** `Fort14ParseError` (a `ValueError`) for the cases above; `ValueError` for a duplicate or unknown node id.
@@ -63,7 +60,7 @@ mesh_fast = CHILmesh.read_from_fort14(Path("mesh.fort.14"), compute_layers=False
 
 ---
 
-#### `read_from_2dm(path: Path, compute_layers: bool = True, compute_adjacencies=None, *, strict: bool = True) -> CHILmesh`
+#### `read_from_2dm(filename: Path, compute_layers: bool = True, compute_adjacencies=None, *, strict: bool = True) -> CHILmesh`
 **Stability:** Stable | **Complexity:** O(n log n)
 
 Loads a mesh from an SMS `.2dm` file. With `strict=True` (default) an `E3T` or `E4Q` card with too few node ids, a non-integer node id, or a numeric non-integer token on an `NS` card raises `ValueError` naming the line. `strict=False` keeps the old lossy read and emits one `LenientParseWarning`. (#364)
@@ -81,7 +78,7 @@ success = mesh.write_to_fort14("output.fort.14", grid_name="My Mesh")
 
 ---
 
-#### `from_admesh_domain(record, compute_layers: bool = True) -> CHILmesh`
+#### `from_admesh_domain(record, compute_layers: bool = True, compute_adjacencies=None) -> CHILmesh`
 **Stability:** Stable | **Complexity:** O(n log n)
 
 Loads a mesh from a Valence catalog record (duck-typed).
@@ -155,7 +152,7 @@ Returns an array of shape (m, 2). Column 0 holds the first adjacent element. Col
 #### `elem_quality(elem_ids: Optional[List[int]] = None, quality_type: str = 'skew') -> Tuple[np.ndarray, np.ndarray, Dict]`
 **Stability:** Stable | **Complexity:** O(m)
 
-Returns `(quality_array, angles_array, stats_dict)`. The stats_dict has the keys 'mean', 'min', 'max', 'std'.
+Returns `(quality_array, angles_array, stats_dict)`. The stats_dict has the keys 'mean', 'median', 'min', 'max', 'std'.
 
 ```python
 quality, angles, stats = mesh.elem_quality()
@@ -164,17 +161,17 @@ poor_count = np.sum(quality < 0.3)
 
 ---
 
-#### `interior_angles(elem_ids: Optional[List[int]] = None) -> np.ndarray`
+#### `interior_angles(elem_ids: Optional[List[int]] = None, reflex: bool = False) -> np.ndarray`
 **Stability:** Stable | **Complexity:** O(m)
 
-Returns an array of angles in degrees for the specified elements.
+Returns an array of shape (m, 3|4) with angles in degrees for the specified elements. In a mixed mesh the fourth value of a triangle is 0.
 
 ---
 
 #### `get_layer(layer_idx: int) -> Dict[str, np.ndarray]`
 **Stability:** Stable | **Complexity:** O(1)
 
-Returns a dict for the layer at `layer_idx`, with the keys 'OE' (outer edges), 'IE' (inner edges), 'OV' (outer verts), and 'IV' (inner verts).
+Returns a dict for the layer at `layer_idx`, with the keys 'OE' (outer element ids), 'IE' (inner element ids), 'OV' (outer vertex ids), 'IV' (inner vertex ids), and 'bEdgeIDs' (boundary edge ids).
 
 ```python
 layer = mesh.get_layer(0)
@@ -184,23 +181,23 @@ outer_verts = layer['OV']
 ---
 
 #### `admesh_metadata() -> Dict[str, Any]`
-**Stability:** Stable | **Complexity:** O(1)
+**Stability:** Stable | **Complexity:** O(n)
 
-Returns a dict with `node_count`, `element_count`, `element_type` ('tri'/'quad'/'mixed'), `bounding_box` ((x_min, y_min), (x_max, y_max)), and `element_types`.
+Returns a dict with `node_count`, `element_count`, `element_type` ('Triangular'/'Quadrilateral'/'Mixed-Element'), and `bounding_box` (a dict with the keys 'min_x', 'min_y', 'max_x', 'max_y').
 
 ---
 
 ### Mesh modification methods (v0.2.0+)
 
 #### `add_advancing_front_element(vertices: List[int], elem_type: str = "tri") -> int`
-**Stability:** Stable | **Complexity:** O(k)
+**Stability:** Stable | **Complexity:** O(n log n), because the adjacency tables are rebuilt
 
-Adds an element during advancing-front generation. Returns the new element ID.
+Adds an element during advancing-front generation. Returns the new element ID. All vertices must exist already. The call clears `layers`.
 
 **Parameters:**
 
 - `vertices`: [v0, v1, v2] for a tri or [v0, v1, v2, v3] for a quad.
-- `elem_type`: 'tri' or 'quad'.
+- `elem_type`: 'tri' or 'quad'. A quad needs a mesh with 4-column connectivity.
 
 ```python
 new_elem_id = mesh.add_advancing_front_element([v1, v2, v3], 'tri')
@@ -250,24 +247,44 @@ pinches = mesh.pinch_points(width_threshold=0.3)
 
 ### Smoothing and optimization methods
 
-#### `smooth_mesh(method: str, acknowledge_change: bool = False, **kwargs) -> np.ndarray`
+#### `smooth_mesh(method: str, acknowledge_change: bool = False, *, sdf=None, size_fn=None, **kwargs) -> np.ndarray`
 **Stability:** Stable | **Complexity:** O(iterations * n)
 
-Smooths the mesh with the 'direct' or 'angle_based' method. `acknowledge_change` must be True.
+Smooths the mesh in place and returns the new points. `acknowledge_change` must be True. Any other method name raises `ValueError`.
+
+**Methods:**
+
+- `'fem'`: runs `direct_smoother`.
+- `'angle-based'`: runs `angle_based_smoother`.
+- `'sdf'`: runs the ADMESH spring-based truss. It needs `sdf=<callable>` and a triangle-only mesh, and it can change the triangulation.
+
+`size_fn` is an optional target size function. For `'fem'` and `'angle-based'`, `kwargs` go to the smoother.
+
+```python
+mesh.smooth_mesh("fem", acknowledge_change=True)
+mesh.smooth_mesh("angle-based", acknowledge_change=True, n_iter=10)
+```
 
 ---
 
-#### `angle_based_smoother(angle_limit: float = 30.0) -> np.ndarray`
-**Stability:** Stable | **Complexity:** O(n)
+#### `angle_based_smoother(n_iter: int = 100, omega: float = 0.5, tol: float = 1e-8, size_fn=None) -> np.ndarray`
+**Stability:** Stable | **Complexity:** O(n_iter * n)
 
-Enforces a minimum interior angle. Returns the new point coordinates.
+Moves interior vertices toward equal angles (Zhou and Shimada). Returns the new point coordinates and does not change the mesh.
+
+**Parameters:**
+
+- `n_iter`: maximum number of passes.
+- `omega`: initial relaxation factor.
+- `tol`: stops when the largest move is below this value.
+- `size_fn`: optional target size function.
 
 ---
 
-#### `direct_smoother(kinf: float = 1e12) -> np.ndarray`
-**Stability:** Stable | **Complexity:** O(n)
+#### `direct_smoother(kinf=1e12, freeze_quad_nodes: bool = False, solver: str = 'direct', tol: float = 1e-8, maxiter: int | None = None, size_fn=None) -> np.ndarray`
+**Stability:** Stable | **Complexity:** one sparse linear solve
 
-Applies the direct smoothing method. Returns the new point coordinates.
+Applies the direct FEM smoothing method (Balendran). Returns the new point coordinates and does not change the mesh. `solver='iterative'` uses less memory on large meshes.
 
 ---
 
@@ -280,7 +297,7 @@ Applies the direct smoothing method. Returns the new point coordinates.
 | `n_edges` | int (read-only) | Number of edges |
 | `points` | ndarray (n_verts, 3) (read-only) | Vertex coordinates (x, y, z) |
 | `connectivity_list` | ndarray (n_elems, 3\|4) (read-only) | Element connectivity |
-| `layers` | Dict (read-only) | Skeletonization layers |
+| `layers` | Dict (read-only) | Layers from the layer peel |
 | `grid_name` | str (read/write) | Grid name for fort.14 output |
 | `adjacencies` | Dict (read-only) | Low-level structures (internal use) |
 
@@ -289,6 +306,8 @@ Applies the direct smoothing method. Returns the new point coordinates.
 ## Bridge adapters (v0.2.0+)
 
 ### Legacy research adapter
+
+The other two adapters do not have these methods.
 
 | Method | Description |
 |--------|-------------|
@@ -314,9 +333,9 @@ Applies the direct smoothing method. Returns the new point coordinates.
 
 ## Module functions
 
-#### `write_fort14(filename: Path, points: np.ndarray, elements: np.ndarray, grid_name: str) -> bool`
+#### `write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = False) -> bool`
 
-Writes mesh data directly to fort.14, without a CHILmesh instance. Complexity: O(n).
+Writes a CHILmesh instance to fort.14, as `mesh.write_to_fort14(filename)` does. Complexity: O(n).
 
 ---
 
@@ -363,13 +382,7 @@ The verbs `info`, `convert`, `smooth` and `plot` do not accept `.chil`.
 
 ## Stability guarantees
 
-Every method in this document is stable through v1.0:
-
-- Signatures do not change.
-- Return types do not change.
-- Behavior does not change.
-
-**Breaking changes policy:** a major version bump, a 2-week deprecation notice, and migration guidance.
+A breaking change to a method marked Stable needs a major version bump, a 2-week notice, and migration guidance. Version 2.0.0 has such changes: see the [migration guide](DOWNSTREAM_MIGRATION_GUIDE.md).
 
 ### Deprecations (v0.1.1 to v0.2.0)
 
@@ -395,11 +408,12 @@ Every method in this document is stable through v1.0:
 
 ## Performance notes
 
-Phase 1-3 optimizations eliminated the O(n²) behaviors of v0.1.1. Current complexity classes:
+Complexity classes:
 
-- **O(1):** `get_vertex_edges(v)`, `get_vertex_elements(v)`, individual `elem2edge()` and `edge2vert()` calls.
+- **O(k), k = vertex degree:** `get_vertex_edges(v)`, `get_vertex_elements(v)`.
+- **O(1):** individual `elem2edge()` and `edge2vert()` calls.
 - **O(n):** `boundary_edges()`, `elem_quality()`, `pinch_points()`.
-- **O(n log n):** `read_from_fort14()`, `read_from_2dm()`.
+- **O(n log n):** `read_from_fort14()`, `read_from_2dm()`, without the layer peel. The pure-Python peel adds a cost that grows with edge count times layer count.
 
 ---
 
@@ -431,12 +445,15 @@ print(f"Poor elements: {report['poor_count']}")
 ### Advancing-front generation
 
 ```python
-boundary = mesh.advancing_front_boundary_edges()
-while len(boundary) > 4:
-    v1, v2 = mesh.edge2vert(boundary[0])[0]
-    v3 = mesh.n_verts  # New vertex
-    new_elem = mesh.add_advancing_front_element([v1, v2, v3], 'tri')
-    boundary = mesh.advancing_front_boundary_edges()
+import numpy as np
+from chilmesh import CHILmesh
+
+# One triangle, plus vertex 3, which no element uses yet
+points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], dtype=float)
+mesh = CHILmesh(np.array([[0, 1, 2]]), points)
+
+new_elem = mesh.add_advancing_front_element([1, 3, 2], 'tri')  # all vertices must exist
+print(new_elem, mesh.advancing_front_boundary_edges())
 ```
 
 ---
@@ -448,7 +465,7 @@ while len(boundary) > 4:
 | File formats | ADCIRC fort.14 (open and flow boundary node lists kept; barrier back nodes, heights and coefficients are not written, so `write_to_fort14` warns and `fort14_io.read_fort14_raw` / `write_fort14_raw` keep them), fort.13 nodal attributes, fort.15 control file; SMS Aquaveo .2dm (reader and writer keep `NS` nodestrings); ADCIRC output fort.61/62/63/64, maxele.63, maxvel.63 (ASCII and NetCDF); ADCIRC hot start fort.67/68, binary and NetCDF, read only, 2D runs only (`read_hotstart` returns a `HotStart`; the binary wave radiation stress block, the means and variances block and the IMHS 10 `ch1` array are experimental, read from the ADCIRC source with no real file to check against); boundary forcing fort.19, fort.20, fort.24; fort.22 best-track; OWI wind and pressure; Gmsh .msh 2.2 and 4.1; SCHISM hgrid.gr3 (`Mesh.read_from_gr3`, `Mesh.write_to_gr3`, see `docs/GR3_FORMAT.md`); header-only `summary()` for fort.14, .2dm, fort.13, fort.15, .msh, .npy and .npz without loading the mesh | `Mesh.read_from_fort14`, `read_fort13`, `read_fort15`, `Mesh.read_from_2dm`, `Mesh.read_from_msh`, `chilmesh.summary`, `read_adcirc_output`, `read_adcirc_output_nc`, `read_hotstart`, `read_fort19`, `read_fort20`, `read_fort24`, `read_fort22_besttrack`, `read_owi`, `Mesh.write_to_2dm` |
 | Topology | Triangular, quadrilateral and mixed meshes on one API; seven adjacency tables; concentric layer peel with per-layer `OE`, `IE`, `OV`, `IV` and boundary-edge IDs | `Mesh.peel_layers`, `mesh.layers` |
 | Quality | Skew quality and interior angles per element; per-edge Courant number and a CFL gate from depths and a time step | `Mesh.elem_quality`, `courant_number`, `cfl_gate` |
-| Smoothing | Balendran direct FEM; Zhou-Shimada angle-based; ADMESH spring-based truss against a signed distance function; plain Laplacian. FEM, angle-based and truss accept an optional target size function. Boundary nodes fixed, topology unchanged, mixed meshes accepted | `Mesh.smooth_mesh(method=...)`, `Mesh.smooth` |
+| Smoothing | Balendran direct FEM; Zhou-Shimada angle-based; ADMESH spring-based truss against a signed distance function; plain Laplacian. FEM, angle-based and truss accept an optional target size function. Boundary nodes stay fixed. FEM, angle-based and Laplacian keep the topology and accept mixed meshes; the truss is triangle-only and can change the triangulation | `Mesh.smooth_mesh(method=...)`, `Mesh.smooth` |
 | Mutation | 13 topology operations: split triangle, split edge, split boundary edge, swap edge, merge elements, remove vertex, collapse edge, insert vertex, move boundary node, split triangles, topological smoothing, local re-peel, layer diff | `chilmesh.mutations` |
 | Boundary editing | Advancing-front element addition, boundary-loop removal, pinch-point detection in narrow channels | `Mesh.add_advancing_front_element`, `Mesh.remove_boundary_loop`, `Mesh.pinch_points` |
 | Spatial queries | Point-in-element, radius search and k-nearest vertices by KD-tree candidate search. The index is built once, at construction or on the first query, and is refreshed after mesh edits | `Mesh.find_element`, `Mesh.find_elements_in_radius`, `Mesh.nearest_vertices` |
@@ -460,7 +477,7 @@ while len(boundary) > 4:
 
 ## Fetching meshes with `chilmesh.registry`
 
-Meshes come through Valence. The `chilmesh.registry` module ships in 1.5.5 (unreleased).
+Meshes come through Valence. The `chilmesh.registry` module ships since 1.5.5.
 
 1. The module uses only the standard library.
 2. It checks each download against the SHA-256 hash that the service reports.

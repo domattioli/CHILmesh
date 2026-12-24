@@ -20,24 +20,24 @@ pytest tests/test_smoothing.py::TestTriangleSmoother::test_fem_smoother_triangle
 
 ## Test Suite Overview
 
-**42 test files | 982 tests collected**
+Run `pytest --collect-only -q` for the current test count.
 
-- Fast PR mode (`pytest -n auto -m "not slow"`): **928 passed, 52 skipped (~27s)**
-- Full suite adds 2 `slow`-marked `block_o` tests, run on push-to-`main` / `release/**`
+- Full suite: `pytest -n auto`. CI runs this on every pull request and push.
+- Quick local run: `pytest -n auto -m "not slow"` leaves out the `slow`-marked tests.
 
 ### Fixtures (Parametrized)
 
-Most tests run against the built-in meshes via `@pytest.mark.parametrize('mesh', [...])`.
-`conftest.py` exposes 5 fixtures (`FIXTURE_NAMES`); the 4 triangle fixtures form
+Most tests run against the built-in meshes through the `mesh` fixture in `conftest.py`.
+`_fixture_names.py` lists the 5 meshes (`FIXTURE_NAMES`); the 4 triangle fixtures form
 `TRI_FIXTURE_NAMES` for triangle-only parametrizations:
 
-| Fixture | Type | Size | Load Time | Use Case |
-|---------|------|------|-----------|----------|
-| **annulus** | Triangle | Small | ~0.1s | Quick smoke tests |
-| **donut** | Triangle | Medium | ~0.5s | Geometry validation |
-| **block_o** | Triangle | Large (100k elems) | ~30s | Performance baseline (`slow`) |
-| **structured** | Quad | Medium | ~1s | Mixed-element tests |
-| **quad_2x2** | Quad | Tiny (4 elems) | <0.01s | Quad/mixed unit cases |
+| Fixture | Type | Elements | Use Case |
+|---------|------|---------:|----------|
+| **annulus** | Triangle | 580 | Quick smoke tests |
+| **donut** | Triangle | 276 | Geometry validation |
+| **block_o** | Triangle | 5,214 | Largest bundled mesh |
+| **structured** | Triangle | 660 | Regular grid |
+| **quad_2x2** | Quad | 4 | Quad unit cases |
 
 ### Test Categories
 
@@ -55,8 +55,8 @@ pytest -v
 
 ### Exclude slow tests
 ```bash
-pytest -m "not slow" -v        # Skip block_o fixtures
-pytest -k "not block_o" -v     # Alternative syntax
+pytest -m "not slow" -v        # Skip slow-marked tests
+pytest -k "not block_o" -v     # Skip tests on the block_o fixture
 ```
 
 ### Specific test class/function
@@ -67,7 +67,6 @@ pytest tests/test_smoothing.py::TestTriangleSmoother::test_fem_smoother_triangle
 
 ### With coverage
 ```bash
-pip install pytest-cov
 pytest --cov=src/chilmesh --cov-report=html tests/
 # Open htmlcov/index.html
 ```
@@ -85,29 +84,24 @@ pytest --cov=src/chilmesh --cov-report=html tests/
 
 ```python
 import pytest
-from chilmesh import CHILmesh
+from chilmesh import examples
 
-@pytest.mark.parametrize("mesh", ["annulus", "donut"])
-def test_my_feature(mesh):
-    """
-    Describe what is being tested.
-    
-    Args:
-        mesh: Built-in fixture name (annulus, donut, block_o, structured)
-    """
-    m = CHILmesh.from_fixture(mesh)
-    
-    # Arrange: setup
-    result = m.some_operation()
-    
-    # Act: execute
-    assert result is not None
-    assert len(result) == expected_length, "descriptive assertion message"
+@pytest.mark.parametrize("name", ["annulus", "donut"])
+def test_my_feature(name):
+    """Describe what is being tested."""
+    # Arrange. Tests share cached meshes: copy before you change one.
+    m = getattr(examples, name)().copy()
+
+    # Act
+    areas = m.signed_area()
+
+    # Assert
+    assert len(areas) == m.n_elems, f"{len(areas)} areas for {m.n_elems} elements"
 
 @pytest.mark.slow  # Mark slow tests
 def test_expensive_operation():
-    m = CHILmesh.from_fixture("block_o")
-    # expensive test...
+    m = examples.block_o()
+    assert m.n_layers > 0
 ```
 
 ### Assertions
@@ -119,29 +113,28 @@ def test_expensive_operation():
 
 - **Use parametrize for fixture variants:**
   ```python
-  @pytest.mark.parametrize("mesh", ["annulus", "donut", "block_o"])
-  def test_layers_consistent(mesh):
-      m = CHILmesh.from_fixture(mesh)
+  @pytest.mark.parametrize("name", ["annulus", "donut", "block_o"])
+  def test_layers_consistent(name):
+      m = getattr(examples, name)()
       assert m.n_layers > 0
   ```
 
 - **Test MATLAB parity explicitly:**
   ```python
   def test_layer_count_matches_reference():
-      m = CHILmesh.from_fixture("block_o")
-      assert m.n_layers == BLOCK_O_LAYER_COUNT_FROM_MATLAB
+      m = examples.block_o()
+      assert m.n_layers == 9, "layer count differs from the reference"
   ```
 
 ## Debugging Tests
 
 ### Print debug info
 ```bash
-pytest -v -s tests/test_smoothing.py  # -s = capture stdout
+pytest -v -s tests/test_smoothing.py  # -s = do not capture stdout
 ```
 
 ### Drop into debugger on failure
 ```bash
-pip install pytest-pdb
 pytest --pdb tests/test_smoothing.py  # Drops to (Pdb) on failure
 ```
 
@@ -152,36 +145,33 @@ pytest -vv -s tests/test_smoothing.py::TestTriangleSmoother::test_fem_smoother_t
 
 ## Known Issues & Skipped Tests
 
-**52 tests skipped (fast PR mode).** Skips are environment- or geometry-conditional, not failures:
-- **External MATLAB parity** (`test_skeletonization_matlab_parity_external.py`): require `the external parity dependency` + large mesh files not bundled. Run manually: `pip install the external parity dependency && pytest tests/test_skeletonization_matlab_parity_external.py -v`
-- **C++ backend equivalence** (`test_backend_equivalence.py`): skipped when `chilmesh_cpp` extension is not built (`pip install -e ".[cpp]"` or build the extension to exercise these).
+Skips are environment- or geometry-conditional, not failures:
+- **External MATLAB parity** (`test_peel_matlab_parity_external.py`): needs the `valence-domains` package and meshes that are not bundled. Run manually: `pip install valence-domains && CHILMESH_RUN_EXTERNAL_PARITY=1 pytest tests/test_peel_matlab_parity_external.py -v`
+- **C++ backend equivalence** (`test_backend_equivalence.py`): skipped when `chilmesh_cpp` extension is not installed. Run `pip install "chilmesh[cpp]"` (prebuilt wheel) or `pip install ./src/chilmesh_cpp` (source build) to exercise these.
 - **Geometry-conditional** (e.g. `test_spatial_indexing.py`): point-location cases that don't apply to holed fixtures (annulus/donut/block_o).
 
 ## CI & Release Gates
 
 - **Test gate:** All tests must pass before PR merge
-- **Coverage gate:** `--cov-fail-under=80` on push-to-`main` / `release/**`. PR runs skip coverage to keep feedback fast (#122, TEST-AUDIT F13). Floor was set after F1 raised `CHILmesh.py` line coverage from 73 % → 89 % and overall to 83 %.
-- **Performance gate:** No regression in block_o initialization time
+- **Coverage gate:** `--cov-fail-under=80` on pull requests and pushes
+- **Timing tests:** a few tests assert wall-clock limits; `tests/perf_budget.py` widens them when `CI` is set
 
 ### CI Matrix Policy
 
-| Event | Matrix | Rationale |
-|---|---|---|
-| **Pull request** | `ubuntu-latest × py3.11`, `pytest -n auto -m "not slow"` | Fast feedback (~2 min). Skips `block_o` fixture. |
-| **Push to `main` / `release/**`** | `ubuntu-latest × py{3.11, 3.13}` plus `{macos, windows}-latest × py3.13`, `pytest -n auto -v` | Full portability gate; runs `block_o`. |
+Pull requests to `main` or `development` and pushes to `main` or `release/**` run the same matrix (issue #121): `ubuntu-latest × py{3.11, 3.13}` plus `{macos, windows}-latest × py3.13`, with `pytest -n auto -v` and coverage. The matrix runs the full suite, `slow` tests included. The `cpp-equivalence` and `rust-equivalence` jobs build each extension and run the parity tests. The `ci-gate` job passes only when every job passes.
 
-Windows is exercised on every merge to `main` (issue #121). PR cycles stay fast — Linux-only — and Windows-specific regressions are caught at the merge gate, not on every push. The `build-and-smoke` job runs ubuntu-only and uses a `$RUNNER_TEMP`-based venv path that is OS-portable (works under any shell).
+The `build-and-smoke` job runs ubuntu-only and uses a `$RUNNER_TEMP`-based venv path that is OS-portable (works under any shell).
 
 #### xdist worker semantics
 
-`pytest -n auto` spawns one worker process per CPU. Each worker reimports `tests/conftest.py`, so the session-scope mesh cache (`_MESH_CACHE`) is per-worker — no cross-worker race, but each worker pays the `block_o` warmup once on push-to-main runs (PR runs exclude `slow`-marked fixtures). PR-mode local run: `842 passed, 47 skipped, 26.4s` (verified 2026-05-23, issue #122).
+`pytest -n auto` spawns one worker process per CPU. Each worker reimports `tests/conftest.py`, so the session-scope mesh cache (`_MESH_CACHE`) is per-worker — no cross-worker race, but each worker pays the `block_o` load once.
 
 #### Runner cache hygiene
 
 - `actions/setup-python` uses `check-latest: true` so a cached interpreter is replaced when GitHub publishes a newer patch release for the requested minor — `pip cache` still hits because `cache-dependency-path: pyproject.toml`.
 - `MPLCONFIGDIR` is set to a per-run `$RUNNER_TEMP` subdir on every job. matplotlib's first-run font-cache build dominates macOS wall-clock; routing it to tmp keeps the cost predictable and prevents `$HOME` writes on shared runners.
 
-Platform support claim (constitution §Release Checklist): "All tests pass on Python 3.11 / 3.13 × Ubuntu / macOS / Windows."
+Platform support claim: "All tests pass on Python 3.11 / 3.13 × Ubuntu / macOS / Windows."
 
 ## Troubleshooting
 
@@ -194,9 +184,10 @@ pip install -e .
 Expected behavior. ADMESH warmstart may return input unchanged if optimization fails. Not a test failure.
 
 ### Slow test execution
-- Skip block_o: `pytest -m "not slow" -v`
-- On first run, pytest caches fixtures (~30s for block_o)
-- Subsequent runs use cache
+- Skip slow-marked tests: `pytest -m "not slow" -v`
+- Skip block_o: `pytest -k "not block_o" -v`
+- Run in parallel: `pytest -n auto`
+- Meshes are cached in memory for one session, not between runs
 
 ### Flaky tests
 Report with: **mesh name**, **fixture type**, **error message**, **reproduction steps**
@@ -210,6 +201,5 @@ Reproducible: Run 10 times with seed=42
 
 ## Related
 
-- Issue #110: Test suite holistic audit (.planning/TEST-AUDIT.md)
+- Issue #110: Test suite holistic audit
 - Issue #111: Test surface audit + upstream report
-- `.specify/memory/constitution.md`: Test-first principle (Principle III)

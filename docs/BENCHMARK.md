@@ -2,7 +2,7 @@
 
 > Historical record: measured on chilmesh 0.3.0 to 1.4.1 (headline figures at 1.2.2) on single maintainer machines that this file does not name or specify. Not a current performance claim.
 
-The C++ extension runs adjacency plus layer peel on the 531,680-element ENPAC2003 mesh in 1.44 s against 12.30 s for the Python full init on the same arrays, an 8.6× speedup at chilmesh 1.2.2. That is an extension-level figure: in releases up to 1.6.0, `CHILmesh(...)` construction did not call the C++ backend. With the wiring added after 1.6.0, end-to-end `CHILmesh(...)` construction gains about 1.3× (section 2). Every number below regenerates from the committed harness. Absolute times are machine-dependent.
+The C++ extension runs adjacency plus layer peel on the 531,680-element ENPAC2003 mesh in 1.44 s against 12.30 s for the Python full init on the same arrays, an 8.6× speedup at chilmesh 1.2.2. That is an extension-level figure: in releases up to 1.6.0, `CHILmesh(...)` construction did not call the C++ backend. With the wiring added after 1.6.0, end-to-end `CHILmesh(...)` construction gains about 1.3× (section 2). The committed harness can repeat the measurements on your machine; it does not reproduce the exact numbers. Section 10 predates the harness. Absolute times are machine-dependent.
 
 **Version:** 1.2.2
 **Headline reference mesh:** EasternPacific_ENPAC2003 (272,913 vertices, 531,680 elements, 804,728 edges, 75 layers). It is a continental-scale ADCIRC mesh; meshes come through Valence (see `chilmesh.registry`).
@@ -29,7 +29,7 @@ Run the committed harness:
 2. For the Octave column, put `octave` on PATH.
 3. For the C++ column, run `pip install "chilmesh[cpp]"` (prebuilt wheel) or `pip install ./src/chilmesh_cpp` (source build).
 
-The harness asserts `n_layers` parity across all available implementations. Stale hand-entered figures cannot creep back in.
+The harness checks `n_layers` parity across all available implementations. The tables in this file were entered by hand from past runs.
 
 Section-specific commands appear beside their tables.
 
@@ -45,7 +45,7 @@ End-to-end `CHILmesh(...)` construction is a different measurement. After 1.6.0,
 
 The remaining end-to-end time is Python work that the C++ extension does not expose: the `Vert2Edge` and `Vert2Elem` dictionaries, `Edge2Elem`, adjacency validation and the spatial index. A stage split on ENPAC2003 gave adjacency 2.6 s (0.84 s of it edge numbering, which C++ now replaces), validation 1.2 s, Python peel 3.3 s against 0.7 s through C++, and spatial index 0.3 s.
 
-Reference workload: EasternPacific_ENPAC2003, 272,913 vertices, 531,680 elements, 75 layers, available through Valence. The medians come from 3 runs on one machine at chilmesh 1.2.2. The algorithms have not changed since. A 1.4.1 rerun on a second machine gave Python 11.89 s and C++ 0.803 s for full init (14.8×).
+Reference workload: EasternPacific_ENPAC2003, 272,913 vertices, 531,680 elements, 75 layers, available through Valence. The medians come from 3 runs on one machine at chilmesh 1.2.2. The code has changed since then. A 1.4.1 rerun on a second machine gave Python 11.89 s and C++ 0.803 s for full init (14.8×).
 
 | Stage | MATLAB (Octave 8.4) | Python | C++ | Rust |
 |---|---:|---:|---:|---:|
@@ -122,7 +122,7 @@ Rendering dominates wall-clock at this scale; topology does not. The table inclu
 | Stage | Time | Engine |
 |---|---:|---|
 | fort.14 parse | 2.11 s | file → arrays |
-| Adjacency build | 5.26 s | `EdgeMap` hash, O(1) edge lookup |
+| Adjacency build | 5.26 s | `EdgeMap` hash table (as of 1.2.2) |
 | Layerize | 5.03 s | concentric layer peel → 75 layers |
 | Spatial index | 0.29 s | `cKDTree` (vertex + centroid) |
 | Quality (signed area) | 41 ms | over 531,680 elements |
@@ -302,7 +302,7 @@ After the #129 boundary-seeding rewrite, `_peel()` (then named `_skeletonize`) h
 
 ## 10. Historical results (pre-1.1.0)
 
-These figures cover the performance arc through v0.4.1. They predate the committed harness and were captured on the maintainer's hardware.
+These figures cover the performance arc through v0.4.1. They predate the committed harness and were captured on the maintainer's hardware. They are records of those versions. Nothing in this section is a guarantee or describes the current release. The v0.1.1 times are estimates.
 
 **Version:** 0.4.1 (Phase 5 spatial indexing + layer-paths, recompiled)
 **Date:** 2026-05-21 (Recompiled from main branch)
@@ -317,11 +317,11 @@ Performance by tagged release:
 
 The 3.33 s end-to-end figure for init + quality analysis on WNAT_Hagen is a v0.3.0 result that carries through v0.4.0 unchanged.
 
-### Current performance (v0.4.1, 2026-05-21 recompile)
+### Performance at v0.4.1 (2026-05-21 recompile)
 
 #### Workflow
 
-| Stage | v0.2.0 | v0.3.0 | v0.4.0 | v0.4.1 (Current) | Δ since v0.2.0 |
+| Stage | v0.2.0 | v0.3.0 | v0.4.0 | v0.4.1 | Δ since v0.2.0 |
 |---|---:|---:|---:|---:|---:|
 | Fast init (no layers) | 3.9 s | 0.44 s | 0.44 s | **1.214 s** | 3.2× |
 | Full init (with layers) | 7.7 s | 3.26 s | 3.26 s | **4.568 s** | 1.7× |
@@ -329,19 +329,17 @@ The 3.33 s end-to-end figure for init + quality analysis on WNAT_Hagen is a v0.3
 | Spatial index build (kd-tree) | n/a | n/a | < 0.5 s | (included) | - |
 | **Total workflow** | **14.3 s** | **3.33 s** | **3.33 s** | **4.637 s** | **3.1×** |
 
-Note (v0.4.1): recompiled May 21, 2026 on an updated environment (Python 3.11.15, Linux x86_64). Full init is slightly slower than the v0.4.0 baseline (3.26s → 4.568s), likely from environment/CPU variance. Quality analysis latency remains sub-millisecond. All query operations maintain O(1) amortized complexity.
+Note (v0.4.1): recompiled May 21, 2026 on an updated environment (Python 3.11.15, Linux x86_64). Full init is slightly slower than the v0.4.0 baseline (3.26s → 4.568s), likely from environment/CPU variance. Quality analysis latency remains sub-millisecond.
 
 #### Query latency (per call, 5k samples, v0.4.1)
 
-| Operation | v0.2.0 | v0.3.0 | v0.4.0 | v0.4.1 (Current) |
+| Operation | v0.2.0 | v0.3.0 | v0.4.0 | v0.4.1 |
 |---|---:|---:|---:|---:|
 | `elem2edge` | 4.4 μs | 2.08 μs | 2.08 μs | **2.09 μs** |
 | `Vert2Edge` lookup | 0.7 μs | 0.17 μs | 0.17 μs | **0.11 μs** |
 | `Elem2Edge` bulk (1k samples) | n/a | 0.14 μs | 0.14 μs | **0.12 μs** |
 | `find_element` (centroid kd-tree + barycentric check) | n/a | n/a | < 50 μs | (unchanged) |
 | `nearest_vertices` (k=5) | n/a | n/a | < 30 μs | (unchanged) |
-
-v0.4.1 status: query latency is stable; O(1) amortized performance holds across all operations.
 
 #### Layer-paths (PR #118)
 
@@ -398,7 +396,7 @@ Total v0.1.1 estimate: 8,700-10,400s (2.4-2.9 hours).
 
 ### Comparison across mesh sizes
 
-Query time stays constant at O(1) regardless of mesh size.
+Query times recorded at v0.2.0:
 
 | Mesh | Vertices | Elements | v0.2.0 Init | Query Time |
 |------|----------|----------|-------------|------------|
@@ -407,15 +405,15 @@ Query time stays constant at O(1) regardless of mesh size.
 | Block_O | 2,811 | 5,214 | 0.20s | 0.004ms |
 | **WNAT_Hagen** | **52,774** | **98,365** | **7.7s** | **0.004ms** |
 
-### Performance guarantees (v0.2.0+)
+### Recorded performance (v0.2.0)
 
-O(1) query performance:
+Query times:
 
 * Edge lookups: 4μs
 * Vertex adjacencies: 0.7μs
 * Element neighbors: 4.4μs
 
-Fast initialization:
+Initialization times:
 
 * Small meshes (<10k verts): <0.1s
 * Medium meshes (10-50k verts): 0.5-5s
@@ -460,13 +458,12 @@ Speedup: 259×, a 64-minute operation in 15 seconds.
 * Correctness: all numerical results identical to v0.1.1
 
 ✅ All 239 tests passing  
-✅ Reproducible across platforms  
 ✅ Numerically identical results to v0.1.1  
 
-### Reproduce the ENPAC2003 pipeline timings
+### Time the ENPAC2003 pipeline on your machine
 
 ```bash
-# Needs chilmesh 1.5.5 (unreleased; 1.5.0 is the current release). Set VALENCE_TOKEN first: export VALENCE_TOKEN=<your token>
+# Needs chilmesh 1.5.5 or newer. Set VALENCE_TOKEN first: export VALENCE_TOKEN=<your token>
 python3 << 'PYTHON'
 from chilmesh import registry
 registry.download_mesh("EasternPacific_ENPAC2003.14", "enpac.14")
@@ -478,7 +475,7 @@ import time
 mesh_path = Path("enpac.14")
 
 start = time.time()
-mesh = CHILmesh.read_from_fort14(mesh_path, compute_layers=False)
+mesh = CHILmesh.read_from_fort14(mesh_path, compute_layers=False, compute_adjacencies=True)
 print(f"Fast init: {time.time() - start:.2f}s")
 
 start = time.time()
@@ -496,16 +493,16 @@ PYTHON
 
 * Phase 1: hash-based edge ID lookup O(1); canonical edge form (min, max) prevents duplicates.
 * Phase 2: Vert2Edge/Vert2Elem as Dict with Set values; type hints; automatic invariant checking.
-* Phase 3: CAI documented guarantee; 3 bridge adapters; 44 integration tests.
+* Phase 3: CAI document; 3 bridge adapters; 44 integration tests.
 
-### Phase 5: optimization investigation (in progress)
+### Phase 5: optimization investigation (as of v0.4.1)
 
-As of 2026-05-21, Phase 5 investigates two optimization paths:
+On 2026-05-21, Phase 5 investigated two optimization paths:
 
 1. Half-Edge Data Structure (#137): evaluate DCEL (doubly-connected edge list) as an alternative to the current EdgeMap + dict-based adjacencies. Preliminary design: `.planning/PHASE-5-HALF-EDGE-OPTIMIZATION-SPEC.md`.
 2. Language optimization: conditional on half-edge showing >2× performance gain; may pursue Rust/C++ bindings in Phase 6.
 
-The v0.4.1 baseline is the reference for optimization decisions.
+The v0.4.1 baseline was the reference for those decisions.
 
 **Last Updated:** 2026-05-21 (v0.4.1 recompile, Phase 5 baseline)
 **Benchmark Version:** 2.1 (v0.4.1)

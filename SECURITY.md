@@ -9,11 +9,10 @@ and source repository.
 
 | Version | Supported |
 |---|---|
-| `1.2.x` (current PyPI release) | ✅ receives fixes |
-| `< 1.2` (older tags) | ⚠️ best-effort only |
+| Latest published release on [PyPI](https://pypi.org/project/chilmesh/) | ✅ receives fixes |
+| Any older release | ❌ upgrade to the latest release |
 
-The current stable release is `1.2.2`. Security fixes go to the latest `1.2.x` series first.
-Patches for older versions are best-effort and not guaranteed.
+Security fixes ship in a new release. They are not backported.
 
 ## Reporting a vulnerability
 
@@ -41,6 +40,9 @@ We acknowledge each report and agree a fix and disclosure timeline with you.
   by malformed mesh input (e.g. invalid vertex coordinates, degenerate elements,
   topological violations) are treated as security concerns, as they could represent
   memory safety vulnerabilities.
+- **Mesh file parsing.** CHILmesh parses untrusted mesh files (`fort.14`, `.2dm` and others).
+  Parser robustness (size and record caps, dtype and index validation) is in scope.
+- **Compiled backends.** To run only the pure-Python backend, set `CHILMESH_BACKEND=python`.
 - **Secrets.** No tokens, API keys, or production credentials are committed to the
   repository. All write surfaces (CI, deployment, PyPI publishing) read secrets
   from the environment / GitHub Actions secrets only.

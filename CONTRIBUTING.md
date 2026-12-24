@@ -11,7 +11,8 @@ manipulation, and analysis. This is the canonical contributor guide
 ```
 src/chilmesh/                Python package (import name chilmesh)
   ├── *.py                   Pure Python modules
-  └── _backend/              C++ extension backend (optional, hybrid)
+  └── backends/              Python wrappers for the optional compiled backends
+src/chilmesh_cpp/             C++ extension (optional, separate package chilmesh-cpp)
 tests/                        pytest suite, parametrized over fixtures
   └── test_*.py              Test files and performance benchmarks
 docs/                         Reference documentation
@@ -29,12 +30,19 @@ source .venv/bin/activate      # (Windows: .venv\Scripts\activate)
 pip install -e ".[dev]"
 ```
 
-The `[dev]` extra installs pytest, pytest-cov, mypy, and other development
-dependencies declared in `pyproject.toml`.
+The `[dev]` extra installs pytest, pytest-cov, pytest-xdist, build, twine and
+netCDF4, as declared in `pyproject.toml`.
 
-Optional C++ backend is built automatically if a C++ compiler is available;
-the library falls back to pure Python if compilation fails (see
-`BUILDING.md` for details on compiler requirements and custom build flags).
+This setup gives the pure-Python backend only. The C++ backend is a separate,
+optional package. Install the prebuilt wheel or build it from source (needs a
+C++ toolchain and CMake):
+
+```bash
+pip install "chilmesh[cpp]"      # prebuilt wheel
+pip install ./src/chilmesh_cpp   # source build
+```
+
+`chilmesh.backend_info()` shows which backends are available.
 
 ## Run the tests
 
@@ -44,7 +52,7 @@ the library falls back to pure Python if compilation fails (see
 pytest -v
 ```
 
-**Fast subset** (excludes the slow `block_o` fixture):
+**Fast subset** (excludes the largest fixture, `block_o`):
 
 ```bash
 pytest -k 'not block_o' -v
@@ -56,9 +64,9 @@ pytest -k 'not block_o' -v
 pytest --cov=src/chilmesh tests/
 ```
 
-Tests are parametrized over four fixtures: `annulus` (small, fast), `donut`
-(medium), `block_o` (large, slow ~30s), and `structured` (regular quad mesh).
-The full suite runs on all four; the fast subset skips `block_o`.
+Most tests are parametrized over five bundled fixtures: `annulus`, `donut`,
+`structured` and `block_o` (triangles; `block_o` is the largest) and `quad_2x2`
+(quads). The full suite runs on all five; the fast subset skips `block_o`.
 
 ## Branch policy (STRICT)
 
@@ -94,7 +102,7 @@ This policy prevents branch sprawl and keeps the history clean. A PR reviews eve
 
 - Public API functions must have type hints.
 - Internal helpers should have type hints where they clarify intent.
-- Run `mypy src/chilmesh` to check (if available in your dev environment).
+- To check types, run `pip install mypy` and then `mypy src/chilmesh`. The `[dev]` extra does not install mypy, and CI does not run it.
 - Code clarity is the goal; comments explain *why*, not *what*.
 
 ## Testing before push

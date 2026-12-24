@@ -16,7 +16,7 @@ All of these attributes are read-only.
 # All read-only public attributes
 
 mesh.points: np.ndarray                  # Shape: [n_verts, 3], dtype: float64
-mesh.connectivity_list: np.ndarray      # Shape: [n_elems, 3|4], dtype: int32
+mesh.connectivity_list: np.ndarray      # Shape: [n_elems, 3|4], dtype: int64
 # Triangles: 3 unique vertices + 1 repeated; Quads: 4 vertices; Mixed: 4-column layout
 
 mesh.n_verts: int                       # Number of vertices
@@ -25,7 +25,7 @@ mesh.n_edges: int                       # Number of edges
 
 mesh.type: str                          # 'Triangular', 'Quadrilateral', or 'Mixed-Element'
 mesh.grid_name: str                     # Optional mesh name
-mesh.boundary_condition: dict | None    # Optional boundary conditions (fort.14 format)
+mesh.boundary_segments: list[dict]      # Boundary segments read from the file ([] if none)
 ```
 
 These invariants hold:
@@ -45,19 +45,19 @@ def boundary_edges(self) -> np.ndarray:
 
 def edge2vert(self, edge_ids: Optional[Union[int, List[int], np.ndarray]]) -> np.ndarray:
     """
-    Get vertex endpoints for edges. Returns ndarray[2] (scalar) or ndarray[m, 2] (array).
+    Get vertex endpoints for edges. Returns shape (m, 2); a scalar id gives (1, 2).
     Vertices in canonical form [v_min, v_max]. O(1) per edge.
     
-    >>> v1, v2 = mesh.edge2vert(5)
+    >>> v1, v2 = mesh.edge2vert(5)[0]
     >>> all_edges = mesh.edge2vert(None)  # All edge endpoints
     """
 
 def elem2edge(self, elem_ids: Optional[Union[int, List[int], np.ndarray]]) -> np.ndarray:
     """
-    Get edge IDs for elements. Returns ndarray[3|4] (scalar) or ndarray[m, 3|4] (array).
+    Get edge IDs for elements. Returns shape (m, 3|4); a scalar id gives (1, 3|4).
     In mixed meshes the fourth column of a triangle is -1 (no edge); skip negative ids. O(1) per element.
     
-    >>> edges = mesh.elem2edge(0)  # 3 or 4 edge IDs
+    >>> edges = mesh.elem2edge(0)[0]  # 3 or 4 edge IDs
     """
 
 def get_vertex_edges(self, vert_id: int) -> Set[int]:
@@ -76,10 +76,10 @@ def get_vertex_elements(self, vert_id: int) -> Set[int]:
 
 def edge2elem(self, edge_ids: Optional[Union[int, List[int], np.ndarray]]) -> np.ndarray:
     """
-    Get elements adjacent to edges. Returns ndarray[2] (scalar) or ndarray[m, 2] (array).
+    Get elements adjacent to edges. Returns shape (m, 2); a scalar id gives (1, 2).
     Boundary edges: [elem, -1]. Interior: [elem1, elem2]. O(1) per edge.
     
-    >>> e1, e2 = mesh.edge2elem(10)
+    >>> e1, e2 = mesh.edge2elem(10)[0]
     >>> neighbors = set([e1, e2]) - {-1}
     """
 ```
@@ -91,23 +91,24 @@ def edge2elem(self, edge_ids: Optional[Union[int, List[int], np.ndarray]]) -> np
 ```python
 def signed_area(self, elem_ids=None) -> np.ndarray:
     """
-    Signed area of elements. Positive=CCW, negative=CW. O(k).
+    Signed area of elements. Positive=CCW, negative=CW. Returns shape (m,). O(k).
     
     >>> areas = mesh.signed_area()
     >>> cw_elements = np.where(areas < 0)[0]
     """
 
-def interior_angles(self, elem_ids=None) -> np.ndarray:
+def interior_angles(self, elem_ids=None, reflex: bool = False) -> np.ndarray:
     """
-    Interior angles at each vertex. Returns degrees. O(k).
+    Interior angles at each vertex, in degrees. Returns shape (m, 3|4); a scalar id gives
+    (1, 3|4). In a mixed mesh the fourth value of a triangle is 0. O(k).
     
-    >>> angles = mesh.interior_angles(0)  # ndarray[3|4]
+    >>> angles = mesh.interior_angles(0)[0]  # 3 or 4 angles
     """
 
 def elem_quality(self, elem_ids=None, quality_type: str = 'skew') -> Tuple[np.ndarray, np.ndarray, Dict]:
     """
     Element quality metrics. Returns (quality[0,1], angles, stats). O(k).
-    stats keys: 'mean', 'min', 'max', 'std'.
+    stats keys: 'mean', 'median', 'min', 'max', 'std'.
     
     >>> quality, angles, stats = mesh.elem_quality()
     >>> print(f"Mean quality: {stats['mean']:.3f}")
@@ -122,25 +123,26 @@ Meshes come through Valence.
 
 ```python
 @staticmethod
-def read_from_fort14(full_file_name: Path, compute_layers: bool = True, compute_adjacencies=None, *,
+def read_from_fort14(filename: Path, compute_layers: bool = True, compute_adjacencies=None, *,
                      report: bool = False, strict: bool = True) -> "CHILmesh":
     """Load from ADCIRC .fort.14. Raises FileNotFoundError, ValueError (Fort14ParseError
     for a short element row or a non-integer node id unless strict=False)."""
 
 @staticmethod
-def read_from_2dm(full_file_name: Path, compute_layers: bool = True, compute_adjacencies=None, *,
+def read_from_2dm(filename: Path, compute_layers: bool = True, compute_adjacencies=None, *,
                   strict: bool = True) -> "CHILmesh":
     """Load from SMS .2dm. Raises FileNotFoundError, ValueError (a short E3T/E4Q card or a
     non-integer node id unless strict=False)."""
 
 @staticmethod
-def from_admesh_domain(record, compute_layers: bool = True) -> "CHILmesh":
+def from_admesh_domain(record, compute_layers: bool = True, compute_adjacencies=None) -> "CHILmesh":
     """
     Create from Valence catalog record (duck-typed, zero imports).
     Record must have 'fort14_path' attribute.
     """
 
-def write_to_fort14(self, filename: str, grid_name: Optional[str] = None) -> bool:
+def write_to_fort14(self, filename: str, grid_name: Optional[str] = None, *,
+                    strict: bool = False, report: bool = False) -> bool:
     """Save to ADCIRC .fort.14. Returns True on success."""
 ```
 
@@ -155,7 +157,8 @@ def copy(self) -> "CHILmesh":
 def admesh_metadata(self) -> Dict[str, Any]:
     """
     Valence compatible metadata.
-    Returns: node_count, element_count, element_type ('tri'/'quad'/'mixed'), bounding_box.
+    Returns: node_count, element_count, element_type ('Triangular'/'Quadrilateral'/
+    'Mixed-Element'), bounding_box (dict with keys min_x, min_y, max_x, max_y).
     """
 ```
 
@@ -217,13 +220,15 @@ def get_element_neighbors(mesh, elem_id):
 def get_vertex_neighbors(mesh, vert_id):
     neighbors = set()
     for edge_id in mesh.get_vertex_edges(vert_id):
-        v1, v2 = mesh.edge2vert(edge_id)
+        v1, v2 = mesh.edge2vert(edge_id)[0]
         neighbors.add(v2 if v1 == vert_id else v1)
     return neighbors
 ```
 
 ### Quality assessment
 ```python
+import numpy as np
+
 quality, angles, stats = mesh.elem_quality()
 poor_elems = np.where(quality < 0.3)[0]
 print(f"Mean quality: {stats['mean']:.3f}, Poor elements: {len(poor_elems)}")
