@@ -12,7 +12,7 @@ before, but they are **not** interchangeable. CHILmesh calls its layer routine
 
 | Construct | What it is | Output type | Common synonyms | CHILmesh |
 |---|---|---|---|---|
-| **Distance field** | scalar: distance from each interior point to the boundary | continuous field over the domain | distance transform, EDT, wall distance, `d(x)`; *signed* variant = SDF | not yet (roadmap; lives in ADMESH for generation) |
+| **Distance field** | scalar: distance from each interior point to the boundary | continuous field over the domain | distance transform, EDT, wall distance, `d(x)`; *signed* variant = SDF | no; a domain distance field belongs to ADMESH (#221) |
 | **Medial axis** | the ridge of the distance field: centers of maximal inscribed disks | continuous 1-D curve/graph (the domain's "spine") | MAT (medial axis transform), symmetric axis, grassfire locus, (loosely) "topological skeleton" | not directly |
 | **Skeleton** | a 1-wide, connectivity-preserving thinning of the shape | discrete 1-px / 1-element curve | thinning, morphological skeleton, centerline | `skeletonize()`; reserved, medial-axis only (#223, unimplemented) |
 | **Layers** | the mesh's elements grouped into concentric bands peeled boundary-inward | partition of elements (integer layer index) | onion peeling, concentric layering, advancing-front layers, (older CHILmesh misnomer) "skeletonization" | `peel_layers()` / `_peel()` → `.layers`, `.n_layers` |

@@ -44,11 +44,11 @@ To keep old behavior, pin the version you need, for example `chilmesh<2`. Only t
 
 Applies to ADMESH, QuADMESH, SegmentAnyMesh and Valence.
 
-- `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` now reject a short element row (fewer node ids than declared) and a node id that is not an integer (`1.9`). Before, the row was padded or the id truncated and the mesh loaded with wrong geometry.
+- `CHILmesh.read_from_fort14`, `CHILmesh.read_from_2dm`, `fort14_io.read_fort14_raw` and `CHILmesh.load` now reject a short element row (fewer node ids than declared) and a node id that is not an integer (`1.9`). Before, many such rows were padded or the id truncated, and the mesh loaded with wrong geometry (`read_fort14_raw` already refused short rows).
 - The new errors are `fort14_io.Fort14ParseError` (fort.14) and `ValueError` (2dm). `Fort14ParseError` subclasses `ValueError`, so `except ValueError` keeps working. The message names the line and the element.
 - A file that ends before all its declared boundary nodes is refused too. Repair the file, or pass `strict=False`: `read_from_fort14` and `load` then keep the complete segments, `read_fort14_raw` also the nodes of the cut one.
 - `3.0`, `1e0` and tokens after the declared node count are still accepted. Calls with a path plus keywords need no change.
-- To read an old bad file as before, pass `strict=False`. It warns once with `fort14_io.LenientParseWarning`. A clean file read with `strict=False` warns nothing.
+- To read an old bad file as before, pass `strict=False`. It warns once with `fort14_io.LenientParseWarning`. A clean file read with `strict=False` warns nothing. A row with fewer than three node ids still fails, as in 1.x, and `read_fort14_raw` refuses every short row in both modes, as in 1.x.
 
 ### Other behavior changes
 
@@ -130,7 +130,7 @@ mesh = Mesh.read_from_fort14("ocean.14")
 
 ### Optional C++ backend
 
-Initialization can use the C++ half-edge extension, a separate package: `pip install "chilmesh[cpp]"`. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`).
+Initialization can use the C++ extension, a separate package: `pip install "chilmesh[cpp]"`. Output is bit-identical to Python (verified by `tests/test_backend_equivalence.py`).
 
 ```python
 import chilmesh

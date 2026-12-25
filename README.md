@@ -44,9 +44,9 @@
 
 **Current release: 2.0.0 (2026-12-25); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x: follow the [upgrade steps](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200), or stay on `chilmesh<2`.
 
-- **Now:** a native `.chil` container format ([#201](https://github.com/domattioli/CHILmesh/issues/201)); benchmarks against competing mesh libraries ([#301](https://github.com/domattioli/CHILmesh/issues/301)).
-- **Next:** MCP server tools ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a streaming GPU mesh view ([#167](https://github.com/domattioli/CHILmesh/issues/167)); a full-lifecycle benchmark on the STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
-- **Later:** one ecosystem with <a href="https://github.com/domattioli/ADMESH"><img src="https://img.shields.io/pypi/v/admesh2D?label=ADMESH&color=9ae6b4&labelColor=2f855a" alt="ADMESH PyPI version"></a> and <a href="https://github.com/domattioli/QuADMESH"><img src="https://img.shields.io/pypi/v/quadmesh?label=QuADMESH&color=f5d0fe&labelColor=c026d3" alt="QuADMESH PyPI version"></a>.
+- **Now:** cover more of the files around an ADCIRC run, such as more edits in fort.15 and more wind formats ([#289](https://github.com/domattioli/CHILmesh/issues/289)).
+- **Next:** tools that let AI assistants open, check, smooth and convert meshes ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a GPU view for meshes with millions of elements ([#167](https://github.com/domattioli/CHILmesh/issues/167)).
+- **Later:** the rest of the `.chil` format, with Valence links, UGRID export and binary storage ([#201](https://github.com/domattioli/CHILmesh/issues/201)); one ecosystem with <a href="https://github.com/domattioli/ADMESH"><img src="https://img.shields.io/pypi/v/admesh2D?label=ADMESH&color=9ae6b4&labelColor=2f855a" alt="ADMESH PyPI version"></a> and <a href="https://github.com/domattioli/QuADMESH"><img src="https://img.shields.io/pypi/v/quadmesh?label=QuADMESH&color=f5d0fe&labelColor=c026d3" alt="QuADMESH PyPI version"></a>.
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
@@ -139,7 +139,7 @@ Error classes and options: [`docs/API.md`](docs/API.md).
 
 ## 5. Examples and CLI
 
-Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)), or use the CLI: `chilmesh info|summary|validate|convert|smooth|plot` (`python -m chilmesh` is equivalent; every subcommand takes `--help`).
+Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)), or use the CLI: `chilmesh info|summary|validate|convert|smooth|plot` (`python -m chilmesh` is equivalent; every subcommand takes `--help`). `info` and `convert` read fort.14 and `.2dm` files, and `convert` writes fort.14; use the Python API for the other formats.
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 

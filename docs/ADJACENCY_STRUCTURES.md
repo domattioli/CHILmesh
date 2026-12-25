@@ -75,7 +75,7 @@ for edge_id in edges:
 - All vertex indices ∈ [0, n_verts); edge indices ∈ [0, n_edges); element indices ∈ [0, n_elems)
 
 ### Edge Consistency
-- Every edge is in the edge list of one element (boundary edge) or two elements (interior edge)
+- In a valid mesh, every edge belongs to one element (boundary edge) or two (interior edge). If a table gives an edge more than two elements, Edge2Elem holds only two of them.
 - Edge2Vert[e] = sorted([v1, v2]) (canonical form)
 - No duplicate edges
 

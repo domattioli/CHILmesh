@@ -1,6 +1,6 @@
 # CHILmesh examples
 
-Each script is self-contained: clone the repo (or `pip install chilmesh`) and run.
+Each script is self-contained. Clone the repo for the scripts, run `pip install chilmesh`, then run a script.
 
 | Script | What it shows |
 |---|---|

@@ -11,8 +11,8 @@ CAI version 1.0, effective from CHILmesh 0.2.0.
 ```python
 # All read-only public attributes
 
-mesh.points: np.ndarray                  # Shape: [n_verts, 3], dtype: float64
-mesh.connectivity_list: np.ndarray      # Shape: [n_elems, 3|4], dtype: int64
+mesh.points: np.ndarray                  # Shape: [n_verts, 3], dtype: float64 from the file readers; the constructor keeps yours
+mesh.connectivity_list: np.ndarray      # Shape: [n_elems, 3|4], dtype: int64 from the file readers; the constructor keeps yours
 # Triangles: 3 unique vertices + 1 repeated; Quads: 4 vertices; Mixed: 4-column layout
 
 mesh.n_verts: int                       # Number of vertices
@@ -134,7 +134,10 @@ def read_from_2dm(filename: Path, compute_layers: bool = True, compute_adjacenci
 def from_admesh_domain(record, compute_layers: bool = True, compute_adjacencies=None) -> "CHILmesh":
     """
     Create from Valence catalog record (duck-typed, zero imports).
-    Record must have 'fort14_path' attribute.
+    Record needs 'path' or 'filename' (a mesh file on this computer), or the arrays
+    'connectivity' and 'points'. Optional: 'format' or 'type' names the reader (fort.14 is
+    the default; "2dm" and "SMS_2DM" are the others).
+    Raises FileNotFoundError if the file is not there.
     """
 
 def write_to_fort14(self, filename: str, grid_name: Optional[str] = None, *,
@@ -236,7 +239,8 @@ print(f"Mean quality: {stats['mean']:.3f}, Poor elements: {len(poor_elems)}")
 
 | Exception | When raised |
 |-----------|------------|
-| `ValueError` | Invalid input bounds |
+| `ValueError` | Vertex id out of range, invalid parameter, or a malformed file |
+| `IndexError` | Edge or element id too large (a negative id counts from the end) |
 | `FileNotFoundError` | File I/O fails |
 | `TypeError` | Wrong argument type |
 | `AssertionError` | Internal validation fails (rare) |

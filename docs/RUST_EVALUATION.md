@@ -53,13 +53,13 @@ The fix has two parts:
 
 ### 4.2 The backends differ in internal topology, not in output
 
-- **Python** is the reference. It uses flat numpy arrays (`Edge2Vert`, `Elem2Edge`, `Edge2Elem`), dict adjacencies (`Vert2Edge`, `Vert2Elem`), and an `EdgeMap` hash.
-- **C++** uses a **half-edge (DCEL)** structure (`src/chilmesh_cpp/src/halfedge.*`).
+- **Python** is the reference. It uses flat numpy arrays (`Edge2Vert`, `Elem2Edge`, `Edge2Elem`). Since 2.0.0, `Vert2Edge`, `Vert2Elem` and `EdgeMap` keep their data in compact arrays too.
+- **C++** used a **half-edge (DCEL)** structure in this evaluation (`src/chilmesh_cpp/src/halfedge.*`). Since `chilmesh-cpp` 0.6.3, CHILmesh calls array-based functions (`tables.cpp`).
 - **Rust** uses a **quad-edge** structure (Guibas–Stolfi 1985; four directed edges per undirected edge).
 
 All three produce **bit-identical** layers, adjacency tables, and signed areas. `tests/test_backend_equivalence.py` guards that equivalence.
 
-The quad-edge choice was an explicit experiment (`.planning/008-DECISION.md`). It tested whether a different topology structure would scale better than the flat and half-edge representations. The measurements show that it does not beat the C++ half-edge backend.
+The quad-edge choice was an explicit experiment. It tested whether a different topology structure would scale better than the flat and half-edge representations. The measurements show that it does not beat the C++ half-edge backend.
 
 That result, and the cost of maintaining a second compiled backend, are why the backend is frozen.
 
