@@ -43,18 +43,22 @@ def _load_python_mesh(fixture_name: str) -> CHILmesh:
     """
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CHILMESH_BACKEND", "python")
-        mesh = _load_fixture(fixture_name)
+        # The conftest cache may hold a mesh that C++ built, so load a fresh one.
+        mesh = _load_fixture(fixture_name, cached=False)
     assert mesh._peel_backend == "python"
     return mesh
 
 
-def _load_fixture(fixture_name: str) -> CHILmesh:
+def _load_fixture(fixture_name: str, cached: bool = True) -> CHILmesh:
     if fixture_name == "wnat_hagen":
         path = Path("/tmp/WNAT_Hagen.14")
         if not path.exists():
             pytest.skip("WNAT_Hagen.14 not available in this environment")
         return CHILmesh.read_from_fort14(path, compute_layers=True)
-    return getattr(examples, fixture_name)()
+    load = getattr(examples, fixture_name)
+    if not cached:
+        load = getattr(load, "__wrapped__", load)
+    return load()
 
 
 def _arrays_for_cpp(mesh: CHILmesh):
