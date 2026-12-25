@@ -44,9 +44,9 @@
 
 **Current release: 2.0.0 (2026-12-25); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x: follow the [upgrade steps](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200), or stay on `chilmesh<2`.
 
-- **Next:** cover more of the files around an ADCIRC run, such as more edits in fort.15 and more wind formats ([#289](https://github.com/domattioli/CHILmesh/issues/289)).
-- **Later, in this order:** tools that let AI assistants open, check, smooth and convert meshes ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a GPU view for meshes with millions of elements ([#167](https://github.com/domattioli/CHILmesh/issues/167)); the rest of the `.chil` format, with Valence links, UGRID export and binary storage ([#201](https://github.com/domattioli/CHILmesh/issues/201)).
-- **Long term:** one ecosystem with <a href="https://github.com/domattioli/ADMESH"><img src="https://img.shields.io/pypi/v/admesh2D?label=ADMESH&color=9ae6b4&labelColor=2f855a" alt="ADMESH PyPI version"></a> and <a href="https://github.com/domattioli/QuADMESH"><img src="https://img.shields.io/pypi/v/quadmesh?label=QuADMESH&color=f5d0fe&labelColor=c026d3" alt="QuADMESH PyPI version"></a>.
+- **Now:** cover more of the files around an ADCIRC run, such as more edits in fort.15 and more wind formats ([#289](https://github.com/domattioli/CHILmesh/issues/289)).
+- **Next:** tools that let AI assistants open, check, smooth and convert meshes ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a GPU view for meshes with millions of elements ([#167](https://github.com/domattioli/CHILmesh/issues/167)).
+- **Later:** the rest of the `.chil` format, with Valence links, UGRID export and binary storage ([#201](https://github.com/domattioli/CHILmesh/issues/201)); one ecosystem with <a href="https://github.com/domattioli/ADMESH"><img src="https://img.shields.io/pypi/v/admesh2D?label=ADMESH&color=9ae6b4&labelColor=2f855a" alt="ADMESH PyPI version"></a> and <a href="https://github.com/domattioli/QuADMESH"><img src="https://img.shields.io/pypi/v/quadmesh?label=QuADMESH&color=f5d0fe&labelColor=c026d3" alt="QuADMESH PyPI version"></a>.
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
