@@ -1,12 +1,6 @@
 """Command-line interface for chilmesh.
 
-Wraps the public API in a small argparse entry point so non-Python consumers
-can inspect, convert, smooth, and plot meshes without writing scripts. See
-``chilmesh --help`` for the full subcommand list.
-
-The entry point is registered in ``pyproject.toml`` as
-``chilmesh = "chilmesh.cli:main"`` and is also runnable via
-``python -m chilmesh``.
+Run ``chilmesh --help`` or ``python -m chilmesh --help`` for the subcommands.
 """
 from __future__ import annotations
 
@@ -35,9 +29,8 @@ _SMOOTH_METHODS = ("angle-based", "fem", "laplacian")
 def _detect_format(path: Path) -> str:
     """Infer mesh format from a filename suffix.
 
-    ``.14`` and ``.fort.14`` → ``fort14``; ``.2dm`` → ``2dm``. Raises
-    :class:`SystemExit` with a descriptive message on unknown suffixes so the
-    caller sees a clean CLI error rather than a stack trace.
+    ``.14``, ``.fort.14`` and ``.grd`` give ``fort14``; ``.2dm`` gives ``2dm``.
+    Any other suffix raises :class:`SystemExit` with a message.
     """
     name = path.name.lower()
     if name.endswith(".2dm"):
@@ -105,11 +98,7 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
-    """Convert a mesh between supported formats.
-
-    Currently reads fort.14 / .2dm and writes fort.14. The output format is
-    inferred from the output suffix.
-    """
+    """Convert a mesh: reads fort.14 or .2dm, writes fort.14."""
     in_path = Path(args.input)
     out_path = Path(args.output)
     mesh = _load_mesh(in_path, compute_layers=False)

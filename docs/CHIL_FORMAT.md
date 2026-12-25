@@ -1,6 +1,6 @@
 # The `.chil` container format
 
-**EXPERIMENTAL.** The `.chil` format and the `chilmesh.chil_io` module are experimental. The current layout is `format_version = 0`. CHILmesh 1.8.x reads `format_version = 0` archives written by 1.8.x; later minor releases may require migration.
+The `.chil` format and the `chilmesh.chil_io` module are **experimental**. The current layout is `format_version = 0`. CHILmesh 1.8 and newer read and write it; a later release may require migration.
 
 ## What a `.chil` is
 
@@ -38,13 +38,13 @@ The `crs` value is a label. CHILmesh stores it and returns it. It never interpre
 
 Exactly one `fort14` part is required. At most one part each of `fort13`, `fort15` and `domain_boundary` is allowed. Parts of kind `ext_member` are limited only by `max_members`.
 
-Roles describe how the bytes were made:
+Roles describe how the bytes were made, not who made them:
 
 - `source`: bytes supplied by the caller and copied unchanged (made by `pack`).
 - `generated`: bytes the `fort.14` writer produced from an in-memory mesh (made by `save`).
 - `extension`: opaque bytes supplied by an extension owner. CHILmesh lists and hashes them and never reads them. Only `ext_member` parts have this role.
 
-A role is a claim about how the bytes were made, not about who made them. If any part is `generated`, every other part must be an `ext_member`.
+If any part is `generated`, every other part must be an `ext_member`.
 
 An extension owner adds a table `ext.<owner>` to the manifest and its own members under `ext/<owner>/`. An `ext_member` whose owner has no table is refused. Owner names match `^[a-z][a-z0-9_]{0,63}$` and may not equal a core manifest key. `save` and `pack` never write extension tables or members; only `rewrite_chil` does.
 
@@ -54,8 +54,8 @@ Member names are refused (`member-name`) when they are empty, absolute, contain 
 
 Both create an archive. They differ in how the `fort.14` bytes come to exist.
 
-- `pack` is a photocopy. It reads existing files in binary mode and stores their bytes unchanged, CRLF included. All parts get role `source`. `pack` accepts `fort13`, `fort15` and a Domain Boundary file as companions.
-- `save` is a retyped page. It writes the in-memory mesh through the `fort.14` writer, so the stored text is what CHILmesh writes, not what the original file contained. The `fort.14` part gets role `generated`. A loaded mesh keeps no reference to the archive it came from, so a saved archive never matches the loaded file byte for byte, and companions, extension tables and `source_archive_sha256` are dropped.
+- `pack` reads existing files in binary mode and stores their bytes unchanged, CRLF included. All parts get role `source`. `pack` accepts `fort13`, `fort15` and a Domain Boundary file as companions.
+- `save` writes the in-memory mesh through the `fort.14` writer, so the stored text is what CHILmesh writes, not what the original file contained. The `fort.14` part gets role `generated`. A loaded mesh keeps no reference to the archive it came from, so a saved archive never matches the loaded file byte for byte, and companions, extension tables and `source_archive_sha256` are dropped.
 
 Byte-identical saves hold only within one Python and zlib build. Two saves of the same mesh on different builds may differ in compressed bytes.
 
@@ -74,7 +74,7 @@ Byte-identical saves hold only within one Python and zlib build. Two saves of th
 
 `rewrite_chil(src, dst, ...)` is the only write path that keeps extension tables, extension members and untouched members. It validates `src`, copies every part not named in the request while re-checking its digest, applies the requested changes, sets `source_archive_sha256` to the SHA-256 of the source archive file, and validates the result before writing. `dst` may equal `src`.
 
-It can set `ext` tables, add or replace `fort13`, `fort15`, `domain_boundary` and ext members, remove those parts, and change `crs`. It never replaces or removes the `fort.14`; such a request raises `request` and writes nothing. The reason: extension tables, signatures and companions describe one specific mesh, and swapping the mesh would leave them describing a mesh that is no longer in the archive.
+It can set `ext` tables, add or replace `fort13`, `fort15`, `domain_boundary` and ext members, remove those parts, and change `crs`. It never replaces or removes the `fort.14`; such a request raises `request` and writes nothing. Extension tables, signatures and companions describe one specific mesh, and a swap would leave them describing a mesh that is no longer in the archive.
 
 ## Validate
 
@@ -106,7 +106,7 @@ It can set `ext` tables, add or replace `fort13`, `fort15`, `domain_boundary` an
 
 Pack and validate accept any `fort.14` whose header, elements and node ids pass their checks, so a packed archive can validate and still be refused by load or `--deep` for a reason those checks do not cover.
 
-Node id 0 is refused everywhere. A `fort.14` is one-based; id 0 in an element or boundary row raises `node-id-zero`. The boundary scan reads rows in the reader's order and checks every id it reads up to the first row that does not parse; rows after that row are not scanned.
+Node id 0 is refused everywhere. A `fort.14` is one-based; id 0 in an element or boundary row raises `node-id-zero`. The boundary scan reads rows in the reader's order and checks every id it reads up to the first row that does not parse. Such a row raises `fort14-parse`, as in the fort.14 reader.
 
 Memory use is bounded: the boundary rows of a `fort.14` are scanned as they stream in and are not buffered, so a boundary block of any size is scanned in full.
 
@@ -139,4 +139,4 @@ These belong to later phases of the `.chil` roadmap (design thread: issue #201):
 - Project tie-in such as "produced by" sections and boundary outlines: phase P3.
 - UGRID export and a standalone reader: phase P4.
 - Binary array storage for coordinates and connectivity: phase P5.
-- CRS transforms: not part of format version 0. The `crs` field is a label only.
+- CRS transforms: not part of format version 0.

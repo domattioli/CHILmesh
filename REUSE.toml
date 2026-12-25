@@ -4,10 +4,20 @@ version = 1
 path = "**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2017-2026 Dominik O. Mattioli and Ethan J. Kubatko"
-SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0"
+SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
 path = "src/@CHILmesh/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2017 Ethan J. Kubatko, Dominik Mattioli, Dustin J. West, Dylan Wood, Omar El Khoury"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "src/chilmesh/_vendor_admesh_truss.py"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2026 Dominik O. Mattioli",
+  "2016 Colton Conroy, Ethan Kubatko, and Dustin West — the Ohio State University",
+  "2004-2026 Per-Olof Persson",
+]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"

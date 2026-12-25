@@ -218,3 +218,63 @@ def test_chilmesh_protocol_materialized_output_after_ack(fair_fixture, monkeypat
     from benchmarks.competitors.verification import verify_output
     reference = build_reference(fair_fixture['mesh'], fair_fixture['output'])
     assert verify_output(actual['output'], reference)['verification_state'] == 'verified'
+
+
+OCSMESH_STUB = '''
+import numpy as np
+class Data:
+    coords = np.array([[0., 0.], [1., 0.], [1., 1.], [0., 1.]])
+    values = -np.array([1., 0., 3., -4.25]).reshape(-1, 1)  # ocsmesh stores minus depth
+    tria = np.array(TRIA).reshape(-1, 3)
+    quad = np.array(QUAD).reshape(-1, 4)
+class Mesh:
+    meshdata = Data()
+    @staticmethod
+    def open(path): return Mesh()
+'''
+TWO_TRIANGLES = 'grid\n2 4\n1 0. 0. 1.\n2 1. 0. 0.\n3 1. 1. 3.\n4 0. 1. -4.25\n1 3 1 2 3\n2 3 1 3 4\n'
+
+
+@pytest.mark.parametrize('tria,quad,state', [('[[0, 1, 2], [0, 2, 3]]', '[]', 'verified'), ('[[0, 2, 3], [0, 1, 2]]', '[]', 'failed'),
+                                             ('[[0, 1, 2]]', '[]', 'failed'), ('[[0, 1, 2]]', '[[0, 1, 2, 3]]', 'incomplete')])
+def test_ocsmesh_adapter_restores_depth_sign_and_keeps_file_order(tmp_path, tria, quad, state):
+    from benchmarks.competitors.reference import build_reference
+    from benchmarks.competitors.verification import verify_output
+    mesh = tmp_path / 'm.14'; mesh.write_text(TWO_TRIANGLES)
+    reference = build_reference(mesh, tmp_path / 'ref')
+    (tmp_path / 'ocsmesh-3.2.0.dist-info').mkdir()
+    (tmp_path / 'ocsmesh-3.2.0.dist-info' / 'METADATA').write_text('Name: ocsmesh\nVersion: 3.2.0\n')
+    (tmp_path / 'ocsmesh.py').write_text(OCSMESH_STUB.replace('TRIA', tria).replace('QUAD', quad))
+    env = {**os.environ, 'PYTHONPATH': str(tmp_path) + os.pathsep + os.environ['PYTHONPATH']}
+    p = subprocess.run([sys.executable, str(ADAPTERS / 'ocsmesh_read.py'), '--mesh', str(mesh), '--fair'], env=env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    data = json.loads(p.stdout)
+    assert (data['tool'], data['version'], data['input_format'], data['materialization']) == ('ocsmesh', '3.2.0', 'fort.14', True)
+    assert verify_output(data['output'], reference)['verification_state'] == state
+
+
+def test_ocsmesh_command_and_contract():
+    from benchmarks.competitors.scripts.prepare_fair_campaign import command_for
+    from benchmarks.competitors.w2.tools import operation_contract
+    assert command_for('ocsmesh', 'parse', 'py', 'm.14', 'out')[1:] == [str(ADAPTERS / 'ocsmesh_read.py'), '--mesh', 'm.14', '--fair']
+    ids = {operation_contract(t, 'parse')['contract_id'] for t in ('chilmesh', 'adcircpy', 'ocsmesh')}
+    assert len(ids) == 1 and operation_contract('ocsmesh', 'adjacency-cpp')['equivalence'] == 'not-comparable'
+
+
+def test_edges_and_layers_are_checked_against_the_elements():
+    import copy
+    import numpy as np
+    from benchmarks.competitors.w2.measures import verify_fair_operation
+    from chilmesh import CHILmesh
+    points = np.array([[x, y, 0.] for y in range(4) for x in range(4)], dtype=float)
+    rows = [[a, a + 1, a + 5, a + 4] for a in (0, 1, 2, 4, 5, 6, 8, 9)] + [[10, 11, 15, 10], [10, 15, 14, 10]]
+    good = CHILmesh(np.array(rows), points)
+    proof = verify_fair_operation('adjacency-python', {}, good)
+    assert proof['verification_state'] == 'verified' and proof['n_edges'] == 25 and proof['n_layers'] == good.n_layers
+    assert verify_fair_operation('adjacency-cpp', {}, CHILmesh(np.array(rows), points))['topology_sha256'] == proof['topology_sha256']
+    lost = copy.deepcopy(good); lost.layers['OE'][0] = lost.layers['OE'][0][1:]
+    assert 'layers' in verify_fair_operation('adjacency-python', {}, lost)['reason']
+    wrong = copy.deepcopy(good); wrong.adjacencies['Edge2Vert'] = wrong.adjacencies['Edge2Vert'].copy(); wrong.adjacencies['Edge2Vert'][0] = (0, 15)
+    assert 'edges' in verify_fair_operation('adjacency-python', {}, wrong)['reason']
+    empty = copy.deepcopy(good); empty.layers = {}
+    assert verify_fair_operation('adjacency-python', {}, empty)['verification_state'] == 'failed'

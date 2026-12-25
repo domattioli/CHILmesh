@@ -9,7 +9,8 @@
     "size",
     "source",
     "license",
-    "notes"
+    "notes",
+    "expect"
   ],
   "entries": [
     {
@@ -251,6 +252,174 @@
       "source": "adcirc/adcirc-testsuite adcirc/adcirc_global-tide-2d/fort.24 at aeba15e",
       "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
       "notes": "one constituent (M2), 27330 nodes"
+    },
+    {
+      "name": "quarterannular-2d-hotstart.fort.67",
+      "format": "fort.67",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_quarterannular-2d-hotstart/01_cs/control/fort.67",
+      "lfs": true,
+      "sha256": "01c304035e20488a5b44be95a6f762a958ca46b22ed801a9b08f55e12af49a65",
+      "size": 4000,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_quarterannular-2d-hotstart/01_cs/control/fort.67 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "binary, quarter annular, NHSINC 1800 x DTDP 120; no radiation stress block, no harmonic block; Git LFS object",
+      "expect": {
+        "np": 63,
+        "ne": 96,
+        "time": 216000.0,
+        "iths": 1800,
+        "imhs": 0,
+        "harmonic": false,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "quarterannular-2d-hotstart.fort.68",
+      "format": "fort.68",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_quarterannular-2d-hotstart/01_cs/control/fort.68",
+      "lfs": true,
+      "sha256": "db8e3a26fd198a2a8336f48837616e110554ef16b2e61292fce8ce901c53e497",
+      "size": 4000,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_quarterannular-2d-hotstart/01_cs/control/fort.68 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "binary, second hot start of the same run; Git LFS object",
+      "expect": {
+        "np": 63,
+        "ne": 96,
+        "time": 432000.0,
+        "iths": 3600,
+        "imhs": 0,
+        "harmonic": false,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "quarterannular-2d.fort.68",
+      "format": "fort.68",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_quarterannular-2d/control/fort.68",
+      "lfs": true,
+      "sha256": "28fd5ddd72c3e25dfc5652f756469d83f9ad0f22a4f8f9858d05fa83b89882b7",
+      "size": 7360,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_quarterannular-2d/control/fort.68 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "binary with harmonic analysis block (M2; station and nodal load vectors); NHSINC 1236 x DTDP 174.656; Git LFS object",
+      "expect": {
+        "np": 63,
+        "ne": 96,
+        "time": 431749.63200000004,
+        "iths": 2472,
+        "imhs": 0,
+        "harmonic": true,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "internal_overflow.fort.68",
+      "format": "fort.68",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_internal_overflow/control/fort.68",
+      "lfs": true,
+      "sha256": "83eb00a17405456285b0a0ba4dbb96876ee528b5870d301408b05d4d495c4532",
+      "size": 301104,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_internal_overflow/control/fort.68 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "binary with harmonic analysis block, 2716 nodes; Git LFS object",
+      "expect": {
+        "np": 2716,
+        "ne": 4978,
+        "time": 518400.0,
+        "iths": 103680,
+        "imhs": 0,
+        "harmonic": true,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "shinnecock_inlet.fort.67",
+      "format": "fort.67",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_shinnecock_inlet/control/fort.67",
+      "lfs": true,
+      "sha256": "b431eb350b5d9954dbe09416141b6212f0b61328453825397665077669de1f22",
+      "size": 193808,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_shinnecock_inlet/control/fort.67 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "binary, 3070 nodes, wet and dry nodes and elements (NODECODE and NOFF hold 0 and 1); Git LFS object",
+      "expect": {
+        "np": 3070,
+        "ne": 5780,
+        "time": 108000.0,
+        "iths": 36000,
+        "imhs": 0,
+        "harmonic": false,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "quarterannular-2d-netcdf-hotstart.fort.67.nc",
+      "format": "fort.67.nc",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_quarterannular-2d-netcdf-hotstart/01_cs/control/fort.67.nc",
+      "lfs": true,
+      "sha256": "5b46287037ef4015fdca9f620cfc6b40ae33e2153d3160b0a3c5c10c54700783",
+      "size": 95084,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_quarterannular-2d-netcdf-hotstart/01_cs/control/fort.67.nc at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NetCDF form of the quarter annular hot start; Git LFS object",
+      "expect": {
+        "np": 63,
+        "ne": 96,
+        "time": 216000.0,
+        "iths": 1800,
+        "imhs": 0,
+        "harmonic": false,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "quarterannular-2d-netcdf.fort.68.nc",
+      "format": "fort.68.nc",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_quarterannular-2d-netcdf/control/fort.68.nc",
+      "lfs": true,
+      "sha256": "ae4da5b0598b2cbab28be2ae96376b9e0311aa80e5de8eff934e842d15afbddb",
+      "size": 137630,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_quarterannular-2d-netcdf/control/fort.68.nc at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NetCDF with harmonic analysis variables; same run as quarterannular-2d.fort.68; Git LFS object",
+      "expect": {
+        "np": 63,
+        "ne": 96,
+        "time": 431749.63200000004,
+        "iths": 2472,
+        "imhs": 0,
+        "harmonic": true,
+        "radiation_stress": false
+      }
+    },
+    {
+      "name": "global_nws10-2d.fort.67.nc",
+      "format": "fort.67.nc",
+      "stage": "B4",
+      "url": "https://media.githubusercontent.com/media/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_global_nws10-2d/01_cs/control/fort.67.nc",
+      "lfs": true,
+      "sha256": "8f2d2baffd6bbddad002ad95b0ef4a541b49f0edf231b42b9a986e25d5b55e0a",
+      "size": 2629040,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_global_nws10-2d/01_cs/control/fort.67.nc at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NetCDF, 27330 nodes, six-digit IMHS, radiation stress variables present (all fill); NHSINC 60 x DTDP 720; Git LFS object",
+      "expect": {
+        "np": 27330,
+        "ne": 50859,
+        "time": 43200.0,
+        "iths": 60,
+        "imhs": 513113,
+        "harmonic": false,
+        "radiation_stress": true
+      }
     }
   ]
 }

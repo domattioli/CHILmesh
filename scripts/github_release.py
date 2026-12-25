@@ -98,7 +98,7 @@ def extract_changelog_section(version: str) -> str:
             content = f.read()
 
         # Pattern: ## VERSION or ## [VERSION] or ## vVERSION
-        pattern = rf"^##\s+(?:\[?v?)?{re.escape(version)}(?:\])?.*?(?=^##\s|$)"
+        pattern = rf"^##\s+(?:\[?v?)?{re.escape(version)}(?:\])?.*?(?=^##\s|\Z)"
         match = re.search(pattern, content, re.MULTILINE | re.DOTALL)
 
         if match:

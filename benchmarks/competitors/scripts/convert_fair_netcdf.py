@@ -7,7 +7,11 @@ import argparse
 import bisect
 import hashlib
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # started by path, in the converter's own environment
+from benchmarks.competitors.reference import element_line  # noqa: E402
 
 REVISION = 'fair-netcdf-v1'
 BLOCK = 65536  # rows per netCDF call; scalar calls dominated runtime
@@ -20,8 +24,7 @@ def _hash(path):
 
 def _rows(reference, kind):
     path = Path(reference[kind + '_path'])
-    expected = reference['canonical_' + ('node' if kind == 'nodes' else 'element') + '_sha256']
-    if _hash(path) != expected:
+    if _hash(path) != reference['evidence_hashes'][kind]:
         raise ValueError('reference artifact hash mismatch')
     with path.open() as stream:
         for line in stream:
@@ -119,7 +122,8 @@ def convert(reference, reader, output, *, netcdf=None):
                         cells = [node_ids[v - 1] for v in cells]
                     row = list(map(str, [int(block['element_id'][offset]), arity, *cells]))
                 if row != source: raise ValueError('converted content/ID mapping mismatch')
-                digest.update((('\n' if count else '') + ' '.join(row)).encode()); count += 1
+                line = ' '.join(row)
+                digest.update((('\n' if count else '') + (line if kind == 'nodes' else element_line(line))).encode()); count += 1
             if count != expected_count: raise ValueError('converted count mismatch')
             hashes['node_sha256' if kind == 'nodes' else 'element_sha256'] = digest.hexdigest()
     expected = {'node_sha256': reference['canonical_node_sha256'], 'element_sha256': reference['canonical_element_sha256']}
@@ -130,7 +134,7 @@ def convert(reference, reader, output, *, netcdf=None):
                 converter_sha256=_hash(__file__), netcdf4_version=netcdf.__version__,
                 native_versions={'netcdf': netcdf.__netcdf4libversion__, 'hdf5': netcdf.__hdf5libversion__},
                 source_to_row_maps={'nodes_path': reference['nodes_path'], 'elements_path': reference['elements_path'],
-                                    'rule': 'row is ascending original ID rank', 'hashes': expected},
+                                    'rule': 'row is ascending original ID rank', 'hashes': dict(reference['evidence_hashes'])},
                 source_to_converted_id_map={'rule': 'identity original IDs' if reader == 'xarray' else 'one-based row index via node_id variable', 'independently_reopened': True},
                 source_content_verification=dict(verification_state='verified', n_nodes=nn, n_elems=ne, **hashes))
 

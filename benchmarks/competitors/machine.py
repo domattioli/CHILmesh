@@ -20,7 +20,8 @@ def _ram_bytes() -> Optional[int]:
 
 def _git_sha() -> str:
     try:
-        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True,
+        # A checkout owned by another user (bind mount, container root) is refused without safe.directory.
+        out = subprocess.run(["git", "-c", f"safe.directory={REPO_ROOT}", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True,
                              text=True, timeout=10, check=False)
         return out.stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
@@ -226,6 +227,31 @@ def resolve_io_device(work_path, mountinfo, io_stat, *, stat_dev=None, sys_root=
     return None,evidence
 
 
+def foreign_disk_reasons(paths, io_device, *, scope=None, repo_path=REPO_ROOT, proc_root='/proc', sys_root='/sys',
+                         stat_dev=lambda path: os.stat(path).st_dev):
+    """Say why each path is not on the disk that the load check counts; empty when all of them are.
+
+    The load check counts one device: the one under the repo folder. A path passes when it has the same
+    st_dev as the repo folder (bind mounts of one host disk do), or when it resolves to the counted device
+    (another partition of the same disk). Anything else could be read by a neighbour without being seen.
+    """
+    repo=stat_dev(repo_path);reasons=[]
+    try: mountinfo=(Path(proc_root)/'self/mountinfo').read_text()
+    except OSError: mountinfo=''
+    try: io_stat=(Path(scope)/'io.stat').read_text() if scope else ''
+    except OSError: io_stat=''
+    for path in sorted({str(p) for p in paths}):
+        try: dev=stat_dev(path)
+        except OSError as exc: reasons.append(f'measured input unreadable: {exc}');continue
+        if dev==repo: continue
+        name=f'{os.major(dev)}:{os.minor(dev)}'
+        found,_=resolve_io_device(path,mountinfo,io_stat,stat_dev=name,sys_root=sys_root)
+        if io_device is None or found!=io_device:
+            reasons.append(f'{path} is on device {name}, but the load check counts only the disk of the repo folder '
+                           f'({io_device or f"{os.major(repo)}:{os.minor(repo)}"}); put both on one disk')
+    return reasons
+
+
 def _io_counters(path, io_device=None):
     """io.stat of one cgroup: (read_bytes, write_bytes, raw_text, missing)."""
     rb=wb=text=None;missing=[]
@@ -290,6 +316,8 @@ class SnapshotReader:
 
     buckets: {'child': path, 'harness': path, 'system': path}; read after the root, in that fixed order.
     """
+    tick=None  # called between two processes of the scan, so that the caller can keep its own schedule
+
     def __init__(self, *, work_path=REPO_ROOT, proc_root='/proc', host_probe=None, buckets=None):
         self.work_path,self.proc_root=work_path,Path(proc_root);self.io_device=None;self.io_evidence=None;self.buckets=buckets
         self.host_probe=host_probe or CachedHostProbe(proc_root=proc_root)
@@ -307,7 +335,7 @@ class SnapshotReader:
     def __call__(self):
         t0=time.perf_counter()
         host,scope=self.resolve()
-        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets)
+        snap=load_snapshot(proc_root=self.proc_root,host_probe=lambda:host,io_device=self.io_device,buckets=self.buckets,tick=self.tick)
         snap['io_device_evidence']=self.io_evidence
         snap['observation_span_s']=time.perf_counter()-t0
         return snap
@@ -348,7 +376,7 @@ def read_process_cpu(entry, tail, hz):
     except (OSError,ValueError,IndexError): return (int(tail[11])+int(tail[12]))/hz,'stat'
 
 
-def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None, buckets=None):
+def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.perf_counter, cgroup_root=None, io_device=None, buckets=None, tick=None):
     root=Path(proc_root);host=host_probe();missing=[]
     result=dict(monotonic_s=clock(),host_id=host['host_id'],allocation={k:host[k] for k in ('affinity','cpu_quota','cpuset','memory_limits')},
                 processes={},inventory_races=[],buckets={},counter_read_span_s=None,complete=True,missing=missing)
@@ -381,6 +409,7 @@ def load_snapshot(*, proc_root='/proc', host_probe=host_identity, clock=time.per
     except OSError: entries=[];missing.append('process inventory unavailable')
     for entry in entries:
         if not entry.name.isdigit(): continue
+        if tick is not None: tick()
         try:
             stat=(entry/'stat').read_text();tail=stat[stat.rfind(')')+2:].split()
             io={k:int(v) for k,v in (line.split(':') for line in (entry/'io').read_text().splitlines())}

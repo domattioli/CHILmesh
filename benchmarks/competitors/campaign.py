@@ -115,7 +115,7 @@ def make_manifest(campaign_id, meshes, operations, tools, *, series_id="original
                     limits_by_mesh_class=copy.deepcopy(LIMITS), repeats_by_class=dict(REPEATS),
                     thread_environment=dict(THREAD_ENV), sampler_policy=copy.deepcopy(SAMPLER_POLICY),
                     load_policy=copy.deepcopy(LOAD_POLICY), cache_policy=copy.deepcopy(CACHE_POLICY),
-                    canonicalization_revision=evidence.get("canonicalization_revision", "binary64-repr-v1"))
+                    canonicalization_revision=evidence.get("canonicalization_revision", "binary64-repr-v2"))
     manifest["missing"] = {}
     for key in MANIFEST_EVIDENCE:
         manifest[key] = copy.deepcopy(evidence.get(key))
@@ -357,9 +357,22 @@ def validate_lock_files(environments):
     return True
 
 
+STOPPED_EARLY = 'stopped early'
+ROW_SUMMARY = ('campaign_id','manifest_sha256','cell_id','series_id','repeat_id','repeat_index','execution_order',
+               'tool','operation','backend','reference_id','outcome','reason')
+
+
 def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manifest,
-                     lock_check=validate_lock_files, lock_path=None, cgroup_check=None, finalize=None):
+                     lock_check=validate_lock_files, lock_path=None, cgroup_check=None, finalize=None,
+                     keep_rows=True, stop_check=None):
     """Serial append-only controller seam; execute receives one frozen entry.
+
+    stop_check(row) returns a reason to end the campaign after this row, or None. The rows that
+    are left are then recorded as not-run, with a reason that starts with STOPPED_EARLY.
+
+    keep_rows=False returns only the bookkeeping fields of each row. The full row,
+    with the whole mesh a child returned, is then in its attempt file only, so the
+    controller does not grow with every finished run.
 
     Inputs, references and commands must be prepared before this function. A new
     schedule with explicit replacement lineage is required to replace a series.
@@ -385,10 +398,12 @@ def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manif
         _write_new((json.dumps(manifest,sort_keys=True,allow_nan=False)+'\n').encode(),out_dir/'evidence'/'campaign.json')
         finish=finalize or (lambda entry,reason,active=False: unstarted_record(manifest,entry,reason,active=active))
         rows=[]
-        aborted=False
+        aborted=False;stopped=None
         for entry,path in zip(manifest['schedule'],paths):
             if aborted:
                 row=finish(entry,'controller abort; scheduled attempt never started')
+            elif stopped:
+                row=finish(entry,f'{STOPPED_EARLY}; scheduled attempt never started: {stopped}')
             else:
                 try:
                     row=execute(copy.deepcopy(entry))
@@ -402,7 +417,9 @@ def execute_schedule(manifest, out_dir, *, execute, host_manifest, runtime_manif
                 _require(row[key]==manifest[key],f'attempt {key} differs from manifest')
             for key in ('cell_id','series_id','repeat_id','repeat_index','execution_order','tool','operation','backend'):
                 _require(row[key]==entry[key],f'attempt {key} differs from schedule')
-            write_fair_record(row,path);rows.append(row)
+            write_fair_record(row,path)
+            if stop_check is not None and not aborted and not stopped: stopped=stop_check(row)
+            rows.append(row if keep_rows else {k:row[k] for k in ROW_SUMMARY});del row
         write_record_hashes(paths,out_dir/'evidence'/'record-hashes.json')
         return rows
 
@@ -463,10 +480,18 @@ def finalize_unstarted_campaign(manifest, out_dir, reason):
     return rows
 
 
-def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capability_probe=None):
-    """Read-only host/cgroup/reset/load checks; never resets caches or launches tools."""
+def command_inputs(commands):
+    """Every measured input file (native mesh or converted NetCDF) named by the prepared commands."""
+    return sorted({cmd[i+1] for cmd in commands.values() for i,arg in enumerate(cmd[:-1]) if arg=='--mesh'})
+
+
+def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capability_probe=None, input_paths=()):
+    """Read-only host/cgroup/reset/load checks; never resets caches or launches tools.
+
+    input_paths: the measured files; each must be on the disk that the load check counts.
+    """
     from pathlib import Path
-    from .machine import host_identity, cgroup_snapshot, load_scope_path
+    from .machine import host_identity, cgroup_snapshot, load_scope_path, SnapshotReader, foreign_disk_reasons
     reasons=[];cgroup_layout=None
     try:
         validate_manifest(manifest,require_ready=True)
@@ -485,6 +510,13 @@ def execution_preflight(manifest, *, host_probe=None, runtime_probe=None, capabi
             from . import cgroups
             cgroup_layout=cgroups.layout_status(load_scope_path(manifest['host_manifest']))
             capabilities['load']=capabilities['load'] and cgroup_layout['ready'] is True
+            # Without its disk the load gate is 'unknown' and every run is invalid.
+            reader=SnapshotReader();reader.resolve()
+            _require(reader.io_device is not None,
+                'load check cannot see the disk of the repo folder (bind-mount the checkout): '
+                +str((reader.io_evidence or {}).get('reason')))
+            foreign=foreign_disk_reasons(input_paths,reader.io_device,scope=load_scope_path(manifest['host_manifest']))
+            _require(not foreign,'; '.join(foreign))
         _require(all(capabilities.get(k) is True for k in ('cgroup','cache','load')), 'missing cgroup/cache/load capabilities')
         # Verify declared binaries bind the frozen base; no alternative interpreter.
         for path in [manifest['runtime_manifest']['executable']] + [e['executable'] for e in manifest['environment_manifests']]:

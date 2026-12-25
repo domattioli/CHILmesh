@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from chilmesh import CHILmesh
+from chilmesh._compact_tables import group_order
 import _legacy_reference as ref
 import _reference_1_10 as ref110
 
@@ -13,7 +14,6 @@ def _bare(conn, pts):
     m = CHILmesh(np.array(conn, copy=True), np.array(pts, copy=True),
                  compute_layers=False, compute_adjacencies=False,
                  build_spatial_indices=False)
-    m._cpp_init = None
     return m
 
 
@@ -36,7 +36,6 @@ CASES = {
 def _assert_same(a, b):
     assert a.type == b.type
     assert a.n_edges == b.n_edges
-    assert a._adjacency_backend == b._adjacency_backend
     assert list(a.adjacencies) == list(b.adjacencies)
     A, B = a.adjacencies, b.adjacencies
     assert A["Elem2Vert"] is a.connectivity_list
@@ -86,13 +85,28 @@ def test_big_meshes_match_reference(big_mesh):
     _compare(big_mesh.connectivity_list, big_mesh.points)
 
 
-def test_axis0_fallback_matches_reference(monkeypatch):
-    """Force the overflow fallback (n_verts**2 > int64) and compare."""
+@pytest.mark.parametrize("dtype", [np.int32, np.int64, np.uint8])
+def test_group_order_is_a_stable_argsort(dtype):
+    keys = np.random.default_rng(3).integers(0, 50, 400).astype(dtype)
+    indptr, places = group_order(keys, 60)
+    np.testing.assert_array_equal(places, np.argsort(keys, kind="stable"))
+    np.testing.assert_array_equal(indptr, np.concatenate([[0], np.cumsum(np.bincount(keys, minlength=60))]))
+    assert indptr.dtype == places.dtype == np.int32
+    np.testing.assert_array_equal(group_order(keys, 60, width=4)[1], places // 4)
+    assert [len(a) for a in group_order(keys[:0], 4)] == [5, 0]
+
+
+def test_signed_area_blocks_match_the_formula(monkeypatch):
     import sys
-    mod = sys.modules["chilmesh.CHILmesh"]
-    conn, n = CASES["mixed"]
-    monkeypatch.setattr(mod, "_ADJ_KEY_LIMIT", 1)
-    _compare(conn, _pts(n))
+    m = _bare(np.random.default_rng(1).permuted(np.tile(np.arange(9), (50, 1)), axis=1)[:, :3], _pts(9))
+    whole = m.signed_area()
+    x, y = m.points[m.connectivity_list, 0].T, m.points[m.connectivity_list, 1].T
+    np.testing.assert_array_equal(
+        whole, 0.5 * (x[0] * (y[1] - y[2]) + x[1] * (y[2] - y[0]) + x[2] * (y[0] - y[1])))
+    monkeypatch.setattr(sys.modules["chilmesh.CHILmesh"], "_AREA_BLOCK", 7)
+    np.testing.assert_array_equal(m.signed_area(), whole)
+    np.testing.assert_array_equal(m.signed_area([4, 2]), whole[[4, 2]])
+    np.testing.assert_array_equal(m.signed_area(3), whole[[3]])
 
 
 def _corrupt_cases(m):

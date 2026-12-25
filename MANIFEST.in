@@ -3,7 +3,6 @@
 # Note: directives are applied in order, so prunes come before re-includes.
 
 include LICENSE
-include LICENSE-AI.md
 include NOTICE
 recursive-include LICENSES *
 include README.md
@@ -14,7 +13,7 @@ recursive-include src/chilmesh *.py
 recursive-include src/chilmesh/data *.14 *.fort.14
 
 # C++ extension source (so users can rebuild on unsupported platforms)
-recursive-include src/chilmesh_cpp *.cpp *.hpp *.h CMakeLists.txt pyproject.toml LICENSE LICENSE-AI.md NOTICE
+recursive-include src/chilmesh_cpp *.cpp *.hpp *.h CMakeLists.txt pyproject.toml LICENSE NOTICE
 
 # Rust extension source (so users can rebuild on unsupported platforms)
 include src/chilmesh_core/Cargo.toml
@@ -88,7 +87,6 @@ prune .github
 prune tests
 global-exclude .gitattributes
 global-exclude .gitignore
-exclude docs/LEXICON_PROPOSAL.md
 global-exclude CODEX.md
 global-exclude COPILOT.md
 global-exclude copilot-instructions.md

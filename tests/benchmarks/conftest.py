@@ -77,7 +77,7 @@ def fair_manifest(fair_fixture):
 # The measurement harness uses POSIX process APIs (fork, killpg, wait4, fcntl,
 # pass_fds, cgroups). These modules cannot run on Windows.
 _POSIX_ONLY_MODULES = {
-    "test_campaign.py", "test_fair_adapters.py", "test_fair_campaign.py",
+    "test_campaign.py", "test_fair_adapters.py", "test_fair_backend_evidence.py", "test_fair_campaign.py",
     "test_fair_codespace.py", "test_machine_evidence.py",
     "test_measure_lifecycle.py", "test_w1_fixes.py", "test_w1_tracks.py",
     "test_w2_consumer_metrics.py", "test_w2_wiring.py",

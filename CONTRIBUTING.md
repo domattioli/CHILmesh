@@ -1,8 +1,6 @@
 # Contributing to CHILmesh
 
-Thanks for your interest in CHILmesh, a Python library for 2D mesh generation,
-manipulation, and analysis. This is the canonical contributor guide
-(day-to-day mechanics). Architecture and adjacency invariants are in
+Architecture and adjacency invariants are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/ADJACENCY_STRUCTURES.md](docs/ADJACENCY_STRUCTURES.md).
 
@@ -11,15 +9,17 @@ manipulation, and analysis. This is the canonical contributor guide
 ```
 src/chilmesh/                Python package (import name chilmesh)
   ├── *.py                   Pure Python modules
-  └── _backend/              C++ extension backend (optional, hybrid)
+  └── backends/              Python wrappers for the optional compiled backends
+src/chilmesh_cpp/             C++ extension (optional, separate package chilmesh-cpp)
 tests/                        pytest suite, parametrized over fixtures
-  └── test_*.py              Test files and performance benchmarks
+  └── benchmarks/            Benchmark tests
+benchmarks/competitors/       Competitor benchmark harness
 docs/                         Reference documentation
 ```
 
 ## Set up a dev environment
 
-**Canonical setup (Python 3.11+):**
+Python 3.11 or newer:
 
 ```bash
 git clone https://github.com/domattioli/CHILmesh.git
@@ -29,36 +29,43 @@ source .venv/bin/activate      # (Windows: .venv\Scripts\activate)
 pip install -e ".[dev]"
 ```
 
-The `[dev]` extra installs pytest, pytest-cov, mypy, and other development
-dependencies declared in `pyproject.toml`.
+The `[dev]` extra installs pytest, pytest-cov, pytest-xdist, build, twine and
+netCDF4, as declared in `pyproject.toml`.
 
-Optional C++ backend is built automatically if a C++ compiler is available;
-the library falls back to pure Python if compilation fails (see
-`BUILDING.md` for details on compiler requirements and custom build flags).
+This setup gives the pure-Python backend only. The C++ backend is a separate,
+optional package. Install the prebuilt wheel or build it from source (needs a
+C++ toolchain and CMake):
+
+```bash
+pip install "chilmesh[cpp]"      # prebuilt wheel
+pip install ./src/chilmesh_cpp   # source build
+```
+
+`chilmesh.backend_info()` shows which backends are available.
 
 ## Run the tests
 
-**Full suite:**
+Full suite:
 
 ```bash
 pytest -v
 ```
 
-**Fast subset** (excludes the slow `block_o` fixture):
+Fast subset (excludes the largest fixture, `block_o`):
 
 ```bash
 pytest -k 'not block_o' -v
 ```
 
-**Coverage:**
+Coverage:
 
 ```bash
 pytest --cov=src/chilmesh tests/
 ```
 
-Tests are parametrized over four fixtures: `annulus` (small, fast), `donut`
-(medium), `block_o` (large, slow ~30s), and `structured` (regular quad mesh).
-The full suite runs on all four; the fast subset skips `block_o`.
+Most tests are parametrized over five bundled fixtures: `annulus`, `donut`,
+`structured` and `block_o` (triangles; `block_o` is the largest) and `quad_2x2`
+(quads).
 
 ## Branch policy (STRICT)
 
@@ -67,11 +74,9 @@ The full suite runs on all four; the fast subset skips `block_o`.
 - **Do not create ephemeral branches.** Check out `development`
   (`git checkout development`) before you start.
 - **Never push directly to `main`.** All changes flow through a PR:
-  `development → main` (rolling PR #194).
+  `development → main`.
 - Open a PR on `development`, pass CI, merge to `main` only via PR squash-merge
-  or rebase-merge. Delete the branch after merge.
-
-This policy prevents branch sprawl and keeps the history clean. A PR reviews every change before it reaches `main`.
+  or rebase-merge.
 
 ## Commit discipline
 
@@ -94,13 +99,12 @@ This policy prevents branch sprawl and keeps the history clean. A PR reviews eve
 
 - Public API functions must have type hints.
 - Internal helpers should have type hints where they clarify intent.
-- Run `mypy src/chilmesh` to check (if available in your dev environment).
-- Code clarity is the goal; comments explain *why*, not *what*.
+- To check types, run `pip install mypy` and then `mypy src/chilmesh`. The `[dev]` extra does not install mypy, and CI does not run it.
+- Comments explain *why*, not *what*.
 
 ## Testing before push
 
-- Run `pytest -v` locally.
-- Verify on all fixtures (or at least fast subset `pytest -k 'not block_o'`).
+- Run `pytest -v`, or at least the fast subset `pytest -k 'not block_o'`.
 - Check that no secrets are in your diff (`git diff --cached | grep -E 'token|secret|key'`).
 - Ensure no `.pyc`, `.egg-info`, or `.venv` files are staged.
 
@@ -108,13 +112,6 @@ This policy prevents branch sprawl and keeps the history clean. A PR reviews eve
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the architecture and the layerization boundary.
 - [tests/TESTING.md](tests/TESTING.md) has test markers, backend setup, and parity tests.
-- Open issues track backlog items and known limitations.
-
-## Repository layout
-
-- `src/chilmesh/`: package. `src/chilmesh_cpp/`: C++ backend sources.
-- `tests/`: pytest suite. `tests/benchmarks/`: benchmark tests. `benchmarks/competitors/`: competitor benchmark harness.
-- `docs/ARCHITECTURE.md`: architecture and the layerization boundary. `tests/TESTING.md`: markers and parity tests.
 
 ## Related repositories
 

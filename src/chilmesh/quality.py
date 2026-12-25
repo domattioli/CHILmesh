@@ -1,17 +1,73 @@
-"""Standalone element quality computation without mesh object construction.
-
-This module provides raw-array functions to compute per-element quality metrics
-without requiring a full CHILmesh object. Useful for quality assessment of
-element arrays before mesh construction or in standalone analysis.
-"""
+"""Element quality, Courant number and CFL checks on plain arrays, without a CHILmesh object."""
 from __future__ import annotations
 
 import numpy as np
 from typing import Union
 
+from . import _date_line
 from .geometry import edge_lengths
 
 GRAVITY = 9.81  # Gravitational acceleration (m/s^2)
+_NO_AREA = 1e-12  # twice the area over (longest edge)^2 at or below this counts as zero
+_EAS = ("equiangle_skewness", "equiangle skewness", "eas")
+
+
+def pad_rows(rows: np.ndarray) -> tuple:
+    """``(ids, new rows)`` for the rows of a 4-column table to store in another form.
+
+    A row with exactly three different vertices is a triangle and becomes
+    ``[a, b, c, a]``: ``[a, b, c, -1]``, ``[a, b, c, c]`` and ``[a, a, b, c]``
+    are the usual inputs. A row with fewer different vertices has no area; only
+    its last entry becomes the first one. A deleted element, all -1 or all 0,
+    is not changed. A row with -1 in another place raises ``ValueError``.
+    """
+    a, b, c, d = rows.T
+    short = d < 0
+    lost = (a < 0) | (b < 0) | (c < 0)
+    if lost.any():
+        bad = np.flatnonzero(lost & (rows.max(axis=1) >= 0))
+        if bad.size:
+            raise ValueError(
+                f"element row {rows[bad[0]].tolist()} has a negative vertex id among its first three; "
+                "only the fourth entry may be -1, for a triangle")
+        short = short & ~lost
+    # Which corner to leave out: the later one of a pair, as the ring a-b-c-d meets it.
+    drop = np.select([short | (d == a) | (d == b) | (c == d), (b == a), (c == a) | (c == b)], [3, 1, 2], default=-1)
+    ids = np.flatnonzero((drop >= 0) & ~((drop == 3) & (d == a)))
+    if not ids.size:
+        return ids, rows[:0]
+    old, drop = rows[ids], drop[ids]
+    new = old.copy()
+    new[drop == 1, 1:3] = old[drop == 1, 2:4]
+    new[drop == 2, 2] = old[drop == 2, 3]
+    new[:, 3] = new[:, 0]
+    return ids, new
+
+
+def broken_corners(xy: np.ndarray) -> np.ndarray:
+    """True for polygons (n, 3|4, 2) that cross themselves, are clockwise, have no area or repeat a corner.
+
+    The two diagonals each cut a quad into two triangles. A simple
+    counter-clockwise quad has at least one diagonal inside it, and that one
+    gives two triangles with positive area; a quad without such a diagonal is
+    broken.
+    """
+    d = xy - xy[:, :1]
+    size = np.zeros(len(xy))
+    for i in range(xy.shape[1]):
+        e = d[:, i] - d[:, i - 1]
+        size = np.maximum(size, (e * e).sum(axis=1))
+    tol = _NO_AREA * size
+
+    def twice(i, j, k):
+        u, v = d[:, j] - d[:, i], d[:, k] - d[:, i]
+        return u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+
+    if xy.shape[1] == 3:
+        return ~(twice(0, 1, 2) > tol)
+    one, two = twice(0, 1, 2), twice(2, 3, 0)
+    three, four = twice(1, 2, 3), twice(3, 0, 1)
+    return ~(one + two > tol) | ((np.minimum(one, two) <= tol) & (np.minimum(three, four) <= tol))
 
 
 def _triangle_quality(
@@ -194,10 +250,6 @@ def element_quality(
 ) -> np.ndarray:
     """Compute per-element quality scores without constructing a CHILmesh object.
 
-    Computes quality metrics for triangular and quadrilateral elements given
-    vertex coordinates and connectivity. Handles mixed tri/quad meshes with
-    variable-length connectivity rows.
-
     Parameters
     ----------
     verts : np.ndarray
@@ -209,7 +261,8 @@ def element_quality(
         - 2D array (fixed rows, rows may be padded)
         Each row is a list of vertex indices forming the element.
         Triangles: 3 indices. Quads: 4 indices.
-        Padding (-1) is filtered out.
+        Padding (-1) is filtered out. A row of four with one repeated
+        vertex is a triangle.
     metric : str
         Quality metric to compute. One of:
         - 'aspect_ratio' (default): 2 * inradius / circumradius, range [0, 1].
@@ -217,13 +270,14 @@ def element_quality(
         - 'min_angle': Minimum interior angle (radians).
         - 'max_angle': Maximum interior angle (radians).
         - 'skew', 'skewness', 'angular_skewness', 'angular skewness': Angular deviation metric.
-          Both underscore and space variants accepted. Range [0, 1].
-          1 = ideal angles (60° for tri, 90° for quad), 0 = degenerate.
+          Range [0, 1]. 1 = ideal angles (60° for tri, 90° for quad), 0 = degenerate.
+        - 'equiangle_skewness', 'equiangle skewness', 'eas': The opposite scale,
+          0 = ideal angles, 1 = degenerate.
 
     Returns
     -------
     np.ndarray
-        Quality scores, shape (n_elems,). One value per element.
+        Quality scores, shape (n_elems,).
 
     Raises
     ------
@@ -232,7 +286,18 @@ def element_quality(
 
     Notes
     -----
-    Quad angle convention (#260, #275). Quad interior angles come from an
+    Broken elements. An element that crosses itself, is clockwise (inverted),
+    has no area or repeats a corner gets 0 in every metric, ``min_angle`` and
+    ``max_angle`` included. In ``equiangle_skewness``, where 0 is the best
+    value, it gets 1. A valid concave quad keeps its value.
+
+    Longitude and latitude. The rows are read as one mesh: elements that cross
+    the date line are measured across it, as in ``CHILmesh``. Pass their
+    neighbours too; when every row spans the whole map, nothing shows that it is
+    not a plane mesh, and a ``UserWarning`` says so. Elements at a pole have no
+    right value and give a ``UserWarning``.
+
+    Quad angle convention. Quad interior angles come from an
     unsigned ``arccos`` of the two edge directions at each corner, so every
     angle lies in [0, 180] degrees. Consequently:
 
@@ -240,13 +305,9 @@ def element_quality(
       the four unsigned interior angles. A concave quad's reflex angle
       theta > 180 degrees is therefore reported as ``360 - theta``.
     - For a concave or degenerate quad the unsigned angles sum to less than
-      360 degrees. The ``<= 359.99`` check on that sum then makes
-      ``equiangle_skewness`` return 1.0 (the worst value) and ``skew``
-      return 0.0 (the worst value) instead of a max/min-angle formula.
-      Example: nodes (0, 0), (2, 0), (0.8, 0.5), (0, 2) give
-      ``equiangle_skewness`` 1.0, where a plain max/min-angle formula on the
-      same unsigned angles would give about 0.749. This rule is intentional
-      and kept stable across releases: 1.0 is the "bad element" signal.
+      360 degrees. When the sum is ``<= 359.99``, ``equiangle_skewness`` is 1.0
+      and ``skew`` is 0.0, the worst values. Example: nodes (0, 0), (2, 0),
+      (0.8, 0.5), (0, 2) give ``equiangle_skewness`` 1.0.
 
     Examples
     --------
@@ -275,56 +336,41 @@ def element_quality(
         verts_array = verts_array[:, :2]
 
     n_elems = len(conn)
-    qualities = np.zeros(n_elems, dtype=float)
-
+    rows = np.full((n_elems, 4), -1, dtype=np.int64)
     for i, elem in enumerate(conn):
-        # Filter out -1 padding
-        elem_valid = [int(e) for e in elem if int(e) >= 0]
+        ids = [int(e) for e in elem if int(e) >= 0]  # without padding
+        if len(ids) == 4 and len(set(ids)) == 3:
+            ids = list(dict.fromkeys(ids))
+        if len(ids) in (3, 4):
+            rows[i] = ids if len(ids) == 4 else ids + ids[:1]
 
-        # Detect if padded triangle: any repeated vertex among 6 pairs
-        # Check rows[:,0]==rows[:,1] | [1]==[2] | [2]==[3] | [3]==[0] | [0]==[2] | [1]==[3]
-        if len(elem) == 4:
-            row = np.asarray(elem, dtype=int)
-            is_padded_tri = (
-                (row[0] == row[1])
-                | (row[1] == row[2])
-                | (row[2] == row[3])
-                | (row[3] == row[0])
-                | (row[0] == row[2])
-                | (row[1] == row[3])
-            )
-            if is_padded_tri:
-                # Treat as triangle using first 3 unique vertices
-                elem_valid = [int(e) for e in elem[:3] if int(e) >= 0]
+    # An element that is broken, or has not three or four vertices, keeps the worst value.
+    qualities = np.full(n_elems, 1.0 if metric in _EAS else 0.0)
+    known = np.flatnonzero(rows[:, 0] >= 0)
+    if not known.size:
+        return qualities
+    rows = rows[known]
+    on = None
 
-        if len(elem_valid) == 3:
-            # Triangle
-            v0 = verts_array[elem_valid[0]]
-            v1 = verts_array[elem_valid[1]]
-            v2 = verts_array[elem_valid[2]]
-            qualities[i] = _triangle_quality(v0, v1, v2, metric)
+    def on_date_line(sample=None):
+        nonlocal on
+        if on is None:
+            on = _date_line.mesh_crosses(verts_array, rows, sample)
+        return on
 
-        elif len(elem_valid) == 4:
-            # Quad
-            v0 = verts_array[elem_valid[0]]
-            v1 = verts_array[elem_valid[1]]
-            v2 = verts_array[elem_valid[2]]
-            v3 = verts_array[elem_valid[3]]
+    xy = _date_line.corner_xy(verts_array, rows, on_date_line)
+    at_pole = _date_line.pole_rows(verts_array, rows, on_date_line)
+    if at_pole.size:
+        _date_line.warn_pole(known[at_pole])
 
-            if metric in ("skew", "skewness", "angular_skewness", "angular skewness", "equiangle_skewness", "equiangle skewness", "eas", "min_angle", "max_angle"):
-                # Dedicated quad function: skew/eas + raw-interior-angle
-                # min/max (#260 — angle metrics must not triangle-split).
-                qualities[i] = _quad_quality(v0, v1, v2, v3, metric)
-            else:
-                # For other metrics, split into two triangles and take minimum
-                q1 = _triangle_quality(v0, v1, v2, metric)
-                q2 = _triangle_quality(v0, v2, v3, metric)
-                qualities[i] = min(q1, q2)
-
+    tri = rows[:, 3] == rows[:, 0]
+    good = np.empty(len(rows), dtype=bool)
+    good[tri], good[~tri] = ~broken_corners(xy[tri, :3]), ~broken_corners(xy[~tri])
+    for i in np.flatnonzero(good):
+        if tri[i]:
+            qualities[known[i]] = _triangle_quality(*xy[i, :3], metric)
         else:
-            # Degenerate: fewer than 3 vertices
-            qualities[i] = 0.0
-
+            qualities[known[i]] = _quad_quality(*xy[i], metric)
     return qualities
 
 

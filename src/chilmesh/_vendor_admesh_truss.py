@@ -5,6 +5,8 @@ Vendored ADMESH Distmesh Truss Loop (Warm-Start Variant)
 **Lines**: 140-220 (inner truss loop, byte-identical to upstream)
 **Modification**: Warm-start preamble only (replaced _initial_distribution + _rejection_method)
 
+**Copyright and licence**: see NOTICE and REUSE.toml (Apache-2.0 AND MIT, as ADMESH states for this routine)
+
 This module contains the exact inner truss loop from ADMESH's distmesh2d algorithm,
 with a single change: instead of generating initial points via _initial_distribution
 and filtering them via _rejection_method, we accept pre-computed points from the caller

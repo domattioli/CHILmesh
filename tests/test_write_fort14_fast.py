@@ -67,6 +67,9 @@ def test_chunk_boundaries(n):
     pts = rng.normal(size=(n, 3))
     conn = rng.integers(0, n, size=(n, 4))
     conn[::3, 3] = conn[::3, 0]
+    # The reference writes [a, b, c, c] as a quad; the writer now writes a triangle.
+    repeats_last = conn[:, 3] == conn[:, 2]
+    conn[repeats_last, 3] = conn[repeats_last, 0]
     _same(_fake(pts, conn))
 
 
@@ -90,7 +93,8 @@ def test_other_dtypes():
     pts = np.zeros((4, 3))
     _same(_fake(pts, np.array([[0, 1, 2, 3]], dtype=np.int32)))
     _same(_fake(pts.astype(np.float32), np.array([[0, 1, 2]])))
-    _same(_fake(pts, np.array([[0, 1, 2, 3, 3]])))
+    with pytest.raises(ValueError, match="5 nodes"):  # the reference cut the fifth node
+        _both(_fake(pts, np.array([[0, 1, 2, 3, 3]])))
 
 
 def test_empty_elems_and_default_name():

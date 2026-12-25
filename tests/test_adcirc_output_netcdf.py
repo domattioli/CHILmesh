@@ -152,3 +152,41 @@ def test_explicit_variable(tmp_path):
     np.testing.assert_allclose(s.values, vals[:, :, 1])
     with pytest.raises(ValueError, match="nope"):
         read_adcirc_output_nc(p, variable="nope")
+
+
+@needs_nc
+@pytest.mark.parametrize("keep", [0.5, 0.95])
+def test_truncated_classic_file_raises(tmp_path, keep):
+    """The netCDF library itself reads the missing part as zeros."""
+    import netCDF4
+    p = tmp_path / "fort.63.nc"
+    with netCDF4.Dataset(str(p), "w", format="NETCDF3_CLASSIC") as d:
+        d.createDimension("time", None)
+        d.createDimension("node", 500)
+        d.createVariable("time", "f8", ("time",))[:] = [1.0, 2.0, 3.0]
+        d.createVariable("zeta", "f8", ("time", "node"))[:] = np.ones((3, 500))
+    assert (read_adcirc_output_nc(p).values == 1).all()
+    data = p.read_bytes()
+    p.write_bytes(data[:int(len(data) * keep)])
+    with pytest.raises(ValueError, match="truncated"):
+        read_adcirc_output_nc(p)
+
+
+@pytest.mark.parametrize("fmt", ["NETCDF3_CLASSIC", "NETCDF3_64BIT_OFFSET", "NETCDF3_64BIT_DATA"])
+@pytest.mark.parametrize("records", [None, 3])
+def test_truncation_check_sees_a_cut_shorter_than_the_header(tmp_path, fmt, records):
+    netCDF4 = pytest.importorskip("netCDF4")
+    from chilmesh.adcirc_netcdf_io import check_not_truncated
+
+    p = tmp_path / "a.nc"
+    with netCDF4.Dataset(p, "w", format=fmt) as d:
+        d.createDimension("time", records)
+        d.createDimension("node", 5)
+        d.createVariable("zeta", "f8", ("time", "node"))[:] = np.ones((3, 5))
+    with netCDF4.Dataset(p) as d:
+        check_not_truncated(d, p)
+    whole = p.read_bytes()
+    for cut in (1, 8, 40):
+        p.write_bytes(whole[:-cut])
+        with netCDF4.Dataset(p) as d, pytest.raises(ValueError, match="truncated"):
+            check_not_truncated(d, p)

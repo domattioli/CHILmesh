@@ -58,3 +58,11 @@ def test_check_coloring_detects_bad():
 @pytest.mark.parametrize("name", BUNDLED)
 def test_all_bundled_meshes(name):  # SC-003
     _assert_valid(getattr(chilmesh.examples, name)())
+
+
+def test_deleted_rows_after_merge():
+    """merge_elements leaves a row of -1; coloring must skip it."""
+    pts = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    mesh = CHILmesh(connectivity=np.array([[0, 1, 2], [0, 2, 3]]), points=pts)
+    chilmesh.MutableMesh(mesh).merge_elements(0, 1)
+    assert check_coloring(mesh, color_elements(mesh))

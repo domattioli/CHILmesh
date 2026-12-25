@@ -58,7 +58,7 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 class ChilFormatError(ValueError):
     """Refusal raised for a malformed archive or an invalid write request.
 
-    ``check`` is the stable slug (see ``data-model.md``); ``str(exc)`` is
+    ``check`` is the stable slug (see ``docs/CHIL_FORMAT.md``); ``str(exc)`` is
     ``"<check>: <detail>"``.
 
     Example:
@@ -77,7 +77,7 @@ class ChilFormatError(ValueError):
 
 @dataclasses.dataclass(frozen=True)
 class ChilLimits:
-    """Read and write limits (FR-058, FR-069).
+    """Read and write limits.
 
     Example:
         >>> ChilLimits().max_members
@@ -151,7 +151,7 @@ class MemberSpec:
 # ----------------------------------------------------------- member names
 
 def _check_member_name(name: Any) -> str:
-    """Return ``name`` if it passes the FR-051 rules, else raise ``member-name``."""
+    """Return ``name`` if it passes the name rules, else raise ``member-name``."""
     def bad(why: str) -> ChilFormatError:
         return ChilFormatError("member-name", f"unsafe member name {name!r}: {why}")
 
@@ -184,7 +184,7 @@ _MAX_DB_BASENAME_BYTES = 200
 
 
 def _check_db_basename(base: str) -> None:
-    """Domain Boundary basename: at most 200 UTF-8 bytes (FR-067); else ``member-name``."""
+    """Domain Boundary basename: at most 200 UTF-8 bytes; else ``member-name``."""
     if len(base.encode("utf-8")) > _MAX_DB_BASENAME_BYTES:
         raise ChilFormatError(
             "member-name",
@@ -192,7 +192,7 @@ def _check_db_basename(base: str) -> None:
 
 
 def _fspath(path, what: str) -> str:
-    """``os.fspath`` that refuses a ``bytes`` path with ``request`` (L4)."""
+    """``os.fspath`` that refuses a ``bytes`` path with ``request``."""
     p = os.fspath(path)
     if isinstance(p, bytes):
         raise ChilFormatError("request", f"{what}: a bytes path is not accepted; pass str or PathLike")
@@ -200,7 +200,7 @@ def _fspath(path, what: str) -> str:
 
 
 def _check_crs_request(crs) -> None:
-    """Caller-supplied ``crs``: 1 to 256 characters, no control characters (L6)."""
+    """Caller-supplied ``crs``: 1 to 256 characters, no control characters."""
     if (not isinstance(crs, str) or not 1 <= len(crs) <= 256
             or any(ord(c) < 0x20 or ord(c) == 0x7F for c in crs)):
         raise ChilFormatError(
@@ -208,7 +208,7 @@ def _check_crs_request(crs) -> None:
 
 
 def _collision_key(name: str) -> str:
-    """Key under which two member names collide (FR-052)."""
+    """Key under which two member names collide."""
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
@@ -260,7 +260,7 @@ def _check_strings(obj) -> None:
 
 
 def _loads_strict(data: bytes) -> dict:
-    """Parse manifest bytes with the strict rules of R4 (FR-004, FR-054)."""
+    """Parse manifest bytes with the strict rules."""
     try:
         text = bytes(data).decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -285,7 +285,7 @@ def _loads_strict(data: bytes) -> dict:
 
 
 def _check_request_json(obj, what: str, base_depth: int = 1) -> None:
-    """Strict caller-input check for a value headed into the manifest (review M4).
+    """Strict caller-input check for a value headed into the manifest.
 
     ``base_depth`` is the manifest depth of ``obj`` itself, so a value that passes
     here also passes the reader's nesting limit when re-parsed.
@@ -383,7 +383,7 @@ _FIXED_NAMES = {"fort14": "fort.14", "fort13": "fort.13", "fort15": "fort.15"}
 
 
 def _check_name_binding(kind: str, name: str) -> None:
-    """Bind a non-ext part name to its kind (review H1, L3); ``member-name`` on a mismatch."""
+    """Bind a non-ext part name to its kind; ``member-name`` on a mismatch."""
     segs = name.split("/")
     if kind in _FIXED_NAMES:
         if name != _FIXED_NAMES[kind]:
@@ -511,7 +511,7 @@ def _validate_manifest(m: dict, limits: ChilLimits | None = None) -> None:
 # ---------------------------------------------------------------- writing
 
 def _write_archive_bytes(entries) -> bytes:
-    """Deterministic zip of ``(name, bytes)`` pairs in the order given (R3)."""
+    """Deterministic zip of ``(name, bytes)`` pairs in the order given."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, data in entries:
@@ -534,7 +534,7 @@ def _umask() -> int:
 
 
 def _atomic_write(dst, data: bytes) -> None:
-    """Write ``data`` to ``dst`` through a temp file and ``os.replace`` (R7)."""
+    """Write ``data`` to ``dst`` through a temp file and ``os.replace``."""
     dst = os.fspath(dst)
     d = os.path.dirname(os.path.abspath(dst))
     fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(dst) + ".", suffix=".tmp", dir=d)
@@ -557,7 +557,7 @@ _CHUNK = 1 << 20
 
 
 class _Fort14Scanner:
-    """Line scanner over a packed ``fort.14`` fed in chunks (R6, FR-057, FR-063).
+    """Line scanner over a packed ``fort.14`` fed in chunks.
 
     Checks element rows for node ids outside ``1..n_nodes`` (id 0 has its own
     slug). The boundary block after the elements is scanned line by line, as it
@@ -581,7 +581,7 @@ class _Fort14Scanner:
         self._seg_left = 0
 
     def feed(self, chunk: bytes) -> None:
-        """Take the next chunk; only new data is searched for line ends (M3).
+        """Take the next chunk; only new data is searched for line ends.
 
         A line may end in ``\\n``, ``\\r\\n`` or ``\\r`` (the reader reads text
         with universal newlines). A trailing ``\\r`` is held back, since the next
@@ -677,7 +677,7 @@ class _Fort14Scanner:
 
 
     def _boundary_line(self, ln: bytes) -> None:
-        """Feed one boundary row (M1; same rules as the reader).
+        """Feed one boundary row (same rules as the reader).
 
         An id read before the first row that fails to parse (or is missing) is
         checked; once a row fails to parse the scan stops, matching the reader
@@ -707,8 +707,10 @@ class _Fort14Scanner:
         except (IndexError, ValueError):
             self._b = 4  # rest of the block does not parse: reader behavior (R14.4)
             return
+        label = ("open", "land")[self._label]
+        if self._blocks_left < 0 or self._seg_left < 0:
+            raise ChilFormatError("fort14-parse", f"negative count in the {label} boundary block")
         if st == 3:
-            label = ("open", "land")[self._label]
             if nid == 0:
                 raise ChilFormatError(
                     "node-id-zero", f"{label} boundary segment {self._seg} references node id 0")
@@ -744,7 +746,7 @@ class _Budget:
 
 
 def _stream_member(zf, info, *, limit, limit_slug, budget, max_total, sink=None):
-    """Read one member in chunks, counting real bytes (R5, FR-058).
+    """Read one member in chunks, counting real bytes.
 
     Returns ``(byte_count, sha256_hex)``. Declared header sizes are never used.
     """
@@ -802,7 +804,7 @@ _REWRITE_KINDS_WORDS = ("fort14", "fort13", "fort15", "domain_boundary")
 
 
 def _open_zip(fh):
-    """Open ``fh`` as a zip; hostile headers surface as ``ChilFormatError`` (review M2)."""
+    """Open ``fh`` as a zip; hostile headers surface as ``ChilFormatError``."""
     try:
         return zipfile.ZipFile(fh)
     except (zipfile.BadZipFile, EOFError, OSError, UnicodeDecodeError,
@@ -1026,8 +1028,8 @@ def summary_chil(path, *, deep: bool = False, limits: ChilLimits | None = None) 
         if target is None or captured is None:
             raise ChilFormatError("request", "archive has no fort14 part")
         try:
-            with io.TextIOWrapper(io.BytesIO(captured), encoding="utf-8") as t:
-                lines = t.readlines()
+            from ._text_lines import TextLines
+            lines = TextLines(captured)
             mesh = CHILmesh._from_fort14_lines(
                 lines, compute_layers=False, compute_adjacencies=False)
             recomputed = _summary_fields(mesh, captured)
@@ -1078,7 +1080,7 @@ _LINE_END_RE = re.compile(rb"\r\n|\r|\n")
 
 def _grid_name(f14: bytes) -> str:
     """First line of a fort.14 (ends: ``\\n``, ``\\r\\n``, ``\\r``), stripped, cut to
-    256 UTF-8 bytes at a character boundary (L1, FR-030)."""
+    256 UTF-8 bytes at a character boundary."""
     m = _LINE_END_RE.search(f14)
     line = f14 if m is None else f14[:m.start()]
     text = line.decode("utf-8", "replace").strip()
@@ -1089,10 +1091,12 @@ def _grid_name(f14: bytes) -> str:
 
 
 def _summary_fields(mesh, f14: bytes) -> dict:
-    """Cached summary fields (FR-030) for ``mesh`` and its generated fort.14."""
+    """Cached summary fields for ``mesh`` and its generated fort.14."""
     import numpy as np
 
-    conn = np.asarray(mesh.connectivity_list)
+    from ._deleted_rows import live_connectivity
+
+    conn = np.asarray(live_connectivity(mesh.connectivity_list))
     if conn.ndim == 2 and conn.shape[0] and conn.shape[1] not in (3, 4):
         raise ChilFormatError(
             "fort14-parse",
@@ -1122,7 +1126,7 @@ def _summary_fields(mesh, f14: bytes) -> dict:
 
 
 def _check_write_limits(sizes, limits: ChilLimits) -> None:
-    """Raise the ``limit-*`` check the validator would raise (FR-069).
+    """Raise the ``limit-*`` check the validator would raise.
 
     ``sizes`` is the byte length of each member in archive order (manifest first).
     """
@@ -1167,6 +1171,7 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     """
     from .CHILmesh import (_fort14_check_strict, _fort14_warn_loss,
                            _write_fort14_stream)
+    from ._deleted_rows import check_finite, live_connectivity
 
     limits = limits or ChilLimits()
     if crs is not None:
@@ -1174,6 +1179,8 @@ def save_chil(mesh, dst, *, crs: str | None = None,
     dst = _fspath(dst, "dst")
     if strict:
         _fort14_check_strict(mesh, ".chil save")
+    live_connectivity(mesh.connectivity_list, ".chil save", _stacklevel)
+    check_finite(mesh.points, ".chil save")
     buf = io.StringIO(newline="\n")
     findings = _write_fort14_stream(mesh, buf)
     f14 = buf.getvalue().encode("utf-8")
@@ -1206,10 +1213,11 @@ def save_chil(mesh, dst, *, crs: str | None = None,
 
 
 def load_chil(path, *, compute_layers: bool = True, compute_adjacencies=None,
-              limits: ChilLimits | None = None):
+              limits: ChilLimits | None = None, _stacklevel: int = 2):
     """Validate a ``.chil`` archive, then parse its fort.14 part (EXPERIMENTAL).
 
-    Writes nothing to disk.
+    Writes nothing to disk. Warns as ``CHILmesh.read_from_fort14`` does, for
+    example when the fort.14 part has barrier data, which the mesh does not keep.
 
     Example:
         >>> import tempfile, os
@@ -1228,9 +1236,10 @@ def load_chil(path, *, compute_layers: bool = True, compute_adjacencies=None,
     if target is None or captured is None:
         raise ChilFormatError("request", "archive has no fort14 part")
     try:
-        with io.TextIOWrapper(io.BytesIO(captured), encoding="utf-8") as t:
-            lines = t.readlines()
-        return CHILmesh._from_fort14_lines(lines, compute_layers, compute_adjacencies)
+        from ._text_lines import TextLines
+        lines = TextLines(captured)
+        return CHILmesh._from_fort14_lines(lines, compute_layers, compute_adjacencies,
+                                           _warn_path=os.fspath(path), _stacklevel=_stacklevel + 1)
     except ChilFormatError:
         raise
     except (ValueError, IndexError, UnicodeDecodeError) as exc:
@@ -1325,8 +1334,8 @@ def pack(dst, fort14, *, fort13=None, fort15=None, domain_boundary=None,
     from .CHILmesh import CHILmesh
 
     try:
-        with io.TextIOWrapper(io.BytesIO(blobs[0]), encoding="utf-8") as t:
-            lines = t.readlines()
+        from ._text_lines import TextLines
+        lines = TextLines(blobs[0])
         mesh = CHILmesh._from_fort14_lines(
             lines, compute_layers=False, compute_adjacencies=False)
         summary = _summary_fields(mesh, blobs[0])
@@ -1401,7 +1410,7 @@ def _plan_member(key: str, value):
 
 
 def _input_size(src) -> int:
-    """Size of a member input from ``os.stat`` (or ``len`` for bytes); reads nothing (M5)."""
+    """Size of a member input from ``os.stat`` (or ``len`` for bytes); reads nothing."""
     if isinstance(src, (bytes, bytearray, memoryview)):
         return len(src)
     path = _fspath(src, "member source")
@@ -1412,7 +1421,7 @@ def _input_size(src) -> int:
 
 
 def _read_input(src, limit: int):
-    """Bytes of a member input: stat check, binary open, two passes (FR-066).
+    """Bytes of a member input: stat check, binary open, two passes.
 
     Reading stops with ``limit-member-bytes`` once more than ``limit`` bytes
     have been seen, so a file that grows after the stat check stays bounded.
@@ -1450,14 +1459,11 @@ def rewrite_chil(src, dst, *, ext=None, set_parts=None, remove_parts=(),
     (``None`` removes it). ``set_parts`` adds or replaces ``fort13``,
     ``fort15``, ``domain_boundary`` or ``ext/<owner>/<rest>`` members;
     ``remove_parts`` removes them. The ``fort14`` part cannot be added,
-    replaced or removed (``request``): replacing the mesh would leave extension
-    tables, signatures and companions describing a mesh that is no longer in
-    the archive. ``dst == src`` is allowed. Nothing is written on refusal.
+    replaced or removed (``request``), because the other parts describe that
+    mesh. ``dst == src`` is allowed. Nothing is written on refusal.
 
-    Caller input is checked as strictly as the reader checks a manifest: ``ext``
-    tables must be JSON (string keys, finite numbers, valid Unicode, nesting at
-    most 64) and the new manifest is re-parsed and re-validated before any
-    byte is written; bad input raises ``request``.
+    ``ext`` tables must be JSON (string keys, finite numbers, valid Unicode,
+    nesting at most 64); bad input raises ``request``.
 
     Example:
         >>> import tempfile, os

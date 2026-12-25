@@ -209,6 +209,7 @@ def fetch_mesh(
             Path(tmp),
             compute_layers=compute_layers,
             compute_adjacencies=compute_adjacencies,
+            _stacklevel=3,
         )
     finally:
         try:

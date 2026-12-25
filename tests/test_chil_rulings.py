@@ -95,10 +95,10 @@ def test_pack_boundary_bad_id_before_unparseable_row_refused(tmp_path):
         assert not dst.exists()
 
 
-def test_pack_boundary_bad_id_after_unparseable_row_not_refused(tmp_path):
+def test_pack_boundary_bad_id_after_unparseable_row_reports_the_row(tmp_path):
     src = tmp_path / "x"
     src.write_bytes(_f14(_PARTIAL_OPEN + ["garbage", "0"]))
-    chil_io.pack(tmp_path / "o.chil", src)
+    _refuses("fort14-parse", chil_io.pack, tmp_path / "o.chil", src)
 
 
 # ------------------------------------------------------------- M3 (T051f)

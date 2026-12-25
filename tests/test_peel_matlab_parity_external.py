@@ -55,7 +55,7 @@ import pytest
 
 
 # Maintainer-provided reference layer counts from external MATLAB ``meshLayers`` runs.
-# Each entry is keyed by Valence identifier (catalog mesh name + variant tag).
+# Each entry is keyed by catalog mesh name and variant tag; ``_mesh_id`` turns the key into a Valence id.
 # Values:
 #   - int: exact n_layers known
 #   - (int, int) tuple: range (lo, hi) when source mesh variant is unconfirmed
@@ -83,32 +83,28 @@ MATLAB_REFERENCE_LAYER_COUNTS: dict[str, Optional[int | Tuple[int, int]]] = {
 _QUARANTINED = {"baranja-hill@default-v1", "delaware-bay@refined-100-20000-v1"}
 
 
-def _admesh_domains_available() -> bool:
+def _valence_available() -> bool:
     try:
-        import admesh_domains  # noqa: F401
+        import valence_domains  # noqa: F401
         return True
     except ImportError:
         return False
 
 
+def _mesh_id(catalog_id: str) -> str:
+    """Valence id of a table key: ``"lake-erie@5k-nodes-v1"`` is ``"LakeErie/5k-nodes@v1"``."""
+    name, variant = catalog_id.split("@", 1)
+    variant, _, version = variant.rpartition("-v")
+    domain = "WNAT" if name == "wnat" else "".join(part.capitalize() for part in name.split("-"))
+    return f"{domain}/{variant}@v{version}"
+
+
 def _load_mesh(catalog_id: str):
-    """Resolve an Valence catalog ID to a loaded CHILmesh.
-
-    Catalog ID convention: ``"<mesh-name>@<variant>-v<version>"``, e.g.
-    ``"italy@default-v1"``. The exact resolution depends on the
-    ``valence-domains`` Python loader; we use a placeholder that will be wired
-    up once the loader API is finalized.
-    """
-    import admesh_domains  # type: ignore
-
-    mesh_name, variant_with_version = catalog_id.split("@", 1)
-    variant, _, version = variant_with_version.rpartition("-v")
-
-    record = admesh_domains.get(mesh_name, variant=variant, version=int(version))
-    record.load()  # Valence lazy-load contract
+    """Download a mesh of the Valence catalog and load it with its layers."""
+    from valence_domains import get_mesh
 
     from chilmesh import CHILmesh
-    return CHILmesh.from_admesh_domain(record, compute_layers=True)
+    return CHILmesh.read_from_fort14(get_mesh(_mesh_id(catalog_id)).load(), compute_layers=True)
 
 
 _RUN_EXTERNAL = bool(os.environ.get("CHILMESH_RUN_EXTERNAL_PARITY"))
@@ -120,7 +116,7 @@ _SKIP_REASON_EXTERNAL = (
 
 @pytest.mark.skipif(not _RUN_EXTERNAL, reason=_SKIP_REASON_EXTERNAL)
 @pytest.mark.skipif(
-    not _admesh_domains_available(),
+    not _valence_available(),
     reason="valence-domains package not installed; `pip install valence-domains`",
 )
 @pytest.mark.parametrize(
@@ -153,9 +149,21 @@ def test_layer_count_matches_matlab_reference(catalog_id: str, expected) -> None
         )
 
 
+@pytest.mark.skipif(
+    not _valence_available(),
+    reason="valence-domains package not installed; `pip install valence-domains`",
+)
+@pytest.mark.parametrize("catalog_id", [cid for cid in MATLAB_REFERENCE_LAYER_COUNTS if cid not in _QUARANTINED])
+def test_every_reference_mesh_is_in_the_catalog(catalog_id: str) -> None:
+    """The ids of the table still name meshes; needs the package but no download."""
+    from valence_domains import get_mesh
+
+    assert get_mesh(_mesh_id(catalog_id)).filename
+
+
 @pytest.mark.skipif(not _RUN_EXTERNAL, reason=_SKIP_REASON_EXTERNAL)
 @pytest.mark.skipif(
-    not _admesh_domains_available(),
+    not _valence_available(),
     reason="valence-domains package not installed; `pip install valence-domains`",
 )
 def test_uncovered_meshes_have_fixme() -> None:

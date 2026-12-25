@@ -51,3 +51,22 @@ def test_unrelated_triangles_share_no_edge():
 def test_element_neighbors_cover_every_edge(mixed):
     adapter = MeshAdapterForMADMESHR(mixed)
     assert [set(map(int, adapter.get_element_neighbors(e))) for e in range(3)] == [set(), {2}, {1}]
+
+
+def test_swap_edge_keeps_triangles_in_mixed_mesh():
+    """The swapped rows are re-padded, so neither triangle turns into a quad."""
+    pts = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]], float)
+    m = CHILmesh(np.array([[0, 1, 2, 3], [4, 5, 1, 4], [1, 5, 2, 1]]), pts)
+    mm = MutableMesh(m)
+    mm.swap_edge(m.adjacencies["EdgeMap"].find_edge(1, 5))
+    rows = m.connectivity_list[1:]
+    assert sorted(set(r.tolist()) == {1, 2, 4} for r in rows) == [False, True]
+    assert sorted(set(r.tolist()) == {2, 4, 5} for r in rows) == [False, True]
+    assert (rows[:, 3] == rows[:, 0]).all()
+    assert m._elem_type()[0].tolist() == [1, 2] and m.type == "Mixed-Element"
+    assert m.adjacencies["Elem2Edge"][1:, 3].tolist() == [-1, -1]
+    fresh = CHILmesh(m.connectivity_list.copy(), m.points.copy())
+    for key in ("Edge2Vert", "Edge2Elem"):
+        a, b = m.adjacencies[key], fresh.adjacencies[key]
+        assert sorted(map(tuple, np.sort(a, axis=1))) == sorted(map(tuple, np.sort(b, axis=1)))
+    assert m.find_element(np.array([1.4, 0.2])) in (1, 2)

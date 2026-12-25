@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-COMMANDS = ("w2", "w1", "report", "fair-preflight", "fair-run", "fair-report")
+COMMANDS = ("w2", "w1", "report", "fair-preflight", "fair-run", "fair-report", "fair-gate")
 GATE_MESSAGE = ("refusing to run: real benchmark runs download meshes and take a long time. "
                 "Set CHILMESH_RUN_BENCH=1 to opt in.")
 
@@ -36,6 +36,12 @@ def _parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help='validate a frozen fair campaign' if name == 'fair-preflight' else 'execute a prepared fair campaign (opt-in)')
         p.add_argument('--manifest', required=True)
         p.add_argument('--out', required=True)
+        if name == 'fair-run':
+            p.add_argument('--stop-early', action='store_true', help='end the campaign (exit 3) after a run that the gate would refuse')
+    p = sub.add_parser('fair-gate', help='exit 1 unless every run of the saved campaigns is accepted; works on a downloaded copy')
+    p.add_argument('--campaign', required=True, action='append', help='folder with evidence, attempts and raw; repeatable')
+    p.add_argument('--commit', required=True, help='full SHA of the commit that must have been measured')
+    p.add_argument('--mesh-sha256', help='SHA-256 the mesh file must have; for one campaign')
     p = sub.add_parser('fair-report', help='recompute saved fair evidence offline')
     p.add_argument('--campaign', required=True)
     p.add_argument('--published', action='store_true')
@@ -70,7 +76,12 @@ def _report(args) -> int:
 
 def _fair(args):
     import json
-    from . import campaign, records, valence
+    from . import campaign, gate, records, valence
+    if args.command == 'fair-gate':
+        if args.mesh_sha256 and len(args.campaign) != 1:
+            print('--mesh-sha256 needs exactly one --campaign', file=sys.stderr)
+            return 2
+        return gate.main(args.campaign, args.commit, args.mesh_sha256)
     if args.command == 'fair-run' and os.environ.get('CHILMESH_RUN_BENCH') != '1':
         print(GATE_MESSAGE, file=sys.stderr)
         return 2
@@ -90,7 +101,10 @@ def _fair(args):
             print(result['markdown'])
             return 0 if result['publication_passed'] else 1
         manifest = campaign.validate_manifest(json.loads(Path(args.manifest).read_text()))
-        preflight = campaign.execution_preflight(manifest)
+        prepared_path = Path(args.manifest).parent / 'evidence' / 'prepared.json'
+        prepared = json.loads(prepared_path.read_text()) if prepared_path.exists() else None
+        inputs = campaign.command_inputs(prepared['commands']) if prepared else []
+        preflight = campaign.execution_preflight(manifest, input_paths=inputs)
         out = Path(args.out)
         path = out / 'evidence' / 'preflight.json'
         # Preserve earlier preflight evidence, never replace it silently.
@@ -101,24 +115,31 @@ def _fair(args):
         if args.command == 'fair-preflight':
             print(json.dumps(preflight, sort_keys=True))
             return 0 if preflight['ready'] else 1
-        prepared_path = Path(args.manifest).parent / 'evidence' / 'prepared.json'
         reason = '; '.join(preflight['reasons'])
-        if not prepared_path.exists():
+        if prepared is None:
             reason = (reason+'; missing evidence/prepared.json').lstrip('; ')
         if reason:
             campaign.finalize_unstarted_campaign(manifest, out, 'preflight: '+reason)
             print('execution blocked: '+reason, file=sys.stderr)
             return 1
-        prepared = json.loads(prepared_path.read_text())
         from .w2.run import run_fair_campaign
+        stopped = []
+        def stop_check(row):
+            stopped.extend(filter(None, [gate.stop_reason(row)]))
+            return stopped[0] if stopped else None
         try:
             rows = run_fair_campaign(manifest, prepared['identities'], prepared['references'], prepared['commands'], out,
-                                     conversions=prepared.get('conversions'))
+                                     conversions=prepared.get('conversions'), keep_rows=False,
+                                     stop_check=stop_check if args.stop_early else None)
         except (campaign.CampaignError, KeyError, OSError, ValueError) as exc:
             if not (out/'evidence'/'campaign.json').exists():
                 campaign.finalize_unstarted_campaign(manifest,out,'preparation/preflight: '+str(exc))
             raise
-        return 1 if any('controller abort' in r['reason'] for r in rows) else 0
+        if any('controller abort' in r['reason'] for r in rows):
+            return 1
+        if stopped:
+            print(f'{campaign.STOPPED_EARLY}: {stopped[0]}', file=sys.stderr)
+        return 3 if stopped else 0
     except (OSError, ValueError, TypeError, KeyError, records.MissingCellError) as exc:
         # Public integrity errors cannot echo private record values or diagnostics.
         print('fair command failed: '+ (type(exc).__name__ if getattr(args,'published',False) else str(exc)), file=sys.stderr)

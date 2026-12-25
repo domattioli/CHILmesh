@@ -140,3 +140,196 @@ def write_fort24_synth(path, consts) -> Path:
         lines += [f"{name} SAL", f"{freq!r}", "1", name]
         lines += [f"{i + 1} \t{a:14.8f} {p:14.6f}" for i, (a, p) in enumerate(zip(amp, pha))]
     return write_text(path, lines)
+
+
+# --------------------------------------------------------------------------
+# Hot start files (fort.67/68 binary and .nc), issue #328
+# --------------------------------------------------------------------------
+import struct
+
+HS_RS_NAMES = ("rsx1", "rsy1", "rsx2", "rsy2",
+               "swan_rsx1", "swan_rsy1", "swan_rsx2", "swan_rsy2")
+HS_COUNTER_SLOTS = {"nscoue": 1, "nscouv": 3, "nscouc": 5, "nscoum": 8,
+                    "nscouge": 10, "nscougv": 12, "nscougc": 14, "nscougw": 17}
+
+
+def hotstart_state(n_nodes: int = 7, n_elems: int = 5, *, imhs: int = 0, seed: int = 0) -> dict:
+    """Return a dict of distinct, reproducible hot start fields."""
+    r = np.random.default_rng(seed)
+    st = dict(imhs=imhs, time=4321.5, iths=86, n_nodes=n_nodes, n_elems=n_elems,
+              eta1=r.normal(size=n_nodes), eta2=r.normal(size=n_nodes),
+              eta_disc=np.full(n_nodes, FILL), uu2=r.normal(size=n_nodes),
+              vv2=r.normal(size=n_nodes), nodecode=r.integers(0, 2, n_nodes),
+              noff=r.integers(0, 2, n_elems),
+              counters={k: i + 3 for i, k in enumerate(HS_COUNTER_SLOTS)})
+    if imhs == 10:
+        st["ch1"] = r.normal(size=n_nodes)
+    return st
+
+
+def hotstart_harmonic(n_nodes: int, *, nstae: int = 2, nstav: int = 3, nfreq: int = 2,
+                      nf: int = 1, flags=(1, 1, 1, 1), means: bool = False, seed: int = 1) -> dict:
+    """Return harmonic analysis fields for :func:`write_hotstart_binary`."""
+    r = np.random.default_rng(seed)
+    mm, nc = 2 * nfreq + nf, nfreq + nf
+    nhase, nhasv, nhage, nhagv = flags
+    ha = dict(icha=4, nz=1 - nf, nf=nf, mm=mm, nstae=nstae, nstav=nstav, nhase=nhase,
+              nhasv=nhasv, nhage=nhage, nhagv=nhagv, icall=17, nfreq=nfreq,
+              names=(["STEADY"] if nf else []) + ["M2", "K1", "O1", "S2"][:nfreq],
+              frequencies=r.random(nc), nodal_factors=r.random(nc),
+              equilibrium_args=r.random(nc), timeud=4000.0, itud=80,
+              lhs=r.normal(size=(mm, mm)),
+              station_elev_lv=r.normal(size=(nstae, mm)) if nhase else None,
+              station_vel_lv=r.normal(size=(nstav, mm, 2)) if nhasv else None,
+              global_elev_lv=r.normal(size=(n_nodes, mm)) if nhage else None,
+              global_vel_lv=r.normal(size=(n_nodes, mm, 2)) if nhagv else None)
+    if means:
+        ha.update(ntsteps=55,
+                  elev_mean=r.normal(size=n_nodes) if nhage else None,
+                  elev_variance=r.random(n_nodes) if nhage else None,
+                  vel_mean=r.normal(size=(n_nodes, 2)) if nhagv else None,
+                  vel_variance=r.random((n_nodes, 2)) if nhagv else None)
+    return ha
+
+
+def write_hotstart_binary(path, st: dict, *, rs=None, harmonic: dict | None = None,
+                          version=(1, 2, 0), order: str = "<",
+                          actual_counts: tuple[int, int] | None = None) -> Path:
+    """Write a fort.67/68 file: flat 8-byte records, no record markers.
+
+    An integer takes the first 4 bytes of its record, a real all 8. ``rs`` is
+    ``None`` (no wave radiation stress block, as older ADCIRC builds write),
+    ``"zeros"`` (the zero padding a run without wave coupling writes) or a dict
+    of the eight nodal arrays. ``harmonic`` appends the harmonic analysis
+    block, plus the means and variances block when it has ``ntsteps``.
+    """
+    def i(v) -> bytes:
+        return struct.pack(order + "i4x", int(v))
+
+    def r(a) -> bytes:
+        return np.asarray(a, dtype=order + "f8").tobytes()
+
+    def ia(a) -> bytes:
+        out = np.zeros((len(a), 2), dtype=order + "i4")
+        out[:, 0] = a
+        return out.tobytes()
+
+    n, ne = st["n_nodes"], st["n_elems"]
+    na, nea = actual_counts or (n, ne)
+    b = i((version[0] << 20) | (version[1] << 10) | version[2]) + i(st["imhs"])
+    b += r([st["time"]]) + i(st["iths"]) + i(n) + i(ne) + i(na) + i(nea)
+    for k in ("eta1", "eta2", "eta_disc", "uu2", "vv2"):
+        b += r(st[k])
+    if st["imhs"] == 10:
+        b += r(st["ch1"])
+    b += ia(st["nodecode"]) + ia(st["noff"])
+    if isinstance(rs, str):
+        b += bytes(8 * 8 * n)
+    elif rs is not None:
+        for k in HS_RS_NAMES:
+            b += r(rs[k])
+    c = [0] * 18
+    for k, slot in HS_COUNTER_SLOTS.items():
+        c[slot] = st["counters"][k]
+    b += ia(c)
+    if harmonic is not None:
+        h = harmonic
+        for k in ("icha", "nz", "nf", "mm"):
+            b += i(h[k])
+        b += i(n)
+        for k in ("nstae", "nstav", "nhase", "nhasv", "nhage", "nhagv", "icall", "nfreq"):
+            b += i(h[k])
+        for j, name in enumerate(h["names"]):
+            b += name.ljust(16).encode("ascii")
+            b += r([h["frequencies"][j], h["nodal_factors"][j], h["equilibrium_args"][j]])
+        b += r([h["timeud"]]) + i(h["itud"]) + r(h["lhs"])
+        for k in ("station_elev_lv", "station_vel_lv", "global_elev_lv", "global_vel_lv"):
+            if h[k] is not None:
+                b += r(h[k])
+        if "ntsteps" in h:
+            b += i(h["ntsteps"])
+            if h["elev_mean"] is not None:
+                b += r(np.column_stack([h["elev_mean"], h["elev_variance"]]))
+            if h["vel_mean"] is not None:
+                b += r(np.column_stack([h["vel_mean"], h["vel_variance"]]))
+    Path(path).write_bytes(b)
+    return Path(path)
+
+
+def write_hotstart_nc(path, st: dict, *, rs: dict | None = None,
+                      harmonic: dict | None = None, harmonic_unstarted: bool = False) -> Path:
+    """Write a fort.67.nc/68.nc file with the variable names ADCIRC uses (needs netCDF4)."""
+    import netCDF4
+    n, ne = st["n_nodes"], st["n_elems"]
+    with netCDF4.Dataset(str(path), "w", format="NETCDF4_CLASSIC") as d:
+        d.createDimension("time", 1)
+        d.createDimension("node", n)
+        d.createDimension("nele", ne)
+        d.createVariable("time", "f8", ("time",))[:] = [st["time"]]
+
+        def nodal(name, a):
+            v = d.createVariable(name, "f8", ("time", "node"), fill_value=FILL)
+            v[0] = np.ma.masked_values(np.asarray(a, float), FILL)
+
+        for name, key in (("zeta1", "eta1"), ("zeta2", "eta2"), ("zetad", "eta_disc"),
+                          ("u-vel", "uu2"), ("v-vel", "vv2")):
+            nodal(name, st[key])
+        if st["imhs"] == 10 and "ch1" in st:
+            nodal("ch1", st["ch1"])
+        d.createVariable("nodecode", "i4", ("time", "node"))[0] = st["nodecode"]
+        d.createVariable("noff", "i4", ("time", "nele"))[0] = st["noff"]
+        for k in HS_RS_NAMES if rs is not None else ():
+            nodal(k, rs[k])
+
+        def scalar(name, value, kind="i4"):
+            d.createVariable(name, kind)[...] = value
+
+        scalar("imhs", st["imhs"])
+        scalar("iths", st["iths"])
+        for k, val in st["counters"].items():
+            if k in ("nscouc", "nscougc") and st["imhs"] != 10:
+                continue
+            scalar(k, val)
+        if harmonic_unstarted:
+            for k in ("icha", "nz", "nf", "mm", "nstae", "nstav", "nhase", "nhasv",
+                      "nhage", "nhagv", "icall", "nfreq"):
+                scalar(k, 0)
+        if harmonic is not None:
+            h = harmonic
+            mm, nc = h["mm"], len(h["names"])
+            d.createDimension("mnharf", nc)
+            d.createDimension("mnharfx2", mm)
+            d.createDimension("namefrlen", 10)
+            d.createDimension("elevstation", h["nstae"])
+            d.createDimension("velstation", h["nstav"])
+            names = d.createVariable("namefr", "S1", ("mnharf", "namefrlen"))
+            names[:] = netCDF4.stringtochar(np.array([s.ljust(10) for s in h["names"]], "S10"))
+            for name, key in (("hafreq", "frequencies"), ("haff", "nodal_factors"),
+                              ("haface", "equilibrium_args")):
+                d.createVariable(name, "f8", ("mnharf",))[:] = h[key]
+            # the Fortran writer stores HA column-major, i.e. transposed here
+            d.createVariable("ha", "f8", ("mnharfx2", "mnharfx2"))[:] = h["lhs"].T
+            for name, key, dim in (("gloelv", "global_elev_lv", "node"),
+                                   ("staelv", "station_elev_lv", "elevstation")):
+                if h[key] is not None:
+                    d.createVariable(name, "f8", ("time", dim, "mnharfx2"))[0] = h[key]
+            for (un, vn), key, dim in ((("gloulv", "glovlv"), "global_vel_lv", "node"),
+                                       (("staulv", "stavlv"), "station_vel_lv", "velstation")):
+                if h[key] is not None:
+                    d.createVariable(un, "f8", ("time", dim, "mnharfx2"))[0] = h[key][..., 0]
+                    d.createVariable(vn, "f8", ("time", dim, "mnharfx2"))[0] = h[key][..., 1]
+            for k in ("icha", "nz", "nf", "mm", "nstae", "nstav", "nhase", "nhasv",
+                      "nhage", "nhagv", "icall", "nfreq", "itud"):
+                scalar(k, h[k])
+            scalar("timeud", h["timeud"], "f8")
+            if "ntsteps" in h:
+                scalar("ntsteps", h["ntsteps"])
+                if h["elev_mean"] is not None:
+                    d.createVariable("elav", "f8", ("time", "node"))[0] = h["elev_mean"]
+                    d.createVariable("elva", "f8", ("time", "node"))[0] = h["elev_variance"]
+                if h["vel_mean"] is not None:
+                    for name, key, col in (("xvelav", "vel_mean", 0), ("yvelav", "vel_mean", 1),
+                                           ("xvelva", "vel_variance", 0),
+                                           ("yvelva", "vel_variance", 1)):
+                        d.createVariable(name, "f8", ("time", "node"))[0] = h[key][:, col]
+    return Path(path)

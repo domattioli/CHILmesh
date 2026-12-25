@@ -115,6 +115,14 @@ def test_codespace_prepare_mode_returns_prepare_exit_code(tmp_path):
     assert p.returncode==4
 
 
+def test_codespace_passes_stop_early_and_skips_the_archive(tmp_path):
+    python=_stub(tmp_path,'if [ "$3" = fair-run ]; then mkdir -p "$7/evidence" "$7/attempts"; fi\n');out=tmp_path/'out'
+    p=subprocess.run(['bash',str(SCRIPT),'--run','--stop-early','--no-archive','--manifest','m.json','--out',str(out)],env=_env(tmp_path,python,CHILMESH_RUN_BENCH='1'),text=True,capture_output=True)
+    assert p.returncode==0,p.stderr
+    assert _calls(tmp_path)[-1].endswith('--stop-early') and (out/'attempts').is_dir()
+    assert not (out/'evidence-archive.tar.gz').exists()
+
+
 def test_codespace_unknown_argument_still_refused_outside_prepare(tmp_path):
     python=_stub(tmp_path)
     p=subprocess.run(['bash',str(SCRIPT),'--manifest','m','--out',str(tmp_path/'o'),'--skip-netcdf'],env=_env(tmp_path,python),text=True,capture_output=True)

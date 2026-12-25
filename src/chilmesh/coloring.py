@@ -1,9 +1,11 @@
-"""Element coloring over node-sharing adjacency (spec 005 US2)."""
+"""Element coloring over node-sharing adjacency."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import numpy as np
+
+from ._compact_tables import row_reader
 
 __all__ = ["ElementColoring", "color_elements", "check_coloring"]
 
@@ -20,16 +22,16 @@ def _element_vertices(mesh, e: int) -> set:
     row = mesh.connectivity_list[e]
     if len(row) == 4 and row[3] == row[0]:
         row = row[:3]
-    return {int(v) for v in row}
+    return {int(v) for v in row if v >= 0}  # -1 marks a deleted row or padding
 
 
 def _neighbors(mesh) -> list:
-    v2e = mesh.adjacencies["Vert2Elem"]
+    elems_of = row_reader(mesh.adjacencies["Vert2Elem"])
     nbrs = []
     for e in range(mesh.n_elems):
         s: set = set()
         for v in _element_vertices(mesh, e):
-            s |= v2e[v]
+            s |= elems_of(v)
         s.discard(e)
         nbrs.append(s)
     return nbrs
@@ -48,8 +50,6 @@ def color_elements(mesh) -> ElementColoring:
         >>> c = color_elements(mesh)
         >>> check_coloring(mesh, c)
         True
-
-    Tested by: tests/test_coloring.py::test_mixed_mesh, ::test_deterministic, ::test_all_bundled_meshes.
     """
     n = mesh.n_elems
     if "Vert2Elem" not in mesh.adjacencies:
@@ -76,8 +76,6 @@ def check_coloring(mesh, colors) -> bool:
         True
         >>> check_coloring(mesh, [0] * mesh.n_elems)
         False
-
-    Tested by: tests/test_coloring.py::test_check_coloring_detects_bad.
     """
     c = colors.colors if isinstance(colors, ElementColoring) else np.asarray(colors)
     if len(c) != mesh.n_elems:

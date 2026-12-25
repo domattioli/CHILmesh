@@ -1,13 +1,16 @@
 # Competitor benchmark harness
 
-Measures CHILmesh against adcircpy, thalassa, xarray, oceanmesh and OceanMesh2D.
+Measures CHILmesh against adcircpy, ocsmesh, thalassa, xarray, oceanmesh and OceanMesh2D.
+ocsmesh runs only in the fair comparison (schema v2).
 The harness is not part of the sdist (`prune benchmarks`) and needs Python 3.11 or newer.
 
 Two workflows run:
 
 - **W2**: mesh read, mesh construction with adjacencies and layers (C++ vs Python backend), point location and render.
-  The metrics `adj_cpp_s` and `adj_python_s` time construction with adjacencies and layers. Building the adjacencies is pure
-  Python on every backend; the C++ backend only accelerates layerization.
+  The metrics `adj_cpp_s` and `adj_python_s` time construction with adjacencies and layers. The C++
+  backend builds all adjacency tables and the layer peel. CHILmesh falls back to Python when the installed `chilmesh-cpp` is
+  older than 0.6.3, or when a vertex id is outside the mesh. A fair `adjacency-cpp` or `adjacency-python` record is
+  therefore valid only if the worker reports that both parts ran on the requested backend.
 - **W1**: pre-run mesh QA and repair. Track 1 freezes topology and pins the boundary. Track 2 allows a full clean.
 
 ## Setup
@@ -76,9 +79,7 @@ tool x metric cell has no value, no failure reason and no justified `not applica
 
 The legacy commands above preserve historical W1/W2 behavior. Their cache labels,
 first-value tables and schema-v1 records cannot establish fair-comparison eligibility.
-Use the [fair-comparison quickstart](../../specs/007-fair-comparison/quickstart.md)
-for the offline checks and operator handoff. No real campaign or publication is
-established by synthetic tests.
+The commands below are the offline checks. Synthetic tests do not replace a real campaign.
 
 ```bash
 python -m benchmarks.competitors fair-preflight --manifest campaign.json --out results/fair
@@ -147,10 +148,71 @@ CHILMESH_RUN_BENCH=1 bash benchmarks/competitors/scripts/run_fair_codespace.sh -
   frozen schedule) and in `evidence/prepared.json` under `operations` (`selected` and `skipped` with the
   reason). Prepare also prints the selected operations. A campaign without NetCDF cannot support
   conversion / NetCDF statements.
+- **One disk.** The load check counts I/O on one device: the disk of the repo folder. In a container, bind-mount the
+  checkout (`-v "$PWD":/workspace`); a checkout inside the image has no countable disk. The output folder, the meshes
+  and the converted files must be on that same disk. Several bind mounts of one host disk are fine. Prepare and
+  preflight refuse any other layout.
+- **Installed commit.** The measured CHILmesh is the one installed when the image was built. `docker/fair_envs.sh`
+  records its commit in `environments.json`. Prepare refuses if that commit is not the HEAD of the repo folder, if it
+  was not recorded, or if the tree had uncommitted changes. After a new commit, rebuild the image.
+- **Fixed versions.** `docker/Dockerfile.fair` names the base image by digest. Every Python package comes from the reviewed
+  locks `envs/requirements-<tool>-fair.lock`, and the build stops when an installed set differs from its lock. `chilmesh`
+  and `chilmesh-cpp` are built from the same checkout. `FAIR_RESOLVE=1 docker/fair_envs.sh` makes new locks for review;
+  prepare refuses an image built that way. The workflow `fair-image-build.yml` builds the image and imports every tool.
 - **Exit codes.** The wrapper appends the exit code of cgroup setup, preflight and `fair-run` to
   `<out>/run.log`, one dated line each, so an unattended run leaves its result next to its evidence.
+- **Stop early.** `--run --stop-early` ends the campaign with exit code 3 after the first run that the gate would refuse:
+  an invalid run, a CHILmesh failure, a wrong output, or a competitor that failed for another reason than its own limit.
+  The runs that are left are recorded as `not-run`. A competitor that hits its time or memory limit is a result.
+  `--no-archive` skips `evidence-archive.tar.gz`.
 - **Thread count.** `OMP_NUM_THREADS=1` makes plain `nproc` report 1. Use `nproc --all` to read the core
   count of the host.
+
+### Accept or refuse a finished campaign
+
+```bash
+python -m benchmarks.competitors fair-gate --campaign results/fair/run --commit FULL_SHA [--mesh-sha256 HEX]
+```
+
+Exit code 0 means: the five cells (`parse` with chilmesh, adcircpy and ocsmesh; `adjacency-cpp` and `adjacency-python`) and
+all their repeats are present; every run is `ok`, or a competitor was stopped by its own limit during the read; every output
+matches the independent reference; both adjacency parts ran on the backend that the cell names; the sample, load and cache
+checks pass when they are computed again from the saved samples; the measured commit is `--commit`. A spread above 10% is
+a note, not a failure. The gate needs no mesh and no `result.json`, and records name their files relative to the campaign
+folder, so it gives the same answer on a downloaded copy. `fair-report` describes a campaign; it does not accept one.
+
+### Rerun
+
+Run the whole mesh again as a new campaign, never single runs:
+`--prepare ... --campaign-id NEW --replaces OLD_CAMPAIGN/OLD_SERIES --rationale "why"`. The first series of a campaign is
+called `original`; the series of a rerun has the name of its campaign.
+
+### One paid Google machine
+
+`scripts/gce/make_vm.py` writes the machine request. The mesh list (`--mesh`, default STOFS2D alone), the time limit
+(`--max-run-s`), the machine type and the disk size are inputs. The repeats are not an input: `campaign.REPEATS` sets them.
+The project name is an argument, so keep the written request out of the repository.
+
+The machine first tries an upload to the bucket, and deletes itself when that fails. `scripts/check_mesh.py mesh` then gets
+every mesh and stops the machine when a file does not have the expected SHA-256, or when memory or disk is too small.
+`check_mesh.py prepared` requires a verified reference and a command for every scheduled cell. It then does one untimed run
+per tool, under the limits of the mesh class, and compares the output with the reference as the timed runs do. CHILmesh runs
+once with C++ and once with Python, and both must give the same edges and layers.
+Both checks write their reason to `vm.log` and `stop-reason.txt`. The machine deletes itself after a stop and after the last run.
+
+The meshes run in the order ENPAC2003, STOFS2D, EC2015, without NetCDF. Each one runs with `--stop-early` and then goes through
+`fair-gate`. When the first mesh of the job is not accepted, the job ends; a later mesh ends only itself. EC2015 needs
+`--ec2015-sha256`, the hash from the record of an earlier run. All meshes come through Valence; `--ec2015-from bucket` is the
+exception for a time when Valence does not serve EC2015. `--replaces` and `--rationale` are for a job with one mesh.
+Mesh files, reference files and `raw/*/result.json` are never uploaded, and no archive is built.
+
+What counts as the right output: the same IDs, coordinates and depths, and for each element the same corners in the same order
+around it. The start corner and the direction are free, for every tool, because CHILmesh turns elements that a file lists
+clockwise; a global mesh has such elements at the date line. The edges and layers of CHILmesh must fit the elements, and the
+gate requires the same edges and layers from all C++ and Python runs of a mesh.
+
+A finished attempt file does not repeat the whole mesh. `adapter_result.output.bulk_output` names the `result.json` that
+holds the node and element lists, with its SHA-256.
 
 The wrapper never installs packages or publishes. It serializes output controllers;
 Python also holds a host-wide campaign lock across output directories. Run mode

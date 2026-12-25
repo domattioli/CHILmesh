@@ -1,14 +1,9 @@
 """ADCIRC fort.15 (model control / run parameters) file I/O for CHILmesh.
 
 fort.15 is version-dependent and heavily conditional (block ordering depends on
-NWS / NTIP / NBFR / ... flags), so it is stored **byte-preserving**: ``read_fort15``
-retains the full original text and extracts only the leading, unconditional header
-fields; ``write_fort15`` emits the preserved bytes verbatim. This mirrors the
-operator directive on issue #201 (fort.15 is a run-config sidecar, kept out of the
-``.chil`` Identity hash, and must not be parse-and-rewritten).
-
-Additive module on the ``fort13_io`` / ``gmsh_io`` precedent — no locked stage
-module or constitution surface is touched.
+NWS / NTIP / NBFR / ... flags). ``read_fort15`` therefore keeps the full original
+text and extracts only the leading header fields, and ``write_fort15`` writes that
+text back byte for byte. ``edit_fort15`` changes single values.
 """
 from __future__ import annotations
 
@@ -42,7 +37,7 @@ def _tau0_has_extra_line(tau0: float) -> bool:
 
 
 def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> dict:
-    """Parse the fort.15 leading scalar block after IM through REFTIM (#249).
+    """Parse the fort.15 leading scalar block after IM through REFTIM.
 
     Order (2DDI ADCIRC): [IDEN if 3D IM], NOLIBF, NOLIFA, NOLICA, NOLICAT, NWP,
     <NWP nodal-attribute-name lines>, NCOR, NTIP, NWS, NRAMP, G, TAU0,
@@ -137,9 +132,7 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
 class Fort15:
     """Container for an ADCIRC fort.15 file.
 
-    Only the leading, unconditional header fields are extracted. The full
-    original file text is retained in ``raw_text`` so ``write_fort15`` can
-    reproduce the file byte-for-byte.
+    ``raw_text`` holds the full original text, which ``write_fort15`` writes.
     """
     rundes: str          # run description (line 1)
     runid: str           # run identification (line 2)
@@ -169,18 +162,17 @@ class Fort15:
 
 
 def read_fort15(filename: str | Path, deep: bool = False) -> Fort15:
-    """Read an ADCIRC fort.15 file, byte-preserving.
+    """Read an ADCIRC fort.15 file.
 
-    Parses only the leading unconditional header (RUNDES, RUNID, NFOVER, NABOUT,
-    NSCREEN, IHOT, ICS, IM); everything after IM is version-conditional and is
-    retained verbatim in ``Fort15.raw_text`` rather than parsed.
+    Parses the leading header (RUNDES, RUNID, NFOVER, NABOUT, NSCREEN, IHOT,
+    ICS, IM). The whole text is kept in ``Fort15.raw_text``.
 
     Parameters:
         filename: Path to the fort.15 file.
-        deep: When True, additionally parse the leading scalar block through
-            REFTIM (NOLIBF..REFTIM, incl. NWP nodal-attribute names) into the
-            optional Fort15 fields. Best-effort; raw_text and the byte-preserving
-            write contract are unaffected. Default False (#249).
+        deep: When True, also parse the scalars NOLIBF to REFTIM, incl. the NWP
+            nodal-attribute names, into the optional Fort15 fields. When that
+            block cannot be parsed, a warning says so and they stay ``None``.
+            Default False.
 
     Returns:
         Fort15 object with extracted header fields and the raw text.
@@ -242,11 +234,9 @@ def read_fort15(filename: str | Path, deep: bool = False) -> Fort15:
 
 
 def write_fort15(f15: Fort15, filename: str | Path) -> None:
-    """Write a fort.15 file byte-for-byte from the preserved raw text.
+    """Write ``f15.raw_text`` byte for byte.
 
-    fort.15 is intentionally not regenerated from the parsed header fields
-    (version-specific block ordering is not safely reproducible); the original
-    bytes captured at read time are emitted verbatim.
+    Changes to the parsed header fields are not written; use :func:`edit_fort15`.
 
     Parameters:
         f15: Fort15 object to write (must carry ``raw_text``).

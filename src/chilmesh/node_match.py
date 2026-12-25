@@ -1,13 +1,6 @@
-"""Cross-mesh node matching + nodal-field deltas (#239).
+"""Match the nodes of two meshes and compare their nodal fields.
 
-A numpy-native, renumbering-tolerant node matcher between two meshes, plus a
-generic per-node field-delta helper. Nearest-neighbour matching uses scipy's
-cKDTree for the spatial query (CHILmesh already depends on scipy).
-
-The matcher survives node renumbering because it matches on coordinates, not
-ids; ``nodal_field_delta`` then compares any per-node scalar (bathymetry,
-representative edge length / resolution, ...) between the two meshes over the
-matched pairs.
+Nodes are matched by coordinates, not ids, so renumbered meshes match.
 """
 from __future__ import annotations
 
@@ -73,10 +66,10 @@ def _identity_holds(xa: np.ndarray, xb: np.ndarray, tolerance: float) -> bool:
 def match_nodes(points_a, points_b, *, tolerance: float) -> NodeMatch:
     """Match A nodes onto B nodes within ``tolerance`` (renumbering-tolerant).
 
-    Identity fast-path: when the arrays have equal length and every aligned pair
-    agrees within ``tolerance``, they are the same nodes in the same order.
-    Otherwise a greedy spatial nearest-neighbour match (ascending A index, each B
-    node used at most once) via cKDTree over the (up to) 8 nearest candidates.
+    When the arrays have equal length and every aligned pair agrees within
+    ``tolerance``, node ``i`` matches node ``i``. Otherwise the match is greedy,
+    in ascending A index: each A node takes the nearest free B node among its
+    (up to) 8 nearest, and each B node is used at most once.
     """
     xa, xb = _as_xy(points_a), _as_xy(points_b)
 

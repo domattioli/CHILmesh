@@ -58,11 +58,13 @@ class TestEdgeBuildingPerformance:
         edge_map = mesh.adjacencies["EdgeMap"]
         edge2vert = mesh.adjacencies["Edge2Vert"]
 
-        # Time 1000 lookups
-        start = time.perf_counter()
-        for v1, v2 in edge2vert:
-            _ = edge_map.find_edge(v1, v2)
-        elapsed = time.perf_counter() - start
+        # Time 1000 lookups; the best of five, because other work on the machine can slow one down
+        elapsed = float("inf")
+        for _ in range(5):
+            start = time.perf_counter()
+            for v1, v2 in edge2vert:
+                edge_map.find_edge(v1, v2)
+            elapsed = min(elapsed, time.perf_counter() - start)
 
         # 1000 lookups in a large mesh should be very fast (< 1ms)
         # If it's > 10ms, something is wrong with hash table

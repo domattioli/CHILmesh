@@ -1,19 +1,15 @@
 # Security Policy
 
-CHILmesh is a Python library for 2D triangular, quadrilateral, and mixed-element
-mesh generation and manipulation. It includes a hybrid Python/C++ backend and is
-available on PyPI as `chilmesh`. This security policy covers the published package
-and source repository.
+This policy covers the `chilmesh` package on PyPI and the source repository.
 
 ## Supported versions
 
 | Version | Supported |
 |---|---|
-| `1.2.x` (current PyPI release) | ✅ receives fixes |
-| `< 1.2` (older tags) | ⚠️ best-effort only |
+| Latest published release on [PyPI](https://pypi.org/project/chilmesh/) | Yes |
+| Any older release | Best effort |
 
-The current stable release is `1.2.2`. Security fixes go to the latest `1.2.x` series first.
-Patches for older versions are best-effort and not guaranteed.
+Security fixes go to the latest release first. Patches for older releases are not guaranteed.
 
 ## Reporting a vulnerability
 
@@ -25,7 +21,7 @@ for this repository. If that is unavailable to you, contact a maintainer via
 their GitHub profile ([@domattioli](https://github.com/domattioli)) and request
 a private channel.
 
-When reporting, please include:
+Please include:
 
 - A description of the issue and its impact.
 - Steps to reproduce (a minimal proof of concept where practical).
@@ -36,17 +32,20 @@ We acknowledge each report and agree a fix and disclosure timeline with you.
 
 ## Scope notes
 
-- **C++ extension memory safety.** CHILmesh's hybrid Python/C++ backend is in scope
-  for security review. Crashes, memory corruption, or undefined behavior triggered
+- **C++ extension memory safety.** Crashes, memory corruption, or undefined behavior triggered
   by malformed mesh input (e.g. invalid vertex coordinates, degenerate elements,
-  topological violations) are treated as security concerns, as they could represent
-  memory safety vulnerabilities.
+  topological violations) are treated as security concerns.
+- **Mesh file parsing.** CHILmesh parses untrusted mesh files (`fort.14`, `.2dm` and others).
+  Parser robustness is in scope: a count that the file does not back up, a vertex id
+  outside the mesh, and values that are not integers must raise, not crash or fill the memory.
+  The readers set no limit on the file size; `.chil` archives have limits (`docs/CHIL_FORMAT.md`).
+- **Compiled backends.** To run only the pure-Python backend, set `CHILMESH_BACKEND=python`.
 - **Secrets.** No tokens, API keys, or production credentials are committed to the
   repository. All write surfaces (CI, deployment, PyPI publishing) read secrets
   from the environment / GitHub Actions secrets only.
-- **Attestation / signing keys.** No signing keys are committed. Releases use
-  PyPI's trusted publishing (OpenID Connect) and do not require locally stored
-  credentials.
+- **Attestation / signing keys.** No signing keys are committed. GitHub Actions
+  publishes both packages: `chilmesh-cpp` with PyPI's trusted publishing (OpenID
+  Connect), `chilmesh` with a PyPI API token stored as a GitHub Actions secret.
 
 ## Out of scope
 

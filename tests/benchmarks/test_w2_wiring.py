@@ -309,7 +309,7 @@ def test_render_ok_records_value(monkeypatch):
 
 def _chil_rec(name, n_elems, q=None, status="ok", reason=""):
     mv = {} if q is None else {"query_per_s": records.metric(q)}
-    return run._record("chilmesh", "0", "PolyForm-NC", "subprocess", _meta(name, n_elems), mv, status, reason,
+    return run._record("chilmesh", "0", "Apache-2.0 AND MIT", "subprocess", _meta(name, n_elems), mv, status, reason,
                        "cold", [], None, 0)
 
 
@@ -362,16 +362,16 @@ def test_cli_w2_collects_scaling_across_meshes(tmp_path, monkeypatch, capsys):
     assert "scaling" in capsys.readouterr().out.lower()
 
 
-@pytest.mark.parametrize('tool', ['chilmesh', 'adcircpy', 'thalassa', 'xarray', 'oceanmesh', 'OceanMesh2D'])
+@pytest.mark.parametrize('tool', ['chilmesh', 'adcircpy', 'ocsmesh', 'thalassa', 'xarray', 'oceanmesh', 'OceanMesh2D'])
 def test_fair_inventory_all_operations(fair_fixture, tool):
     from benchmarks.competitors.w2 import tools
     cells = tools.operation_inventory(fair_fixture['meshes'])
-    assert len(cells) == 4 * 6 * len(tools.FAIR_OPERATIONS)
+    assert len(cells) == 4 * 7 * len(tools.FAIR_OPERATIONS)
     selected = [c for c in cells if c['tool'] == tool]
     assert len(selected) == 4 * len(tools.FAIR_OPERATIONS)
     assert all(c['reason'] for c in selected if c['equivalence'] == 'not-comparable')
     parse = next(c for c in selected if c['operation'] == 'parse')
-    assert parse['equivalence'] == ('like-for-like' if tool in ('chilmesh', 'adcircpy') else 'not-comparable')
+    assert parse['equivalence'] == ('like-for-like' if tool in ('chilmesh', 'adcircpy', 'ocsmesh') else 'not-comparable')
     if tool in ('thalassa', 'xarray'):
         assert tools.operation_contract(tool, 'parse-netcdf')['input_format'] == 'NetCDF'
     if tool in ('oceanmesh', 'OceanMesh2D'): assert 'W1' in parse['reason']

@@ -3,6 +3,8 @@
 # Modes (cgroup layout setup always runs first; host_id hashes the cgroup path):
 #   --preflight  setup, then fair-preflight (default)
 #   --run        setup, preflight, fair-run, evidence archive (needs CHILMESH_RUN_BENCH=1)
+#                --stop-early ends the campaign with exit 3 after a run that fair-gate would refuse
+#                --no-archive skips the archive (nothing on a paid machine reads it)
 #   --prepare    setup, then prepare_fair_campaign with every other argument passed through
 #                (the only mode that downloads meshes; it reads VALENCE_TOKEN, see the README)
 # Exit codes are appended to <out>/run.log.
@@ -11,11 +13,15 @@ mode=preflight
 manifest=
 out=
 extra=()
+run_options=()
+archive=1
 while (($#)); do
     case "$1" in
         --preflight) mode=preflight; shift ;;
         --run) mode=run; shift ;;
         --prepare) mode=prepare; shift ;;
+        --stop-early) run_options+=(--stop-early); shift ;;
+        --no-archive) archive=; shift ;;
         --manifest|--out)
             (($# >= 2)) || { echo "missing argument for $1" >&2; exit 2; }
             if [[ "$1" == --manifest ]]; then manifest=$2; else out=$2; fi
@@ -64,9 +70,9 @@ preflight_status=0
 note "preflight exit: $preflight_status"
 if [[ "$mode" == run ]]; then
     status=0
-    "$base_python" -m benchmarks.competitors fair-run --manifest "$manifest" --out "$out" || status=$?
+    "$base_python" -m benchmarks.competitors fair-run --manifest "$manifest" --out "$out" ${run_options[@]+"${run_options[@]}"} || status=$?
     note "fair-run exit: $status"
-    if [[ -d "$out/attempts" && -d "$out/evidence" ]]; then
+    if [[ -n "$archive" && -d "$out/attempts" && -d "$out/evidence" ]]; then
         [[ ! -e "$out/evidence-archive.tar.gz" ]] || { echo 'archive exists; use a replacement series/output' >&2; exit 1; }
         archive_paths=(evidence attempts)
         [[ ! -d "$out/raw" ]] || archive_paths+=(raw)

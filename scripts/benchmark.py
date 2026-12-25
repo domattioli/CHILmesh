@@ -46,7 +46,7 @@ mesh would otherwise abort the whole report. ``N=0`` (the default) disables the
 gate and runs every stage; CI passes a finite ``N`` so large meshes stay
 manual-only profiling targets while the scalable stages still report.
 
-Outputs Markdown tables to stdout; ``--emit docs/BENCHMARK.md`` rewrites the doc.
+Outputs Markdown tables to stdout; ``--emit FILE`` writes them to a file.
 """
 from __future__ import annotations
 
@@ -98,6 +98,19 @@ def _median(fn, repeats: int):
 
 
 def bench_python(conn: np.ndarray, pts: np.ndarray, repeats: int) -> dict:
+    # Without this, CHILmesh uses the C++ backend when it is installed.
+    before = os.environ.get("CHILMESH_BACKEND")
+    os.environ["CHILMESH_BACKEND"] = "python"
+    try:
+        return _bench_python(conn, pts, repeats)
+    finally:
+        if before is None:
+            del os.environ["CHILMESH_BACKEND"]
+        else:
+            os.environ["CHILMESH_BACKEND"] = before
+
+
+def _bench_python(conn: np.ndarray, pts: np.ndarray, repeats: int) -> dict:
     from chilmesh import CHILmesh
 
     adj, skel, full, qual = [], [], [], []

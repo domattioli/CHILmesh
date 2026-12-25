@@ -28,7 +28,7 @@ def run_mesh(name, out_dir, *, dt=1.0, courant_max=1.0, crs="cartesian", units="
     if fetch["status"] != "ok":
         for track in (1, 2):
             for s in sorted(tools.CHILMESH_SMOOTHERS):
-                recs.append(track1._failed(f"chilmesh:{s}", "PolyForm-NC", "subprocess", meta, track,
+                recs.append(track1._failed(f"chilmesh:{s}", "Apache-2.0 AND MIT", "subprocess", meta, track,
                                            fetch["reason"], [], status="not-run", cache=cache))
             for t, cfg in tools.EXTERNAL.items():
                 recs.append(track1._failed(t, cfg["license"], cfg["run_mode"], meta, track, fetch["reason"], [],

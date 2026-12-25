@@ -241,13 +241,13 @@ def test_pack_boundary_node_range(tmp_path):
     assert not dst.exists()
 
 
-def test_pack_unparseable_boundary_block_not_refused(tmp_path):
+def test_pack_unparseable_boundary_block(tmp_path):
     base = _tiny().decode().rstrip("\n").split("\n")[:-4]
-    # Executive correction 2026-11-19: the bad id comes AFTER the unparseable row.
+    # The bad id comes AFTER the unparseable row, so the row is reported, not the id.
     data = ("\n".join(base + ["1", "2", "2 0", "garbage", "0"]) + "\n").encode()
     dst = tmp_path / "o.chil"
-    _pack(dst, _src(tmp_path, "x", data))
-    assert _members(dst)["fort.14"] == data
+    _refuses("fort14-parse", _pack, dst, _src(tmp_path, "x", data))
+    assert not dst.exists()
 
 
 def test_pack_unparseable_fort14(tmp_path):

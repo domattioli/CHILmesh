@@ -138,3 +138,52 @@ def test_lead_falls_back_to_launch_without_spawn():
     from benchmarks.competitors.measure import summarize_samples
     m = summarize_samples(_lead_samples(1.050), launch_s=1., start_s=1.065, end_s=1.095)
     assert 'uncovered boundary' in m['coverage_reasons'] and m['lead_reference'] == 'launch_s'
+
+
+def test_rss_is_sampled_during_a_slow_process_scan(tmp_path, monkeypatch):
+    """The load scan runs in the sampling loop; it must leave no gap, and no collection may start there."""
+    import gc
+    import os
+    import sys
+    import time
+    from benchmarks.competitors import machine, measure
+
+    proc = tmp_path / "proc"  # the scan reads files only, so a small copy of /proc works on every system
+    for pid in range(1, 21):
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "stat").write_text(f"{pid} (p) S " + " ".join(["1"] * 30))
+        (proc / str(pid) / "schedstat").write_text("1 0 1")
+        (proc / str(pid) / "io").write_text("read_bytes: 0\nwrite_bytes: 0\n")
+    (proc / "stat").write_text("cpu  1 0 1 1 0 0 0 0\n")
+    (proc / "loadavg").write_text("0 0 0 1/1 1\n")
+    (proc / "diskstats").write_text("")
+    monkeypatch.setattr(os, "sysconf", lambda name: 100, raising=False)
+
+    seen = []
+    scan = machine.read_process_cpu
+    monkeypatch.setattr(machine, "read_process_cpu", lambda *a: (time.sleep(.002), seen.append(gc.isenabled()), scan(*a))[2])
+    ticks = []
+    reader = machine.SnapshotReader(proc_root=proc)
+    real = machine.load_snapshot
+    scanning, during = [False], []
+
+    def scan_all(**k):
+        ticks.append(k["tick"])
+        scanning[0] = True
+        try:
+            return real(**k)
+        finally:
+            scanning[0] = False
+
+    monkeypatch.setattr(machine, "load_snapshot", scan_all)
+
+    def sample(pid):
+        during.append(scanning[0])
+        return dict(monotonic_s=time.perf_counter(), pid=pid, rss_bytes=1, descendants=[], missing_reason="")
+
+    result = measure.run_measured([sys.executable, "-c", "import time; time.sleep(.4)"], timeout_s=30, artifact_dir=tmp_path / "a",
+                                  load_observer=machine.LoadObserver(reader=reader), sample_reader=sample)
+    assert result["status"] == "ok" and seen and not any(seen)
+    assert gc.isenabled() and reader.tick is None
+    assert callable(ticks[0]) and ticks[-1] is None  # the last observation comes after the child is gone
+    assert sum(during) >= len(ticks) - 1  # every scan with a running child let at least one sample through on average

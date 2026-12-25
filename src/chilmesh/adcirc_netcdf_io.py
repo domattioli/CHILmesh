@@ -1,6 +1,8 @@
-"""NetCDF ADCIRC output readers (spec 005 US5). Needs the optional extra ``netcdf``."""
+"""NetCDF ADCIRC output readers. Needs the optional extra ``netcdf``."""
 from __future__ import annotations
 
+import math
+import os
 from typing import Optional
 
 import numpy as np
@@ -20,6 +22,80 @@ def _import_netcdf4():
             "reading NetCDF ADCIRC output needs netCDF4; install the optional "
             "extra: pip install 'chilmesh[netcdf]'") from exc
     return netCDF4
+
+
+def _classic_size(f) -> int:
+    """Bytes that the variables of an open classic NetCDF file need, from its header; 0 for another format.
+
+    Format: https://docs.unidata.ucar.edu/netcdf-c/current/file_format_specifications.html
+    """
+    magic = f.read(4)
+    if magic[:3] != b"CDF" or magic[3:] not in (b"\x01", b"\x02", b"\x05"):
+        return 0
+    wide = 8 if magic[3] == 5 else 4  # counts; file offsets are 4 bytes only in the first version
+    sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 6: 8, 7: 1, 8: 2, 9: 4, 10: 8, 11: 8}
+
+    def number(width):
+        data = f.read(width)
+        if len(data) < width:
+            raise EOFError
+        return int.from_bytes(data, "big")
+
+    def skip(size):
+        if len(f.read(size + -size % 4)) < size:
+            raise EOFError
+
+    def entries():
+        number(4)  # list tag
+        return range(number(wide))
+
+    def attributes():
+        for _ in entries():
+            skip(number(wide))
+            kind = number(4)
+            skip(number(wide) * sizes[kind])
+
+    records = number(wide)
+    dims = []
+    for _ in entries():
+        skip(number(wide))
+        dims.append(number(wide))
+    attributes()
+    end, record_vars = 0, []
+    for _ in entries():
+        skip(number(wide))
+        shape = [dims[number(wide)] for _ in range(number(wide))]
+        attributes()
+        size = sizes[number(4)]
+        number(wide)  # vsize; it overflows for a large variable, so it is computed
+        begin = number(4 if magic[3] == 1 else 8)
+        size *= math.prod(shape[1:] if shape and not shape[0] else shape)
+        if shape and not shape[0]:  # length 0 marks the record dimension
+            record_vars.append((begin, size))
+        elif size:
+            end = max(end, begin + size)
+    if records and records != 256 ** wide - 1:  # all ones: written as a stream, count unknown
+        step = sum(s + -s % 4 for _, s in record_vars) if len(record_vars) > 1 else sum(s for _, s in record_vars)
+        end = max([end] + [begin + (records - 1) * step + s for begin, s in record_vars if s])
+    return end
+
+
+def check_not_truncated(dataset, path) -> None:
+    """Raise ``ValueError`` when a classic-format file ends before the last byte of a variable.
+
+    The netCDF library reads the missing part of a cut classic file as zeros
+    without an error.
+    """
+    if not str(dataset.data_model).startswith("NETCDF3"):
+        return
+    with open(path, "rb") as f:
+        try:
+            need = _classic_size(f)
+        except (EOFError, IndexError, KeyError):
+            raise ValueError(f"{path}: file is truncated or damaged: its header is not complete") from None
+        have = f.seek(0, os.SEEK_END)
+    if have < need:
+        raise ValueError(f"{path}: file is truncated ({have} bytes, its variables need {need})")
 
 
 def _clean(a) -> np.ndarray:
@@ -53,12 +129,11 @@ def read_adcirc_output_nc(path, mesh=None, step: Optional[int] = None,
         >>> series = read_adcirc_output_nc(p, step=0)
         >>> series.times.tolist(), series.values.tolist()
         ([10.0], [[0.1, 0.2, nan]])
-
-    Tested by: tests/test_adcirc_output_netcdf.py.
     """
     nc4 = _import_netcdf4()
     location = _location(path)
     with nc4.Dataset(str(path)) as d:
+        check_not_truncated(d, path)
         names = set(d.variables)
         if "station_name" in names:
             location = "stations"

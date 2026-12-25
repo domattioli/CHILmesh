@@ -106,7 +106,7 @@ def test_fair_report_complete_grouped_hashed_and_rights_first(tmp_path):
     for needle in ['Native like-for-like','conversion / NetCDF','CHILmesh-only','not-comparable','STOFS','123','sha256','raw','median','growth','10 ms']:
         assert needle in text
     assert 'SECRET_NUMBER_87654321' not in str(result)
-    assert len(result['cells'])==18
+    assert len(result['cells'])==21
     assert result['excluded']==[{'mesh':'WNAT_Hagen','reason':'publication rights unavailable or invalid'}]
     assert all(c['mesh']=='STOFS' for c in result['cells'].values())
 

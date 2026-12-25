@@ -262,7 +262,7 @@ def test_fort13_data_row_and_block():
 def test_fort14_points_and_connectivity_helpers():
     pts, i = _read_fort14_points(["1 0 0 1", "2 1 0"], 0, 2)
     assert pts.tolist() == [[0, 0, 1], [1, 0, 0]] and i == 2
-    with pytest.raises(IndexError):
+    with pytest.raises(Fort14ParseError, match="line 1: bad node row"):
         _read_fort14_points(["1 0"], 0, 1)
     with pytest.raises(ValueError):
         _read_fort14_points(["1 a 0"], 0, 1)
@@ -282,9 +282,11 @@ def test_fort14_boundary_segments_helper():
     assert segs[0]["nodes"].tolist() == [0, 1]
     # absent block: IndexError swallowed
     assert _read_fort14_boundary_segments([], 0) == ([], False)
-    # malformed row: warns, keeps what was read, still reports present
+    # malformed row: raises; when lenient it warns, keeps what was read, still reports present
+    with pytest.raises(ValueError, match="line 3.*'x'"):
+        _read_fort14_boundary_segments(["1", "1", "x"], 0)
     with pytest.warns(UserWarning, match="Malformed boundary section"):
-        segs, present = _read_fort14_boundary_segments(["1", "1", "x"], 0)
+        segs, present = _read_fort14_boundary_segments(["1", "1", "x"], 0, notes=[])
     assert present and segs == []
 
 

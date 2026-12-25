@@ -127,7 +127,8 @@ def test_float_form_ids():
     lines = _synth()
     lines[8] = "1 3 1.0 2.0 3.0\n"
     lines[9] = "2.0 3 2 5 3\n"
-    _assert_same(lines)
+    err = _run(live._read_fort14_points, live._read_fort14_connectivity, lines)
+    assert err[1] == "Fort14ParseError" and "line 10: bad element row" in err[2]
 
 
 def test_trailing_comment_tokens():
@@ -171,11 +172,8 @@ def test_truncated_file():
     lines = _synth()
     for cut in (len(lines) - 1, 5, 3):
         sub = lines[:cut]
-        a = _run(live._read_fort14_points, live._read_fort14_connectivity,
-                 sub, 2, 6)
-        b = _run(legacy.read_fort14_points, legacy.read_fort14_connectivity,
-                 sub, 2, 6)
-        assert a[0] == b[0] == "err" and a[1:] == b[1:]
+        with pytest.raises(live.Fort14ParseError, match=f"ends at line {cut}, inside the"):
+            CHILmesh._from_fort14_lines(sub)
 
 
 def test_last_line_without_newline():
@@ -233,12 +231,10 @@ def test_fast_path_taken_on_big_mesh(big_mesh_path):
 
 def test_newline_not_one_per_line():
     lines = ["1 3 1 2 3\n2 3 2 3 1\n", ""]
-    assert live._bulk_tokens(lines, 0, 2) is None
+    assert live.number_rows(lines, 0, 2, np.int64) is None
     a = _run(live._read_fort14_points, live._read_fort14_connectivity,
              ["n\n", "2 3\n", "1 0 0 0\n", "2 1 0 0\n", "3 0 1 0\n"] + lines, 2, 3)
-    b = _run(legacy.read_fort14_points, legacy.read_fort14_connectivity,
-             ["n\n", "2 3\n", "1 0 0 0\n", "2 1 0 0\n", "3 0 1 0\n"] + lines, 2, 3)
-    assert a[0] == b[0] == "err" and a[1:] == b[1:]
+    assert a[:2] == ("err", "Fort14ParseError")
 
 
 def test_fast_path_refuses_unsafe_rows():
@@ -255,4 +251,182 @@ def test_fast_path_refuses_unsafe_rows():
     lines = _synth()
     lines[8] = "1 3 1 2 3 4\n"  # 6 tokens
     lines[9] = "2 3 2 5\n"  # 4 tokens, total 10 = 2 x 5
-    assert live._bulk_tokens(lines, 8, 2) is None
+    assert live.number_rows(lines, 8, 2, np.int64) is None
+
+
+# --- the text buffer behind the bulk reads ---------------------------------------
+@pytest.mark.parametrize("data", [b"", b"\n", b"a", b"a\n", b"a\r\nb\rc\n\nd",
+                                  b"a\r\n\r\nb\r\n", b"a\r\nb\r", b"a\r\r\n", "x \u00e9\ny".encode(), b"\x0c\x1c\n"])
+@pytest.mark.parametrize("piece", [1, 2, 3, 1 << 24])
+def test_text_lines_match_readlines(tmp_path, monkeypatch, data, piece):
+    monkeypatch.setattr(sys.modules["chilmesh._text_lines"], "_BYTES", piece)
+    p = tmp_path / "t"
+    p.write_bytes(data)
+    with open(p, encoding="utf-8") as f:
+        want = f.readlines()
+    got = live.TextLines.from_file(p)
+    assert len(got) == len(want) and list(got) == want and got[-2:] == want[-2:]
+    if want:
+        assert got[-1] == want[-1]
+    with pytest.raises(IndexError, match="^list index out of range$"):
+        got[len(want)]
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b"a", b"a\r\n\r\nb", b"a\n\n\nb\nc\n"])
+@pytest.mark.parametrize("piece", [1, 2, 1 << 16])
+def test_each_row_equals_indexing(monkeypatch, data, piece):
+    t = sys.modules["chilmesh._text_lines"]
+    monkeypatch.setattr(t, "_ROWS", piece)
+    lines = live.TextLines(data)
+    for i in range(len(lines) + 1):
+        for n in range(len(lines) - i + 1):
+            want = [row.rstrip("\n") for row in lines[i:i + n]]
+            assert list(t.each_row(lines, i, n)) == want
+        for source in (lines, list(lines)):
+            with pytest.raises(IndexError, match="^list index out of range$"):
+                list(t.each_row(source, i, len(lines) - i + 1))
+
+
+def test_text_lines_refuse_bad_utf8():
+    with pytest.raises(UnicodeDecodeError):
+        live.TextLines(b"a\n\xff\n")
+
+
+@pytest.mark.parametrize("cell", ["1.0", "1e0", "2", "x"])
+def test_bulk_rows_need_whole_row_numbers(cell):
+    assert live.number_rows(["1 5 6\n"], 0, 1, np.float64) is not None
+    assert live.number_rows([f"{cell} 5 6\n"], 0, 1, np.float64) is None
+
+
+@pytest.mark.parametrize("cell", ["nan(1)", "0x10", "1d5", "5x", "5\0", "5\x1c", "5-1", "-", "\u0665"])
+def test_bulk_rows_refuse_what_float_would_not_read_the_same(cell):
+    assert live.number_rows([f"1 5 {cell}\n"], 0, 1, np.float64) is None
+
+
+def test_bulk_rows_across_pieces(monkeypatch):
+    import chilmesh._text_lines as t
+    rows = [f"{i} {i * .5} {-i}\n" for i in range(1, 1001)]
+    whole = t.number_rows(rows, 0, 1000, np.float64)
+    monkeypatch.setattr(t, "_ROWS", 7)
+    monkeypatch.setattr(t, "_BYTES", 11)
+    assert np.array_equal(t.number_rows(rows, 0, 1000, np.float64), whole)
+    assert whole.shape == (1000, 3) and whole[998].tolist() == [999, 499.5, -999]
+
+
+def test_read_defers_the_search_trees_but_not_their_checks(tmp_path):
+    import copy
+    import pickle
+    p = tmp_path / "a.14"
+    p.write_text("".join(_synth()))
+    m = CHILmesh.read_from_fort14(p, compute_layers=False)
+    assert "_vertex_tree" not in vars(m)
+    for other in (copy.deepcopy(m), pickle.loads(pickle.dumps(m)), m):
+        assert other.nearest_vertices(other.points[1, :2])[0] == 1 or other._vertex_tree.n == other.n_verts
+    lines = _synth()
+    lines[2] = "1 nan 0 0\n"
+    p.write_text("".join(lines))
+    with pytest.raises(ValueError, match="finite"):
+        CHILmesh.read_from_fort14(p, compute_layers=False)
+
+
+def test_missing_attributes_keep_their_own_error():
+    class Sub(CHILmesh):
+        @property
+        def bad(self):
+            return self.points.no_such
+
+    m = Sub(connectivity=np.array([[0, 1, 2]]), points=np.eye(3)[:, :2], compute_layers=False)
+    with pytest.raises(AttributeError, match="ndarray.* 'no_such'"):
+        m.bad
+    with pytest.raises(AttributeError, match="'Sub' object has no attribute 'typo'"):
+        m.typo
+
+
+@pytest.mark.parametrize("cell", ["01", "+1", "1_0", "-0.0", ".5", "5.", "-1.1094620449e+01", "1E-3", "1e400",
+                                  "12345678901234567.25", "nan"])
+def test_bulk_rows_read_a_token_as_float_does(cell):
+    got = live.number_rows([f"1 {cell} 6\n"], 0, 1, np.float64)
+    assert got.tobytes() == np.array([[1.0, float(cell), 6.0]]).tobytes()
+
+
+@pytest.mark.parametrize("cell", ["9223372036854775807", "9223372036854775808", "-3", "3.0", "+3"])
+def test_bulk_whole_numbers(cell):
+    got = live.number_rows([f"1 {cell}\n"], 0, 1, np.int64)
+    assert got is None or got.tolist() == [[1, int(cell)]]
+    assert (got is None) == (cell in ("9223372036854775807", "9223372036854775808", "3.0"))
+
+
+def test_bulk_read_keeps_the_interpreter_lock(tmp_path, monkeypatch):
+    """np.fromstring lets the lock go for each float, so a busy thread stalls the read."""
+    t = sys.modules["chilmesh._text_lines"]
+    real, used = np.fromstring, []
+    monkeypatch.setattr(t.np, "fromstring", lambda *a, **k: used.append(k["dtype"]) or real(*a, **k))
+    p = tmp_path / "a.14"
+    p.write_text("".join(_synth()))
+    CHILmesh.read_from_fort14(p, compute_layers=False)
+    assert used == [np.int64]
+
+
+@pytest.mark.parametrize("cell", ["x", "1-2", "1.2.3", "5\x1c", "-", "3.0"])
+@pytest.mark.parametrize("dtype", [np.float64, np.int64])
+def test_bulk_read_leaves_the_warning_filters_alone(monkeypatch, cell, dtype):
+    """The filters belong to the whole process, so another thread sees a change."""
+    import warnings
+    def refuse(*a, **k):
+        raise AssertionError("warning filters changed")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for name in ("catch_warnings", "simplefilter", "filterwarnings"):
+            monkeypatch.setattr(warnings, name, refuse)
+        try:
+            assert (live.number_rows([f"1 {cell} 6\n"], 0, 1, dtype) is None) == (
+                cell != "3.0" or dtype is np.int64)
+        finally:
+            monkeypatch.undo()
+
+
+def test_short_last_row_with_a_repeated_id(tmp_path):
+    """The row number expected at the end of the text is longer than the row."""
+    assert live.number_rows([f"{i} 0\n" for i in range(1, 1000)] + ["1 0\n"], 0, 1000, np.float64) is None
+    p = tmp_path / "a.14"
+    p.write_text("g\n0 100000\n" + "".join(f"{i} 0 1\n" for i in range(1, 100000)) + "1 0 1\n")
+    with pytest.raises(ValueError, match="duplicate node id 1$"):
+        CHILmesh.read_from_fort14(p, compute_layers=False)
+
+
+def test_file_is_read_in_pieces_and_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys.modules["chilmesh._text_lines"], "_BYTES", 16)
+    p = tmp_path / "a.14"
+    p.write_bytes("".join(_synth()).replace("\n", "\r\n").encode())
+    held = []
+    real = live.TextLines._bytes
+    monkeypatch.setattr(live.TextLines, "_bytes",
+                        lambda self, i, j: held.append(self) or real(self, i, j))
+    CHILmesh.read_from_fort14(p, compute_layers=False)
+    assert len(held[0]._data) < p.stat().st_size and held[0]._file.closed
+
+
+@pytest.mark.parametrize("rows", [["1", "2", "3"], ["1 2 3.5 1 1", " 3\t4 1.5 1 1", "2 6 0 1 1"],
+                                  ["1 ! c", "2", "3"], ["1", "x", "3"], ["1", "", "3"], ["1", "7", "3"],
+                                  ["1", "0", "3"], ["1", "2"], ["1", "99999999999999999999", "2"]])
+@pytest.mark.parametrize("sparse", [False, True])
+def test_bulk_boundary_nodes_equal_the_row_loop(rows, sparse):
+    text = "".join(r + "\n" for r in rows)
+    nmap = ({k: 7 - k for k in range(1, 7)} if sparse else None, 6)
+
+    def read(lines):
+        try:
+            return live._read_fort14_node_list(lines, 0, 3, nmap)
+        except (ValueError, IndexError) as e:
+            return type(e), str(e)
+    assert read(live.TextLines(text.encode())) == read(text.splitlines(keepends=True))
+
+
+def test_orientation_in_pieces(monkeypatch):
+    pts = np.array([[0, 0], [1, 0], [1, 1], [0, 1.0]])
+    conn = np.array([[0, 2, 1], [0, 2, 3], [0, 3, 2], [0, 1, 2], [1, 3, 2]])
+    whole = CHILmesh(conn.copy(), pts, compute_layers=False)
+    monkeypatch.setattr(live, "_BLOCK", 2)
+    pieces = CHILmesh(conn.copy(), pts, compute_layers=False)
+    assert np.array_equal(whole.connectivity_list, pieces.connectivity_list)
+    assert (pieces.signed_area() > 0).all()

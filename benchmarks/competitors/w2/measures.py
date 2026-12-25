@@ -57,8 +57,8 @@ def time_point_location(mesh, query_points, *, clock: Callable[[], float] = time
 def time_adjacency(connectivity, points) -> dict:
     """Time mesh construction with adjacencies and layers; report the active backend (``backend_info``).
 
-    In CHILmesh 1.6.0 neither adjacency nor peel is accelerated by the C++ backend;
-    both backend timings measure the same Python operations.
+    ``backend_selected`` is the requested backend. CHILmesh still builds a mesh in Python when
+    the C++ build declines it, and this helper does not report that; the fair worker does.
     """
     import chilmesh
     from chilmesh import CHILmesh
@@ -340,7 +340,7 @@ def prepare_fair_operation(operation, mesh_path, *, mesh_class=None, n_queries=1
                                   build_spatial_indices=operation == 'full-init', validate=False)
         elif operation in ('locate-tree-build', 'locate-query'):
             if operation == 'locate-tree-build':
-                # The public reader builds both trees unconditionally. Drop
+                # The public reader defers both trees. Build and drop
                 # them before READY; this cell measures new tree construction.
                 for attribute in ('_vertex_tree', '_centroid_tree'):
                     if hasattr(mesh, attribute): delattr(mesh, attribute)
@@ -392,6 +392,38 @@ def prepare_fair_operation(operation, mesh_path, *, mesh_class=None, n_queries=1
     return state
 
 
+def topology_evidence(mesh):
+    """Check the edges and layers of a finished mesh, and hash them so that all runs can be compared.
+
+    The edges must be exactly the sides of the elements, and every element must be in one layer.
+    """
+    n = int(mesh.n_verts)
+    adjacencies, layers = mesh.adjacencies, mesh.layers
+    table, edges = np.asarray(mesh.connectivity_list), np.asarray(adjacencies['Edge2Vert']).astype(np.int64)
+    sides = []
+    for a in range(table.shape[1]):
+        pair = table[:, [a, (a + 1) % table.shape[1]]].astype(np.int64)
+        pair = pair[pair[:, 0] != pair[:, 1]]  # a triangle padded as [a, b, c, a]
+        sides.append(pair.min(axis=1) * n + pair.max(axis=1))
+    wrong = []
+    if not np.array_equal(np.unique(np.concatenate(sides)), np.sort(edges.min(axis=1) * n + edges.max(axis=1))):
+        wrong.append('the edges are not the sides of the elements')
+    in_layers = [np.asarray(part, dtype=np.int64) for key in ('OE', 'IE') for part in layers.get(key) or []]
+    times = np.bincount(np.concatenate(in_layers), minlength=int(mesh.n_elems)) if in_layers else np.zeros(1, dtype=int)
+    if len(times) != int(mesh.n_elems) or not (times == 1).all():
+        wrong.append('the layers do not hold every element once')
+    digest = hashlib.sha256()
+    parts = [(key, [adjacencies[key]]) for key in ('Edge2Vert', 'Edge2Elem', 'Elem2Edge')]
+    for key, arrays in parts + sorted(layers.items()):
+        for array in arrays:
+            array = np.ascontiguousarray(array, dtype=np.int64)
+            digest.update(f'{key} {array.shape}'.encode())
+            digest.update(array)
+    return dict(verification_state='failed' if wrong else 'verified', reason='; '.join(wrong), n_nodes=n,
+                n_elems=int(mesh.n_elems), n_edges=len(edges), n_layers=len(layers.get('OE') or []),
+                topology_sha256=digest.hexdigest())
+
+
 def verify_fair_operation(operation, prepared, output):
     """Check completion after END; file artifacts stay available for the parent."""
     evidence = {'verification_state': 'incomplete', 'reason': 'operation output contract incomplete'}
@@ -399,7 +431,7 @@ def verify_fair_operation(operation, prepared, output):
         return {'verification_state': 'verified', 'reason': 'materialized parse; parent checks independent canonical content'}
     if operation in ('adjacency-cpp', 'adjacency-python', 'full-init'):
         if getattr(output, 'adjacencies', None) is not None and getattr(output, 'layers', None) is not None:
-            evidence = {'verification_state': 'verified', 'reason': '', 'n_nodes': int(output.n_verts), 'n_elems': int(output.n_elems)}
+            evidence = topology_evidence(output)
     elif operation == 'locate-tree-build':
         evidence = dict(output, verification_state='verified' if output.get('tree_built') else 'failed', reason='tree materialization check')
     elif operation == 'locate-query':
@@ -430,12 +462,9 @@ def fair_main(args):
     from benchmarks.competitors.protocol import protocol_from_environment
     version = importlib.metadata.version('chilmesh')
     backend = chilmesh.backend_info()
-    implementations = {'parse': 'python fort.14 parser plus scipy.spatial.cKDTree',
+    implementations = {'parse': 'python fort.14 parser; the search trees are built on first use',
                        'locate-tree-build': 'scipy.spatial.cKDTree',
                        'locate-query': 'python query loop plus scipy.spatial.cKDTree',
-                       'adjacency-cpp': 'python adjacency and layers',
-                       'adjacency-python': 'python adjacency and layers',
-                       'full-init': 'python adjacency/layers plus scipy.spatial.cKDTree',
                        'render': 'matplotlib', 'stations': 'inverse-distance station sampling', 'write': 'python fort.14 writer'}
     prepared = prepare_fair_operation(args.op, args.mesh, n_queries=args.n_queries, aux_dir=args.aux_dir,
                                       stations=args.stations, output_path=args.output)
@@ -444,8 +473,16 @@ def fair_main(args):
     protocol.ready()
     def verify(output):
         mesh = output if args.op in ('parse', 'full-init', 'adjacency-cpp', 'adjacency-python') else prepared['mesh']
+        actual = {'selected': backend.get('selected'), 'backend_info': backend}
+        if args.op in ('full-init', 'adjacency-cpp', 'adjacency-python'):
+            # What this mesh really used, not what was selected: the C++ build may decline a mesh.
+            actual.update(adjacency=getattr(output, '_adjacency_backend', None), peel=getattr(output, '_peel_backend', None))
+            actual['operation_implementation'] = (f"{actual['adjacency']} edge numbering, {actual['peel']} layer peel" +
+                                                  (' plus scipy.spatial.cKDTree' if args.op == 'full-init' else ''))
+        else:
+            actual['operation_implementation'] = implementations[args.op]
         return dict(tool='chilmesh', version=version, materialization=True, output=chilmesh_output(mesh),
-                    actual_backend={'selected': backend.get('selected'), 'operation_implementation': implementations[args.op], 'backend_info': backend},
+                    actual_backend=actual,
                     operation_output=verify_fair_operation(args.op, prepared, output))
     protocol.run(prepared['operation'], materialize=prepared['materialize'], verify=verify)
     return 0
