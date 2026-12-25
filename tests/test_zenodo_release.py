@@ -208,3 +208,95 @@ def test_two_pictures_are_refused(zr, release):
     (release.root / "zenodo" / "images" / "v1.1.0.png").write_bytes(b"x")
     with pytest.raises(zr.ReleaseError, match="more than one"):
         zr.find_image(release.root, "v1.1.0")
+
+
+LIVE = "<p>Text</p><blockquote><p>Cite as: A. B. Old (2026). T. Zenodo.</p></blockquote>"
+SOURCE = "<p>Other</p><blockquote><p>Cite as: AB Old (2026). T. Zenodo.</p></blockquote>"
+
+
+class FakeEdit:
+    """Record 10 is published. ``extra`` is a change that Zenodo makes on its own."""
+
+    def __init__(self, text=LIVE, state="done", extra=None):
+        self.live = {"metadata": {"title": "T", "description": text},
+                     "files": {"default_preview": "p.jpg"}, "pids": {"doi": "10.1"}}
+        self.draft = None
+        self.extra = extra or {}
+        self.mine = [{"id": 10, "conceptrecid": "9", "submitted": True, "state": state,
+                      "metadata": {"version": "1.1.0"}}]
+        self.log = []
+
+    def __call__(self, method, url, token, body=None, raw=None):
+        path = url.removeprefix(API)
+        self.log.append((method, path))
+        if path.startswith("/deposit/depositions?"):
+            return self.mine
+        if path == "/records/10":
+            return json.loads(json.dumps(self.live))
+        if path == "/records/10/draft/actions/publish":
+            self.live, self.draft = self.draft, None
+            return {}
+        assert path == "/records/10/draft"
+        if method == "POST":
+            self.draft = json.loads(json.dumps(self.live))
+        elif method == "PUT":
+            self.draft = {**body, "metadata": {**body["metadata"], **self.extra}}
+        elif method == "DELETE":
+            self.draft = None
+            return {}
+        return json.loads(json.dumps(self.draft))
+
+
+@pytest.fixture
+def cite(release):
+    path = release.root / ".zenodo.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "description": SOURCE}))
+    return release
+
+
+def test_cite_publish_changes_the_citation_only(cite):
+    fake = FakeEdit()
+    cite(fake, mode="cite-publish")
+    assert fake.live["metadata"] == {"title": "T", "description": LIVE.replace("A. B. Old", "AB Old")}
+    assert fake.live["files"] == {"default_preview": "p.jpg"}
+    assert not [p for _, p in fake.log if "newversion" in p or "/files" in p]
+
+
+def test_cite_works_for_an_older_version(cite):
+    path = cite.root / ".zenodo.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "version": "2.0.0"}))
+    fake = FakeEdit()
+    cite(fake, mode="cite-publish", tag="v1.1.0")
+    assert "Cite as: AB Old (2026)" in fake.live["metadata"]["description"]
+
+
+def test_cite_test_discards_the_edit(cite):
+    fake = FakeEdit()
+    cite(fake, mode="cite-test")
+    assert fake.live["metadata"]["description"] == LIVE
+    assert fake.log[-1] == ("DELETE", "/records/10/draft")
+    assert not [p for _, p in fake.log if p.endswith("publish")]
+
+
+def test_cite_writes_nothing_if_the_line_is_right(cite):
+    fake = FakeEdit(text=LIVE.replace("A. B. Old", "AB Old"))
+    cite(fake, mode="cite-publish")
+    assert {m for m, _ in fake.log} == {"GET"}
+
+
+def test_cite_refuses_any_other_change(cite, zr):
+    fake = FakeEdit(extra={"title": "Changed"})
+    with pytest.raises(Exception, match="more than the citation"):
+        cite(fake, mode="cite-publish")
+    assert fake.live["metadata"]["title"] == "T" and fake.draft is None
+
+
+@pytest.mark.parametrize("fake, message", [
+    (FakeEdit(text="<p>none</p>"), "expected one citation"),
+    (FakeEdit(state="inprogress"), "unfinished edit"),
+    (FakeEdit(text=LIVE.replace("Old", "Other")), "not the same authors"),
+])
+def test_cite_stops_before_any_write(cite, fake, message):
+    with pytest.raises(Exception, match=message):
+        cite(fake, mode="cite-publish")
+    assert {m for m, _ in fake.log} == {"GET"}

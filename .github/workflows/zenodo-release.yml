@@ -16,12 +16,14 @@ on:
         required: true
         type: string
       mode:
-        description: release-test makes a draft and deletes it; release-publish publishes it
+        description: release-test makes a draft and deletes it; release-publish publishes it; cite-* change only the citation of a published version
         required: true
         type: choice
         options:
           - release-test
           - release-publish
+          - cite-test
+          - cite-publish
         default: release-test
 
 permissions:
@@ -53,5 +55,5 @@ jobs:
           REPO: ${{ github.repository }}
           CONCEPT: "20263853"
           TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
-          MODE: ${{ (github.event_name == 'release' || inputs.mode == 'release-publish') && 'publish' || 'test' }}
+          MODE: ${{ (github.event_name == 'release' || inputs.mode == 'release-publish') && 'publish' || startsWith(inputs.mode, 'cite-') && inputs.mode || 'test' }}
         run: python scripts/zenodo_release.py
