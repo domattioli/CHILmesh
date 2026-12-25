@@ -262,6 +262,14 @@ def test_cite_publish_changes_the_citation_only(cite):
     assert not [p for _, p in fake.log if "newversion" in p or "/files" in p]
 
 
+def test_cite_works_for_an_older_version(cite):
+    path = cite.root / ".zenodo.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "version": "2.0.0"}))
+    fake = FakeEdit()
+    cite(fake, mode="cite-publish", tag="v1.1.0")
+    assert "Cite as: AB Old (2026)" in fake.live["metadata"]["description"]
+
+
 def test_cite_test_discards_the_edit(cite):
     fake = FakeEdit()
     cite(fake, mode="cite-test")
@@ -286,6 +294,7 @@ def test_cite_refuses_any_other_change(cite, zr):
 @pytest.mark.parametrize("fake, message", [
     (FakeEdit(text="<p>none</p>"), "expected one citation"),
     (FakeEdit(state="inprogress"), "unfinished edit"),
+    (FakeEdit(text=LIVE.replace("Old", "Other")), "not the same authors"),
 ])
 def test_cite_stops_before_any_write(cite, fake, message):
     with pytest.raises(Exception, match=message):

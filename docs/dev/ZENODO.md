@@ -27,4 +27,4 @@ A published version on Zenodo cannot be deleted.
 
 ## Correct the citation of a published version
 
-Set the "Cite as" line in `.zenodo.json`, with initials before the last name and without dots or spaces: `DO Mattioli`. Then run the workflow with the tag and the mode `cite-test`, and after that `cite-publish`. Only the authors and the year in that line change. The version keeps its DOI and its files.
+Set the "Cite as" line in `.zenodo.json`, with initials before the last name and without dots or spaces: `DO Mattioli`. Then run the workflow with the tag and the mode `cite-test`, and after that `cite-publish`. The tag can be any version that is on Zenodo. Only the form of the initials in that line changes: the workflow stops if the authors differ. The version keeps its DOI and its files.

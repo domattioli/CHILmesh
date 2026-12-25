@@ -43,8 +43,8 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 OLD_IDENTITY = ("doi", "prereserve_doi", "conceptdoi", "conceptrecid", "publication_date")
 
 
-# The authors and the year of the citation in the description.
-CITE = re.compile(r"Cite as: [^<]*? \([0-9]{4}\)\.")
+# The authors of the citation in the description.
+CITE = re.compile(r"Cite as: ([^<]*?) \([0-9]{4}\)\.")
 
 
 class ReleaseError(Exception):
@@ -161,12 +161,14 @@ def fill_draft(draft, files, image, metadata, token):
 
 
 def new_cite_line(live, source):
-    """The live description with the authors and year of the citation in ``source``."""
+    """The live description with the authors of the citation as ``source`` writes them."""
     old, new = CITE.findall(live), CITE.findall(source)
     if len(old) != 1 or len(new) != 1:
         raise ReleaseError(f"expected one citation, found {len(old)} on Zenodo and {len(new)} here")
+    if len({re.sub(r"[.\s]", "", names) for names in (old[0], new[0])}) != 1:
+        raise ReleaseError(f"not the same authors: {old[0]!r} on Zenodo, {new[0]!r} here")
     print(f"citation: {old[0]!r} -> {new[0]!r}")
-    return live.replace(old[0], new[0])
+    return live.replace(f"Cite as: {old[0]} (", f"Cite as: {new[0]} (")
 
 
 def fix_cite_line(record, source, publish, token):
@@ -215,7 +217,7 @@ def run(root, repo, tag, mode, concept, token):
     if not token:
         raise ReleaseError("ZENODO_TOKEN is not set")
     source = json.loads((Path(root) / ".zenodo.json").read_text(encoding="utf-8"))
-    if source.get("version") != tag.removeprefix("v"):
+    if not mode.startswith("cite-") and source.get("version") != tag.removeprefix("v"):
         raise ReleaseError(f".zenodo.json has version {source.get('version')}, the tag is {tag}")
     image = find_image(root, tag)
     if image is None and not mode.startswith("cite-"):
@@ -233,9 +235,9 @@ def run(root, repo, tag, mode, concept, token):
               f"created {d.get('created')}, modified {d.get('modified')}, "
               f"files {[f.get('filename') for f in d.get('files', [])]}")
     if mode.startswith("cite-"):
-        same = [d for d in done if str(d["metadata"].get("version")).removeprefix("v") == source["version"]]
+        same = [d for d in done if str(d["metadata"].get("version")).removeprefix("v") == tag[1:]]
         if len(same) != 1:
-            raise ReleaseError(f"found {len(same)} published records of version {source['version']}")
+            raise ReleaseError(f"found {len(same)} published records of version {tag[1:]}")
         fix_cite_line(same[0], source, mode == "cite-publish", token)
         return
     latest = max(done, key=lambda d: int(d["id"]))
