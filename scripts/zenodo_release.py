@@ -14,6 +14,8 @@ Environment:
     TAG           Release tag, for example ``v1.4.0``. It must be checked out.
     MODE          ``test`` (default) makes the draft, checks it and deletes it.
                   ``publish`` publishes it. A published version cannot be deleted.
+                  ``cite-test`` and ``cite-publish`` change only the "Cite as" line of
+                  the version TAG that is already on Zenodo: no new version, no new DOI.
     REPO          ``owner/name`` on GitHub.
     CONCEPT       Record id behind the DOI of all versions.
 
@@ -39,6 +41,10 @@ IMAGE_DIR = "zenodo/images"
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 # Identifiers of the version before; Zenodo gives the new version its own.
 OLD_IDENTITY = ("doi", "prereserve_doi", "conceptdoi", "conceptrecid", "publication_date")
+
+
+# The authors and the year of the citation in the description.
+CITE = re.compile(r"Cite as: [^<]*? \([0-9]{4}\)\.")
 
 
 class ReleaseError(Exception):
@@ -154,9 +160,54 @@ def fill_draft(draft, files, image, metadata, token):
     print(f"draft {draft}: files {sorted(stored)}, preview {record['files'].get('default_preview')}")
 
 
+def new_cite_line(live, source):
+    """The live description with the authors and year of the citation in ``source``."""
+    old, new = CITE.findall(live), CITE.findall(source)
+    if len(old) != 1 or len(new) != 1:
+        raise ReleaseError(f"expected one citation, found {len(old)} on Zenodo and {len(new)} here")
+    print(f"citation: {old[0]!r} -> {new[0]!r}")
+    return live.replace(old[0], new[0])
+
+
+def fix_cite_line(record, source, publish, token):
+    """Edit the citation of a published version. Files, authors and DOI stay the same."""
+    url = f"{HOST}/records/{record['id']}"
+    if record.get("state") == "inprogress":
+        raise ReleaseError(f"record {record['id']} has an unfinished edit; publish or discard it first")
+    live = call("GET", url, token)
+    text = new_cite_line(live["metadata"]["description"], source["description"])
+    if text == live["metadata"]["description"]:
+        print("the citation is correct already; nothing was changed")
+        return
+    done = False
+    call("POST", f"{url}/draft", token)
+    try:
+        draft = call("GET", f"{url}/draft", token)
+        draft["metadata"]["description"] = text
+        keep = ("access", "files", "metadata", "custom_fields", "pids")
+        call("PUT", f"{url}/draft", token, {k: draft[k] for k in keep if k in draft})
+        got = call("GET", f"{url}/draft", token)
+        if got.get("errors"):
+            raise ReleaseError(f"Zenodo reports errors in the draft: {got['errors']}")
+        want = {**live["metadata"], "description": text}
+        wrong = [k for k in want.keys() | got["metadata"].keys() if want.get(k) != got["metadata"].get(k)]
+        preview = [r.get("files", {}).get("default_preview") for r in (live, got)]
+        if wrong or preview[0] != preview[1] or live.get("pids") != got.get("pids"):
+            raise ReleaseError(f"more than the citation would change: {wrong}, preview {preview}")
+        if publish:
+            call("POST", f"{url}/draft/actions/publish", token)
+            done = True
+            print(f"citation changed: https://zenodo.org/records/{record['id']}")
+    finally:
+        if not done:
+            # Discards the edit only. The published version stays.
+            call("DELETE", f"{url}/draft", token)
+            print("edit discarded; the published version is unchanged")
+
+
 def run(root, repo, tag, mode, concept, token):
-    if mode not in ("test", "publish"):
-        raise ReleaseError("MODE must be test or publish")
+    if mode not in ("test", "publish", "cite-test", "cite-publish"):
+        raise ReleaseError("MODE must be test, publish, cite-test or cite-publish")
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.]*", tag or ""):
         raise ReleaseError(f"not a release tag: {tag!r}")
     if not re.fullmatch(r"[0-9]+", concept or "") or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo or ""):
@@ -167,7 +218,7 @@ def run(root, repo, tag, mode, concept, token):
     if source.get("version") != tag.removeprefix("v"):
         raise ReleaseError(f".zenodo.json has version {source.get('version')}, the tag is {tag}")
     image = find_image(root, tag)
-    if image is None:
+    if image is None and not mode.startswith("cite-"):
         print(f"::warning::no picture {IMAGE_DIR}/{tag}.jpg; Zenodo will show the archive")
 
     query = urllib.parse.urlencode({"q": f"conceptrecid:{concept}", "all_versions": "1", "size": "100"})
@@ -181,6 +232,12 @@ def run(root, repo, tag, mode, concept, token):
               f"submitted {d.get('submitted')}, state {d.get('state')}, "
               f"created {d.get('created')}, modified {d.get('modified')}, "
               f"files {[f.get('filename') for f in d.get('files', [])]}")
+    if mode.startswith("cite-"):
+        same = [d for d in done if str(d["metadata"].get("version")).removeprefix("v") == source["version"]]
+        if len(same) != 1:
+            raise ReleaseError(f"found {len(same)} published records of version {source['version']}")
+        fix_cite_line(same[0], source, mode == "cite-publish", token)
+        return
     latest = max(done, key=lambda d: int(d["id"]))
     # An unfinished edit of an older published version does not stop a new version.
     open_drafts = [

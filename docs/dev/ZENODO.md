@@ -24,3 +24,7 @@ Leave `ZENODO_UPLOAD` unset, but do switch off the Zenodo link. After the GitHub
 The tag without its `v` must equal the version in `.zenodo.json` on the branch you run it from.
 
 A published version on Zenodo cannot be deleted.
+
+## Correct the citation of a published version
+
+Set the "Cite as" line in `.zenodo.json`, with initials before the last name and without dots or spaces: `DO Mattioli`. Then run the workflow with the tag and the mode `cite-test`, and after that `cite-publish`. Only the authors and the year in that line change. The version keeps its DOI and its files.
