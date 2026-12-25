@@ -1,0 +1,26 @@
+# Put a release on Zenodo with a picture
+
+`.github/workflows/zenodo-release.yml` puts each release on Zenodo with its source archive and a picture. Zenodo shows the picture as the preview. The workflow does nothing on a release until the repository variable `ZENODO_UPLOAD` is `true`.
+
+## Once per repository
+
+1. Make a Zenodo token with the scopes `deposit:write` and `deposit:actions`. Save it as the GitHub Actions secret `ZENODO_TOKEN`.
+2. Switch off CHILmesh in Zenodo under Account, GitHub. Otherwise each release gets two records.
+3. Set the repository variable `ZENODO_UPLOAD` to `true`.
+
+## For each release
+
+1. Before the tag, add the picture as `zenodo/images/vX.Y.Z.jpg` (or `.png`). Without it, Zenodo shows the archive.
+2. Set the version and the text in `.zenodo.json`. The version must equal the tag.
+3. Publish the GitHub release. The workflow does the rest.
+
+## First release, or any release you want to test first
+
+Leave `ZENODO_UPLOAD` unset, but do switch off the Zenodo link. After the GitHub release is out:
+
+1. Run the workflow **Zenodo** by hand with the mode `release-test` and the new tag. It makes a draft on Zenodo, checks it and deletes it.
+2. If that passes, run it again with the mode `release-publish`.
+
+The tag must equal the version in `.zenodo.json` on the branch you run it from.
+
+A published version on Zenodo cannot be deleted.
