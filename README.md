@@ -42,7 +42,7 @@
 
 ## 1. Status & Roadmap
 
-**Current release: 2.0.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x: follow the [upgrade steps](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200), or stay on `chilmesh<2`.
+**Current release: 2.0.0 (2026-12-25); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x: follow the [upgrade steps](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200), or stay on `chilmesh<2`.
 
 - **Now:** a native `.chil` container format ([#201](https://github.com/domattioli/CHILmesh/issues/201)); benchmarks against competing mesh libraries ([#301](https://github.com/domattioli/CHILmesh/issues/301)).
 - **Next:** MCP server tools ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a streaming GPU mesh view ([#167](https://github.com/domattioli/CHILmesh/issues/167)); a full-lifecycle benchmark on the STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
@@ -170,7 +170,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 @software{mattioli_chilmesh,
   author = {Mattioli, Dominik O. and Kubatko, Ethan J.},
   title = {{CHILmesh}: a 2D mesh library for triangular, quadrilateral, and mixed-element grids},
-  year = {2026}, publisher = {Zenodo}, version = {1.5.0},
+  year = {2026}, publisher = {Zenodo}, version = {2.0.0},
   doi = {10.5281/zenodo.20263853}, url = {https://github.com/domattioli/CHILmesh}
 }
 @mastersthesis{mattioli2017quadmesh,

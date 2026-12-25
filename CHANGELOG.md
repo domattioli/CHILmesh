@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-25
 
 Code that ran on 1.9.0 can behave differently. Read the Breaking list before you upgrade, and follow the steps in the [migration guide](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200). To stay on the old behavior, use `pip install "chilmesh<2"`.
 
