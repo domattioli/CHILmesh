@@ -50,7 +50,7 @@ The type sets come from `fort14_io` (barrier types) and the ADCIRC island types.
 
 The runtime fort.14 reader keeps only the main node column of a flow boundary, so a mesh read from fort.14 no longer holds the back-node or the attribute columns. The drop is still reported, because gr3 cannot carry them.
 
-On read, an open segment returns `{"kind": "open", "ibtype": None}` and a land segment returns `{"kind": "flow", "ibtype": flag}` with flag 0 or 1. The original fort.14 IBTYPE is not recoverable from gr3.
+On read, an open segment returns `{"kind": "open", "ibtype": None}` and a land segment returns `{"kind": "flow", "ibtype": flag}` with the flag of the file (0 or 1 in a file that CHILmesh wrote). The original fort.14 IBTYPE is not recoverable from gr3.
 
 Text from `!` on is a comment in every boundary row, also when it touches the number (`285!c`). A land header without an integer flag (`285 ! land`) reads as flag 0. A malformed boundary row raises `Gr3ParseError` naming the line. A block that ends before its declared counts are met, a negative count, or a node row where a segment header must stand, raises `Gr3ParseError`. A `NETA` or `NVEL` total that differs from the node rows only warns. Text after the last segment is ignored.
 

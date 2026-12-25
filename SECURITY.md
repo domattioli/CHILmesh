@@ -43,9 +43,9 @@ We acknowledge each report and agree a fix and disclosure timeline with you.
 - **Secrets.** No tokens, API keys, or production credentials are committed to the
   repository. All write surfaces (CI, deployment, PyPI publishing) read secrets
   from the environment / GitHub Actions secrets only.
-- **Attestation / signing keys.** No signing keys are committed. Releases use
-  PyPI's trusted publishing (OpenID Connect) and do not require locally stored
-  credentials.
+- **Attestation / signing keys.** No signing keys are committed. GitHub Actions
+  publishes both packages: `chilmesh-cpp` with PyPI's trusted publishing (OpenID
+  Connect), `chilmesh` with a PyPI API token stored as a GitHub Actions secret.
 
 ## Out of scope
 

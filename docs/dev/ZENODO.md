@@ -11,7 +11,7 @@
 ## For each release
 
 1. Before the tag, add the picture as `zenodo/images/vX.Y.Z.jpg` (or `.png`). Without it, Zenodo shows the archive.
-2. Set the version and the text in `.zenodo.json`. The version must equal the tag.
+2. Set the version and the text in `.zenodo.json`. The version is the tag without the `v`: `2.0.0` for `v2.0.0`.
 3. Publish the GitHub release. The workflow does the rest.
 
 ## First release, or any release you want to test first
@@ -21,6 +21,6 @@ Leave `ZENODO_UPLOAD` unset, but do switch off the Zenodo link. After the GitHub
 1. Run the workflow **Zenodo** by hand with the mode `release-test` and the new tag. It makes a draft on Zenodo, checks it and deletes it.
 2. If that passes, run it again with the mode `release-publish`.
 
-The tag must equal the version in `.zenodo.json` on the branch you run it from.
+The tag without its `v` must equal the version in `.zenodo.json` on the branch you run it from.
 
 A published version on Zenodo cannot be deleted.

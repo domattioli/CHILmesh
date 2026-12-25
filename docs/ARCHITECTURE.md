@@ -49,7 +49,7 @@ is set in [#221](https://github.com/domattioli/CHILmesh/issues/221).
 | Backend | Role | Status | How to get it |
 |---|---|---|---|
 | Python | Reference implementation; every other backend is validated against it | Default | `pip install chilmesh` |
-| C++ (half-edge) | Optional compiled backend for the adjacency tables and the layer peel; output bit-identical to Python | Recommended | `pip install "chilmesh[cpp]"` (prebuilt wheel), or `pip install ./src/chilmesh_cpp` (source build) |
+| C++ | Optional compiled backend for the adjacency tables and the layer peel; output bit-identical to Python | Recommended | `pip install "chilmesh[cpp]"` (prebuilt wheel), or `pip install ./src/chilmesh_cpp` (source build) |
 | Rust (quad-edge) | Output-equivalent on all four fixtures (`rust-equivalence` CI) | Frozen, not developed further ([`docs/RUST_EVALUATION.md`](RUST_EVALUATION.md)) | `maturin build` in `src/chilmesh_core`, not recommended |
 | MATLAB | Original 2017 implementation | Archived | [`src/@CHILmesh/CHILmesh.m`](../src/@CHILmesh/CHILmesh.m) |
 

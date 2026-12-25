@@ -48,6 +48,7 @@ Loads a mesh from an ADCIRC `.fort.14` file.
 - `compute_layers`: if False, the method skips the layer peel (bulk loading).
 - `compute_adjacencies`: None (default) follows `compute_layers`. With `compute_layers=False`, pass True if you need topology queries such as `edge2vert` or `get_vertex_edges`; without it they raise `KeyError`. `boundary_edges` works without the tables.
 - `strict`: if True (default), an element row that lists fewer node ids than it declares, or a node id that is not an integer (`1.9`, `nan`, `x`), raises `Fort14ParseError` naming the line, the element and the counts or token. Integer-valued forms (`3.0`, `1e0`) are accepted, tokens after the declared node count are ignored, and the plain reader does not limit the row to 3 or 4 nodes. If False, the old lossy read is kept (a short row is padded, `1.9` reads 1) and one `chilmesh.fort14_io.LenientParseWarning` names the first defect; a clean file warns nothing. (#364)
+- `report`: if True, sets `mesh.last_fort14_report`, a list of fields that were missing, defaulted or dropped.
 
 **Raises:** `Fort14ParseError` (a `ValueError`) for the cases above; `ValueError` for a duplicate or unknown node id.
 
@@ -81,7 +82,7 @@ Depth goes to `points[:, 2]`, positive down as in fort.14. In a UGRID file it co
 #### `write_to_fort14(filename: str, grid_name: str = None, *, strict: bool = False, report: bool = False) -> bool`
 **Stability:** Stable | **Complexity:** O(n)
 
-Writes the mesh in ADCIRC `.fort.14` format. Returns True on success.
+Writes the mesh in ADCIRC `.fort.14` format. Returns True on success. `strict=True` raises `ValueError`, before a file is made, when boundary data would be lost; the default warns. `report=True` sets `mesh.last_fort14_write_report`, a list of fields that were missing, defaulted or dropped.
 
 ```python
 success = mesh.write_to_fort14("output.fort.14", grid_name="My Mesh")
@@ -163,7 +164,7 @@ Returns an array of shape (m, 2). Column 0 holds the first adjacent element. Col
 #### `elem_quality(elem_ids: Optional[List[int]] = None, quality_type: str = 'skew') -> Tuple[np.ndarray, np.ndarray, Dict]`
 **Stability:** Stable | **Complexity:** O(m)
 
-Returns `(quality_array, angles_array, stats_dict)`. The stats_dict has the keys 'mean', 'median', 'min', 'max', 'std'.
+Returns `(quality_array, angles_array, stats_dict)`. The stats_dict has the keys 'mean', 'median', 'min', 'max', 'std'. An element that crosses itself, is clockwise, has no area or repeats a corner scores 0.
 
 ```python
 quality, angles, stats = mesh.elem_quality()
@@ -269,7 +270,7 @@ Smooths the mesh in place and returns the new points. `acknowledge_change` must 
 - `'angle-based'`: runs `angle_based_smoother`.
 - `'sdf'`: runs the ADMESH spring-based truss. It needs `sdf=<callable>` and a triangle-only mesh, and it can change the triangulation.
 
-`size_fn` is an optional target size function. For `'fem'` and `'angle-based'`, `kwargs` go to the smoother.
+`size_fn` is an optional target size function. `kwargs` go to the smoother, or to the truss optimizer for `'sdf'`. The truss returns the input mesh with a `RuntimeWarning` when it does not improve the quality; pass `enforce_non_degradation=False` to keep its result.
 
 ```python
 mesh.smooth_mesh("fem", acknowledge_change=True)
@@ -305,7 +306,7 @@ Applies the direct FEM smoothing method (Balendran). Returns the new point coord
 |----------|------|-------------|
 | `n_verts` | int (read-only) | Number of vertices |
 | `n_elems` | int (read-only) | Number of elements |
-| `n_edges` | int (read-only) | Number of edges |
+| `n_edges` | int (read-only) | Number of edges; 0 while the adjacency tables are not built (`compute_layers=False` without `compute_adjacencies=True`) |
 | `points` | ndarray (n_verts, 3) (read-only) | Vertex coordinates (x, y, z) |
 | `connectivity_list` | ndarray (n_elems, 3\|4) (read-only) | Element connectivity |
 | `layers` | Dict (read-only) | Layers from the layer peel |
@@ -357,11 +358,11 @@ The `.chil` container and `chilmesh.chil_io` are experimental. The stability gua
 ### `CHILmesh.save` and `CHILmesh.load` with a `.chil` path
 
 ```python
-CHILmesh.save(self, filename, *, crs: str | None = None, limits: ChilLimits | None = None) -> None
+CHILmesh.save(self, filename, *, crs: str | None = None, limits: ChilLimits | None = None, strict: bool = False) -> None
 CHILmesh.load(filename, compute_layers: bool = True, compute_adjacencies: bool | None = None, *, limits: ChilLimits | None = None, strict: bool = True) -> CHILmesh
 ```
 
-The `.chil` suffix is matched case-insensitively. For a `.chil` target, `crs=None` records `"unknown"`; `crs` is a label and is never used to transform coordinates. A non-`None` `crs` with another suffix raises `ValueError`. `limits` is ignored for `.14`, `.fort14` and `.2dm`. `strict` is forwarded to `read_from_fort14` for `.14` and `.fort14` and to `read_from_2dm` for `.2dm`; it is ignored for `.chil` and `.gr3`, which are always strict.
+The `.chil` suffix is matched case-insensitively. For a `.chil` target, `crs=None` records `"unknown"`; `crs` is a label and is never used to transform coordinates. A non-`None` `crs` with another suffix raises `ValueError`. `limits` is used only for `.chil`. In `load`, `strict` is forwarded to `read_from_fort14` for `.14` and `.fort14` and to `read_from_2dm` for `.2dm`; it is ignored for `.chil`, `.gr3` and `.nc`, which are always strict.
 
 ### `chilmesh.chil_io`
 
@@ -406,7 +407,8 @@ A breaking change to a method marked Stable needs a major version bump, a 2-week
 
 | Exception | Cause | Resolution |
 |-----------|-------|-----------|
-| `ValueError` | Index out of range | Verify index in valid range |
+| `ValueError` | Vertex id or layer index out of range in `get_vertex_edges`, `get_vertex_elements` or `get_layer` | Verify index in valid range |
+| `IndexError` | Edge or element id too large in `edge2vert`, `elem2edge`, `edge2elem` or `elem_quality`. A negative id counts from the end, as in NumPy, and does not raise | Verify index; skip -1 first |
 | `ValueError` | Invalid parameter | Check enum/type constraints |
 | `fort14_io.Fort14ParseError` (a `ValueError`) | A fort.14 element row lists fewer node ids than it declares, or a count or node id is not an integer (#364) | Fix the file, or read with `strict=False` |
 | `fort14_io.LenientParseWarning` (a `UserWarning`) | A `strict=False` read of fort.14 or 2dm accepted malformed values (#364) | Fix the file; the mesh may not match it |
@@ -487,6 +489,7 @@ print(new_elem, mesh.advancing_front_boundary_edges())
 | Boundary editing | Advancing-front element addition, boundary-loop removal, pinch-point detection in narrow channels | `Mesh.add_advancing_front_element`, `Mesh.remove_boundary_loop`, `Mesh.pinch_points` |
 | Spatial queries | Point-in-element, radius search and k-nearest vertices by KD-tree candidate search. The index is built once, on the first query, and is refreshed after mesh edits | `Mesh.find_element`, `Mesh.find_elements_in_radius`, `Mesh.nearest_vertices` |
 | Geometry | Haversine distance, convex hull, Hausdorff distance, antimeridian-aware bounding boxes | `chilmesh.geometry` |
+| Longitude and latitude | Areas, angles, quality, centroids, spatial queries and mesh plots are right for elements that cross the date line. Edits, smoothing, the truss, `score_mesh` and `draw_sheet` raise `ValueError` for such a mesh or one with elements at a pole. Elements at a pole have wrong areas and angles; loading them gives a `UserWarning` | all mesh readers, `Mesh.find_element`, `Mesh.plot` |
 | Interop | ADMESH domain adapter and truss warm start; renumbering-tolerant node matching between two meshes with nodal-field deltas | `Mesh.from_admesh_domain`, `chilmesh.admesh_warmstart`, `match_nodes` |
 | Plotting | Mesh, per-element quality map, matched-colormap quality histogram, layer paths; opt-in wireframe drawn as a few compound paths (`fast=True`, wireframe only: one colour, no per-edge segments or picking, pixels can differ slightly); experimental GPU rendering through the `[gpu]` extra | `Mesh.plot`, `Mesh.plot(fast=True)`, `Mesh.plot_quality`, `Mesh.plot_quality_histogram`, `chilplotting.render_image(backend="gpu")` |
 
@@ -494,7 +497,7 @@ print(new_elem, mesh.advancing_front_boundary_edges())
 
 ## Fetching meshes with `chilmesh.registry`
 
-Meshes come through Valence.
+Meshes come through Valence. Set the environment variable `VALENCE_TOKEN` first; the [README](../README.md) says how to get a token. Without it, every call raises `RegistryAuthError`.
 
 1. The module uses only the standard library.
 2. It checks each download against the SHA-256 hash that the service reports.
@@ -513,7 +516,8 @@ Errors derive from `registry.RegistryError`:
 
 - `RegistryAuthError`: the token is missing, invalid, or expired.
 - `RegistryNotFoundError` (also a `ValueError`): the mesh name is unknown or invalid.
-- `RegistryUnavailableError`: no API URL is set, the network failed, or the API is rate limited or down.
+- `RegistryUnavailableError`: the network failed, or the API is rate limited or down.
+- `RegistryError` itself: `VALENCE_API_URL` is not an https URL, or the API refused the request method.
 - `RegistryIntegrityError`: the downloaded bytes do not match the reported hash, or a response is malformed.
 
 ---
@@ -541,11 +545,10 @@ chilmesh plot mesh.fort.14 -o mesh.png --quality             # render
 
 `python -m chilmesh` is equivalent, and every subcommand takes `--help`.
 
-Four fixtures ship with the package: `chilmesh.examples.{annulus, donut, block_o, structured}()`. `chilmesh.CHILmesh` remains an alias of `Mesh`.
+Five fixtures ship with the package: `chilmesh.examples.{annulus, donut, block_o, structured, quad_2x2}()`. `chilmesh.CHILmesh` remains an alias of `Mesh`.
 
 ---
 
 ## Roadmap
 
-- Next: a full-lifecycle benchmark on the global STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
-- Research: a medial-axis `skeletonize()` ([#223](https://github.com/domattioli/CHILmesh/issues/223)); size-controlled mesh cartograms ([#219](https://github.com/domattioli/CHILmesh/issues/219)).
+See [Status & Roadmap](../README.md#1-status--roadmap) in the README.

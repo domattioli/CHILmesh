@@ -19,11 +19,11 @@ This page says how to time CHILmesh and what the backends must agree on. It give
 
 `python -c "import chilmesh; print(chilmesh.backend_info())"` shows which backend is in use.
 
-The harness runs the same operation on the same in-memory `(connectivity, points)` arrays with each backend:
+The harness gives each backend the same in-memory `(connectivity, points)` arrays. Compare the backends only on **Full init** and **Quality**: in the C++ column, "Fast init" builds the half-edge mesh without the adjacency tables, and "Peel only" is the rest of the full init. The C++ column times `chilmesh_cpp.full_init`, not the `edge_tables` and `peel_tables` functions that CHILmesh itself calls.
 
 | Stage | What runs |
 |---|---|
-| Fast init | adjacency tables |
+| Fast init | adjacency tables (Python); half-edge mesh only (C++) |
 | Peel only | concentric layers |
 | Full init | both |
 | Quality | `signed_area` |
@@ -54,7 +54,7 @@ PYTHON
 
 On meshes of several million nodes the direct FEM smoother and the ADMESH truss stage run out of memory or time.
 
-* `--max-elements N` skips both stages when a mesh has more than `N` elements. The other stages always report. `N=0` (default) runs every stage.
+* `--max-elements N` skips both stages when a mesh has more than `N` elements. It also skips the backend comparison and the layer peel; adjacency build, quality and the angle-based smoother still report. `N=0` (default) runs every stage.
 * `--fem-solver iterative` keeps the FEM stage above that limit. It uses a Jacobi-preconditioned MINRES solver (`direct_smoother(solver="iterative")`), which avoids the fill-in of the direct solver (#168).
 
 The iterative path fixes the boundary by Dirichlet elimination: it removes the pinned degrees of freedom and solves the reduced system `K_ff x_f = -K_fp x_p`. The direct path uses a `kinf=1e12` penalty. With that penalty, the MINRES stopping rule would accept a visibly different mesh. With elimination, the result on WNAT_Hagen differs from the direct one by at most 1.9e-4 in x or y, or 3.8e-6 of the domain size.
