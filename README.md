@@ -19,7 +19,7 @@
     <a href="https://github.com/domattioli/CHILmesh/actions/workflows/python-package.yml"><img src="https://img.shields.io/github/actions/workflow/status/domattioli/CHILmesh/python-package.yml?label=Tests&logo=github" alt="Tests"></a>
     <a href="https://github.com/domattioli/CHILmesh/issues"><img src="https://img.shields.io/github/issues/domattioli/CHILmesh.svg?color=orange" alt="Open issues"></a>
   <a href="https://doi.org/10.5281/zenodo.20263853"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.20263853.svg" alt="DOI"></a>
-    <a href="https://github.com/domattioli/CHILmesh/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0.0%20%2B%20no--AI%20terms-red.svg?style=flat-square" alt="License"></a>
+    <a href="https://github.com/domattioli/CHILmesh/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="License"></a>
 </p>
 
 > **MATLAB users.** The Python library succeeds the original MATLAB code, which is no longer maintained ([`src/@CHILmesh/CHILmesh.m`](src/@CHILmesh/CHILmesh.m)). Run `pip install chilmesh` and call it through the `py.` bridge, for example `py.chilmesh.Mesh.read_from_fort14('ocean.14')`.
@@ -42,7 +42,7 @@
 
 ## 1. Status & Roadmap
 
-**Current release: 2.0.0 (2026-12-21); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x (see the changelog); downstream projects can pin `chilmesh>=2.0,<3`. CHILmesh reads and writes ADCIRC, SMS and Gmsh meshes, peels concentric element layers, smooths and measures quality on triangular, quadrilateral and mixed meshes, and offers an optional C++ backend.
+**Current release: 2.0.0 (2026-12-25); see [CHANGELOG](CHANGELOG.md).** Version 2.0 changes some behavior of 1.x: follow the [upgrade steps](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200), or stay on `chilmesh<2`.
 
 - **Now:** a native `.chil` container format ([#201](https://github.com/domattioli/CHILmesh/issues/201)); benchmarks against competing mesh libraries ([#301](https://github.com/domattioli/CHILmesh/issues/301)).
 - **Next:** MCP server tools ([#286](https://github.com/domattioli/CHILmesh/issues/286)); a streaming GPU mesh view ([#167](https://github.com/domattioli/CHILmesh/issues/167)); a full-lifecycle benchmark on the STOFS-2D-Global mesh ([#276](https://github.com/domattioli/CHILmesh/issues/276)).
@@ -56,7 +56,7 @@
 pip install chilmesh             # PyPI, pure Python
 pip install "chilmesh[cpp]"      # adds the prebuilt C++ backend
 pip install "chilmesh[gpu]"      # adds the experimental GPU renderer
-pip install "chilmesh[netcdf]"   # adds netCDF4 for read_adcirc_output_nc and NetCDF hot start files
+pip install "chilmesh[netcdf]"   # adds netCDF4 for NetCDF meshes, read_adcirc_output_nc and NetCDF hot start files
 pip install "chilmesh[partition]" # adds pymetis for partition_mesh(method="metis")
 ```
 
@@ -78,6 +78,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | SMS .2dm (with `NS` nodestrings) | `Mesh.read_from_2dm` | `Mesh.write_to_2dm` |
 | Gmsh .msh | `Mesh.read_from_msh` | `write_msh` |
 | SCHISM hgrid.gr3 | `Mesh.read_from_gr3` | `Mesh.write_to_gr3` |
+| NetCDF mesh (`.nc`): UGRID 2D, or the mesh in ADCIRC output such as fort.63.nc | `Mesh.read_from_netcdf` (needs `[netcdf]`) | none |
 
 Also: `color_elements` / `check_coloring` (element coloring), `partition_mesh` / `partition_report` (element partitioning), and `chilplotting.plot_field` (nodal results on the mesh).
 
@@ -121,7 +122,7 @@ From the shell: `chilmesh validate ocean.chil` and `chilmesh summary ocean.chil 
 
 ## 4. Fetching meshes from Valence
 
-The `chilmesh.registry` module ships since 1.5.5. Meshes come through Valence, a token-gated mesh service. Sign in with GitHub at https://valence-api.iqh766c2.workers.dev. A GitHub account at least 30 days old gets a token at once; it is shown once. A token allows 500 downloads per day (the count resets at midnight UTC) and expires after one year.
+Meshes come through Valence, a token-gated mesh service. Sign in with GitHub at https://valence-api.iqh766c2.workers.dev. A GitHub account at least 30 days old gets a token at once; it is shown once. A token allows 500 downloads per day (the count resets at midnight UTC) and expires after one year.
 
 ```bash
 export VALENCE_TOKEN=<your token>
@@ -138,17 +139,16 @@ Error classes and options: [`docs/API.md`](docs/API.md).
 
 ## 5. Examples and CLI
 
-Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)), or use the CLI: `chilmesh info|summary|convert|smooth|plot` (`python -m chilmesh` is equivalent; every subcommand takes `--help`).
+Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)), or use the CLI: `chilmesh info|summary|validate|convert|smooth|plot` (`python -m chilmesh` is equivalent; every subcommand takes `--help`).
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
 ## 6. Limitations
 
-- **Two-dimensional only.** Vertices carry a z value, but topology, quality and smoothing operate in the plane.
-- **The default install is pure Python.** The `[cpp]` extra adds the C++ backend for the half-edge build, adjacency and layer peel; vertex dictionaries, adjacency validation and the spatial index stay in Python.
-- **The GPU renderer is experimental**, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
-- **Smoothing does not change topology**, and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
-- **Timings in [`docs/BENCHMARK.md`](docs/BENCHMARK.md) are single-machine records for the versions named there**, not claims about the current release.
+- Two-dimensional only. Vertices carry a z value, but topology, quality and smoothing operate in the plane.
+- The default install is pure Python. The `[cpp]` extra adds the C++ backend for the adjacency tables and the layer peel; adjacency validation and the spatial index stay in Python.
+- The GPU renderer is experimental, and Rust is frozen ([`docs/RUST_EVALUATION.md`](docs/RUST_EVALUATION.md)).
+- FEM, angle-based and Laplacian smoothing do not change topology (the truss smoother can), and the size function can trade worst-element quality for size accuracy; further caveats are in [`docs/CONCEPTS.md`](docs/CONCEPTS.md).
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
@@ -156,7 +156,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 
 - [`docs/API.md`](docs/API.md): API reference, capabilities table, registry errors
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): adjacency tables, backends
-- [`docs/BENCHMARK.md`](docs/BENCHMARK.md): historical timing records and method
+- [`docs/BENCHMARK.md`](docs/BENCHMARK.md): how to time CHILmesh, and backend parity
 - [`docs/CONCEPTS.md`](docs/CONCEPTS.md): layers, medial axis, skeleton; extra limitations
 - [`tests/TESTING.md`](tests/TESTING.md): pytest markers and parity tests
 
@@ -170,7 +170,7 @@ Run `python examples/01_quickstart.py` (four scripts in [`examples/`](examples/)
 @software{mattioli_chilmesh,
   author = {Mattioli, Dominik O. and Kubatko, Ethan J.},
   title = {{CHILmesh}: a 2D mesh library for triangular, quadrilateral, and mixed-element grids},
-  year = {2026}, publisher = {Zenodo}, version = {1.5.0},
+  year = {2026}, publisher = {Zenodo}, version = {2.0.0},
   doi = {10.5281/zenodo.20263853}, url = {https://github.com/domattioli/CHILmesh}
 }
 @mastersthesis{mattioli2017quadmesh,
@@ -193,4 +193,4 @@ Issues and pull requests at [github.com/domattioli/CHILmesh](https://github.com/
 
 ## 10. License
 
-Licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`) plus additional terms that forbid AI training (`LICENSE-AI.md`). Both apply. The original MATLAB code in `src/@CHILmesh/` is MIT; see `NOTICE`. For commercial or AI-training licenses, open an issue or contact via https://github.com/domattioli.
+Licensed under the Apache License 2.0 (`LICENSE`). The original MATLAB code in `src/@CHILmesh/` and parts of `src/chilmesh/_vendor_admesh_truss.py` are MIT; see `NOTICE`. CHILmesh 1.9.0 and older keep the terms they were released with.

@@ -7,6 +7,9 @@ import numpy as np
 from matplotlib.path import Path
 from scipy.spatial import cKDTree
 
+from . import _date_line
+from .quality import broken_corners
+
 
 def _cross(a, b):
     return float(a[0] * b[1] - a[1] * b[0])
@@ -18,6 +21,7 @@ def _area(p):
 
 def _input(mesh_or_points, elements=None):
     if elements is None:
+        if hasattr(mesh_or_points, '_refuse_date_line'): mesh_or_points._refuse_date_line('scoring')
         points = np.asarray(mesh_or_points.points, dtype=float)[:, :2]
         rows = mesh_or_points.connectivity_list
         elements = [list(dict.fromkeys(map(int, row))) for row in rows]
@@ -28,6 +32,9 @@ def _input(mesh_or_points, elements=None):
         raise ValueError('points must be a finite (N, 2) array')
     if any(len(e) not in (3, 4) or len(set(e)) != len(e) or min(e) < 0 or max(e) >= len(points) for e in elements):
         raise ValueError('elements must contain three or four distinct valid vertex indices')
+    if elements:
+        # Coverage and overlap need the whole mesh in one plane.
+        _date_line.refuse_arrays('scoring', points, np.array([e if len(e) == 4 else e + e[:1] for e in elements]))
     return points, elements
 
 
@@ -35,13 +42,42 @@ def _contains(poly, p):
     return Path(np.vstack((poly, poly[0]))).contains_point(p)
 
 
+class _SizedItems:
+    """Items with a centre and a size, in one KD-tree per size class.
+
+    One tree with one radius (the largest item) returns far too many
+    candidates on a graded mesh.
+    """
+
+    def __init__(self, centers, sizes):
+        sizes = np.asarray(sizes, dtype=float)
+        level = np.full(len(sizes), -1100)
+        level[sizes > 0] = np.floor(np.log2(sizes[sizes > 0])).astype(int)
+        self.groups = []
+        for k in np.unique(level):
+            ids = np.flatnonzero(level == k)
+            self.groups.append((ids, cKDTree(centers[ids]), float(sizes[ids].max())))
+
+    def near(self, p, reach):
+        """Sorted ids of all items whose centre is within ``reach`` plus their size of ``p``."""
+        found = [ids[tree.query_ball_point(p, (reach + size) * (1 + 1e-9))] for ids, tree, size in self.groups]
+        return np.sort(np.concatenate(found)).tolist() if found else []
+
+
 def _faces(polygons, tol):
     """Split a planar segment arrangement into bounded faces and sample each face."""
     segments = [(a, b) for poly in polygons for a, b in zip(poly, np.roll(poly, -1, axis=0)) if np.linalg.norm(b-a) > tol]
     cuts = [[0., 1.] for _ in segments]
+    index = None
+    if len(segments) > 64:
+        halves = np.array([np.linalg.norm(b-a)/2 for a, b in segments])
+        middles = np.array([(a+b)/2 for a, b in segments])
+        index = _SizedItems(middles, halves)
     for i, (a, b) in enumerate(segments):
         u = b-a
-        for j in range(i):
+        # Segments that do not come near each other cannot meet.
+        for j in range(i) if index is None else index.near(middles[i], halves[i]*(1+1e-6)+tol):
+            if j >= i: break
             c, d = segments[j]; v = d-c
             den = _cross(u, v)
             if abs(den) > 1e-14 * max(np.linalg.norm(u)*np.linalg.norm(v), 1e-300):
@@ -56,10 +92,12 @@ def _faces(polygons, tol):
                     t = np.dot(p-c, v)/np.dot(v, v)
                     if 0 <= t <= 1: cuts[j].append(t)
     vertices = []; adjacency = defaultdict(set)
+    reach = max(tol, 1e-12); cells = defaultdict(list)
     def vertex(p):
-        for i, q in enumerate(vertices):
-            if np.linalg.norm(p-q) <= max(tol, 1e-12): return i
-        vertices.append(p); return len(vertices)-1
+        cx, cy = math.floor(p[0]/reach), math.floor(p[1]/reach)
+        close = [i for x in (cx-1,cx,cx+1) for y in (cy-1,cy,cy+1) for i in cells.get((x,y),()) if np.linalg.norm(p-vertices[i]) <= reach]
+        if close: return min(close)
+        vertices.append(p); cells[cx,cy].append(len(vertices)-1); return len(vertices)-1
     for (a, b), ts in zip(segments, cuts):
         ts = sorted(set(ts))
         for x, y in zip(ts, ts[1:]):
@@ -117,6 +155,16 @@ class ScoreSheet:
 
 
 def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, tol=None):
+    """Score every element of a plane mesh, find its defects and measure its coverage.
+
+    A broken element (one that crosses itself, is inverted, has no area or
+    repeats a corner) gets ``edge_angle_quality``, ``scaled_jacobian`` and
+    ``stretch`` 0 and is listed under the defect ``inverted``. A valid concave
+    quad keeps its values and is listed under ``nonconvex``.
+
+    Raises ``ValueError`` for a mesh with elements that cross the date line or
+    lie at a pole.
+    """
     points, elements = _input(mesh_or_points, elements)
     polygons = [points[e] for e in elements]
     edges = [np.linalg.norm(p[(i+1)%len(p)]-p[i]) for p in polygons for i in range(len(p))]
@@ -125,11 +173,12 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     if region is not None:
         region = np.asarray(region, dtype=float)
         if region.ndim != 2 or region.shape[1] != 2 or len(region) < 3 or _area(region) <= 0: raise ValueError('region must be a CCW polygon')
+    broken = [bool(broken_corners(p[None])[0]) for p in polygons]
     measures = []; inverted = []; nonconvex = []; edge_count = Counter(); incident = defaultdict(list); neighbors = defaultdict(set)
     for eid, (e, p) in enumerate(zip(elements, polygons)):
         n = len(e); lengths = np.linalg.norm(np.roll(p,-1,axis=0)-p, axis=1); vectors = np.roll(p,-1,axis=0)-p
         signed = _area(p)
-        if signed <= 0: inverted.append(eid)
+        if signed <= 0 or broken[eid]: inverted.append(eid)
         angles = []; jac = []
         for k in range(n):
             a, b = vectors[k], -vectors[k-1]; denom = lengths[k]*lengths[k-1]
@@ -138,7 +187,7 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
             u,v = e[k],e[(k+1)%n]; edge_count[tuple(sorted((u,v)))] += 1; neighbors[u].add(v); neighbors[v].add(u); incident[u].append(eid)
         # Stimpson et al., The Verdict Geometric Quality Library, SAND2007-1751 (2007), triangle and quadrilateral metrics.
         scaled = float(np.clip(min(jac)*(2/math.sqrt(3) if n == 3 else 1), -1, 1))
-        if n == 4 and signed > 0 and scaled <= 0:
+        if n == 4 and not broken[eid] and scaled <= 0:
             nonconvex.append(eid)
         stretch = taper = quality = float('nan')
         if n == 4:
@@ -148,6 +197,10 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
             axis = min(np.linalg.norm(x1),np.linalg.norm(x2)); taper = np.linalg.norm(x12)/axis if axis else float('nan')
             # Folded or inverted quads have no positive edge-angle quality.
             quality = 0.0 if scaled <= 0 else (math.sqrt(stretch*min(angles)/max(angles)) if max(angles) else float('nan'))
+        if broken[eid]:
+            # Self-crossing, inverted, without area or with a repeated corner: no quality in any measure.
+            scaled = 0.0
+            if n == 4: quality = stretch = 0.0
         size = math.sqrt(abs(signed)); target = target_size(np.mean(p,axis=0)) if callable(target_size) else target_size
         if target is not None and (not np.isfinite(target) or target <= 0): raise ValueError('target size must be positive and finite')
         measures.append(dict(edge_angle_quality=quality, scaled_jacobian=scaled, stretch=stretch, taper=taper, min_angle=min(angles), max_angle=max(angles), angles=angles, size=size, size_ratio=size/target if target is not None else float('nan')))
@@ -161,12 +214,11 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     edge_points = points[np.asarray(edge_list, dtype=int)] if edge_list else np.empty((0, 2, 2))
     edge_mid = edge_points.mean(axis=1)
     half_lengths = np.linalg.norm(edge_points[:, 1] - edge_points[:, 0], axis=1) / 2
-    edge_tree = cKDTree(edge_mid) if len(edge_mid) else None
+    edge_tree = _SizedItems(edge_mid, half_lengths) if len(edge_mid) else None
     hanging = []
     if edge_tree is not None:
-        max_half_length = float(np.max(half_lengths))
         for v, p in enumerate(points):
-            for idx in edge_tree.query_ball_point(p, max_half_length + tol):
+            for idx in edge_tree.near(p, tol):
                 a, b = edge_list[idx]
                 if v in (a,b) or np.linalg.norm(p-edge_mid[idx]) > half_lengths[idx]+tol: continue
                 d = points[b]-points[a]; length2 = np.dot(d,d)
@@ -179,11 +231,10 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     maxs = np.array([np.max(p,axis=0) for p in polygons]).reshape(-1,2)
     centers = (mins+maxs)/2
     radii = np.linalg.norm((maxs-mins)/2,axis=1)
-    element_tree = cKDTree(centers) if len(centers) else None
+    element_tree = _SizedItems(centers, radii) if len(centers) else None
     if element_tree is not None:
-        max_radius = float(np.max(radii))
         for i,p in enumerate(polygons):
-            for j in sorted(element_tree.query_ball_point(centers[i], radii[i]+max_radius)):
+            for j in element_tree.near(centers[i], radii[i]):
                 if j >= i: break
                 if np.any(maxs[i] <= mins[j]+tol) or np.any(maxs[j] <= mins[i]+tol): continue
                 q = polygons[j]
@@ -229,7 +280,7 @@ def score_mesh(mesh_or_points, elements=None, *, region=None, target_size=None, 
     gaps = []
     uncovered = 0.
     for (poly, sample), area in zip(all_faces, net_areas):
-        if area > tol * tol and (region is None or _contains(region, sample)) and not any(_contains(polygons[j], sample) for j in (element_tree.query_ball_point(sample, max_radius) if element_tree is not None else [])):
+        if area > tol * tol and (region is None or _contains(region, sample)) and not any(_contains(polygons[j], sample) for j in (element_tree.near(sample, 0.) if element_tree is not None else [])):
             gaps.append(poly)
             uncovered += area
     holes = len(gaps)

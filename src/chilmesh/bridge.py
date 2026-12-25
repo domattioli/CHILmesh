@@ -1,10 +1,4 @@
-"""Bridge adapters for downstream projects.
-
-This module provides convenient interfaces for integrating CHILmesh
-with MADMESHR, ADMESH, and Valence. Each adapter adds
-domain-specific convenience methods while delegating to the base
-CHILmesh public API (CAI).
-"""
+"""Adapters with queries on a CHILmesh for MADMESHR, ADMESH and Valence."""
 from __future__ import annotations
 
 
@@ -14,11 +8,7 @@ import numpy as np
 
 class MeshAdapterForMADMESHR:
     """
-    Adapter for MADMESHR mesh adaptation research.
-
-    Provides convenience methods for mesh refinement patterns
-    specific to MADMESHR workflows, particularly element
-    neighbor queries and local quality assessment.
+    Adapter for MADMESHR: element neighbors, local quality and refinement regions.
 
     Example:
         >>> from chilmesh import CHILmesh
@@ -29,20 +19,12 @@ class MeshAdapterForMADMESHR:
     """
 
     def __init__(self, mesh):
-        """
-        Initialize adapter with base CHILmesh.
-
-        Parameters:
-            mesh: CHILmesh instance
-        """
+        """Wrap ``mesh``."""
         self.mesh = mesh
 
     def get_element_neighbors(self, elem_id: int) -> Set[int]:
         """
-        Get all elements adjacent to the given element.
-
-        Returns all elements that share at least one edge with the
-        given element, not including the element itself.
+        Get the other elements that share an edge with the given element.
 
         Parameters:
             elem_id: Element index [0, n_elems)
@@ -80,9 +62,7 @@ class MeshAdapterForMADMESHR:
 
     def get_element_quality_neighborhood(self, elem_id: int) -> Dict:
         """
-        Get quality metrics for element and all neighbors.
-
-        Useful for assessing local mesh fitness before refinement decisions.
+        Get the skewness quality of an element and its edge neighbors.
 
         Parameters:
             elem_id: Element index [0, n_elems)
@@ -92,7 +72,7 @@ class MeshAdapterForMADMESHR:
             - 'center': float - Quality of central element
             - 'neighbors': ndarray[k] - Quality of neighboring elements
             - 'mean': float - Mean quality in neighborhood
-            - 'stats': Dict - Full statistics (min, max, std from elem_quality)
+            - 'stats': Dict - mean, median, min, max and std from elem_quality
 
         Raises:
             ValueError: If elem_id out of range
@@ -125,10 +105,7 @@ class MeshAdapterForMADMESHR:
         self, elem_ids: List[int], include_neighbors: bool = True
     ) -> Set[int]:
         """
-        Get refinement region from seed elements.
-
-        Useful for mesh adaptation where you need to refine elements
-        and their neighborhoods.
+        Get the seed elements and, by default, their edge neighbors.
 
         Parameters:
             elem_ids: List of seed element IDs to refine
@@ -158,10 +135,7 @@ class MeshAdapterForMADMESHR:
 
 class MeshAdapterForADMESH:
     """
-    Adapter for ADMESH mesh adaptation framework.
-
-    Provides convenience methods for mesh quality assessment and
-    adaptation criteria specific to ADMESH workflows.
+    Adapter for ADMESH: quality and angle summaries.
 
     Example:
         >>> from chilmesh import CHILmesh
@@ -172,22 +146,15 @@ class MeshAdapterForADMESH:
     """
 
     def __init__(self, mesh):
-        """
-        Initialize adapter with base CHILmesh.
-
-        Parameters:
-            mesh: CHILmesh instance
-        """
+        """Wrap ``mesh``."""
         self.mesh = mesh
 
     def get_mesh_quality_report(self, quality_type: str = "skew") -> Dict:
         """
-        Get comprehensive mesh quality report.
-
-        Useful for overall mesh assessment before adaptation decisions.
+        Get quality statistics of the mesh and its poor elements (quality < 0.3).
 
         Parameters:
-            quality_type: Quality metric type ('skew' recommended)
+            quality_type: Metric of ``CHILmesh.elem_quality`` (default 'skew')
 
         Returns:
             Dict with keys:
@@ -195,8 +162,8 @@ class MeshAdapterForADMESH:
             - 'min': float - Minimum quality
             - 'max': float - Maximum quality
             - 'std': float - Standard deviation
-            - 'poor_count': int - Number of elements below threshold
-            - 'poor_fraction': float - Fraction below threshold
+            - 'poor_count': int - Number of poor elements
+            - 'poor_fraction': float - Fraction of poor elements
             - 'poor_elements': ndarray - Indices of poor elements
 
         Complexity:
@@ -226,9 +193,7 @@ class MeshAdapterForADMESH:
 
     def get_element_angles_summary(self, elem_ids: Optional[List[int]] = None) -> Dict:
         """
-        Get angle-based quality summary.
-
-        Useful for angle-based adaptation criteria.
+        Get the extreme interior angles and count elements with small or large ones.
 
         Parameters:
             elem_ids: List of element IDs, or None for all elements
@@ -248,17 +213,22 @@ class MeshAdapterForADMESH:
             >>> summary = adapter.get_element_angles_summary()
             >>> print(f"Min angle: {summary['min_angle_degrees']:.1f}°")
         """
-        angles = self.mesh.interior_angles(elem_ids)
+        angles_deg = np.array(self.mesh.interior_angles(elem_ids), dtype=float)  # degrees
+        conn = np.atleast_2d(self.mesh.connectivity_list if elem_ids is None
+                             else self.mesh.connectivity_list[elem_ids])
+        angles_deg = np.atleast_2d(angles_deg)
+        if conn.shape[1] == 4 and angles_deg.shape[1] == 4:
+            # The fourth slot of a triangle is padding, not a corner.
+            pad = (conn[:, 3] == conn[:, 0]) | (conn[:, 3] == conn[:, 2]) | (conn[:, 3] < 0)
+            angles_deg[pad, 3] = np.nan
+        angles_deg = angles_deg[conn[:, 0] >= 0]  # leave deleted elements out
 
-        # Angles are already in degrees (per CHILmesh documentation)
-        angles_deg = angles
+        min_angle = np.nanmin(angles_deg)
+        max_angle = np.nanmax(angles_deg)
 
-        min_angle = np.min(angles_deg)
-        max_angle = np.max(angles_deg)
-
-        # Count problematic angles
-        acute_count = int(np.sum(angles_deg < 30))
-        obtuse_count = int(np.sum(angles_deg > 120))
+        # Count elements, not angles: a comparison with NaN is False
+        acute_count = int((angles_deg < 30).any(axis=1).sum())
+        obtuse_count = int((angles_deg > 120).any(axis=1).sum())
 
         return {
             "min_angle_degrees": float(min_angle),
@@ -270,10 +240,7 @@ class MeshAdapterForADMESH:
 
 class MeshAdapterForADMESHDomains:
     """
-    Adapter for Valence multi-domain handling.
-
-    Provides convenience methods for domain-level queries and
-    boundary extraction specific to Valence.
+    Adapter for Valence: boundary vertices and connectivity counts.
 
     Example:
         >>> from chilmesh import CHILmesh
@@ -284,24 +251,18 @@ class MeshAdapterForADMESHDomains:
     """
 
     def __init__(self, mesh):
-        """
-        Initialize adapter with base CHILmesh.
-
-        Parameters:
-            mesh: CHILmesh instance
-        """
+        """Wrap ``mesh``."""
         self.mesh = mesh
 
     def get_domain_boundaries(self) -> Dict[int, Set[int]]:
         """
-        Get mesh boundary as a domain boundary.
+        Get the boundary vertices of the mesh.
 
-        Returns boundary vertices grouped by connected components.
-        Useful for multi-domain decomposition.
+        The whole mesh counts as one domain; separate boundary loops are not
+        told apart.
 
         Returns:
-            Dict mapping domain_id to Set of boundary vertex IDs
-            For single-domain mesh, returns {0: boundary_vertices}
+            ``{0: boundary_vertices}``, with a set of vertex IDs
 
         Complexity:
             Time: O(n_boundary_edges)
@@ -326,9 +287,7 @@ class MeshAdapterForADMESHDomains:
 
     def get_mesh_connectivity_info(self) -> Dict:
         """
-        Get high-level connectivity information.
-
-        Useful for understanding mesh structure for domain splitting.
+        Get vertex, element and edge counts and average degrees.
 
         Returns:
             Dict with keys:
@@ -336,7 +295,8 @@ class MeshAdapterForADMESHDomains:
             - 'n_elems': int
             - 'n_edges': int
             - 'avg_vertex_degree': float - Average edges per vertex
-            - 'avg_element_degree': float - Average neighbors per element
+            - 'avg_element_degree': float - Average neighbors per element, from
+              the first 1000 elements
             - 'boundary_edge_count': int
             - 'interior_edge_count': int
 

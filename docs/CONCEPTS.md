@@ -1,10 +1,8 @@
 # Distance, medial axis, skeleton, layers: four related, distinct constructs
 
-These four terms are routinely conflated (CHILmesh named its layerization
-routine `_peel` in #187 and #221; `skeletonize()` is reserved for the real skeleton). They form a chain in which each derives
-from the one before, but they are **not** interchangeable. This note fixes the
-vocabulary used throughout CHILmesh and explains the differences at a high,
-algorithmic, and mathematical level.
+These four terms are often confused. Each construct derives from the one
+before, but they are **not** interchangeable. CHILmesh calls its layer routine
+`_peel` (#187, #221); `skeletonize()` is reserved for the real skeleton.
 
 > See also: the four-panel figure `docs/gallery/mesh_concepts.png`
 > (`scripts/illustrate_mesh_concepts.py`) and the ownership decision in
@@ -15,13 +13,13 @@ algorithmic, and mathematical level.
 | Construct | What it is | Output type | Common synonyms | CHILmesh |
 |---|---|---|---|---|
 | **Distance field** | scalar: distance from each interior point to the boundary | continuous field over the domain | distance transform, EDT, wall distance, `d(x)`; *signed* variant = SDF | not yet (roadmap; lives in ADMESH for generation) |
-| **Medial axis** | the ridge of the distance field: centers of maximal inscribed disks | continuous 1-D curve/graph (the domain's "spine") | MAT (medial axis transform), symmetric axis, grassfire locus | not directly |
+| **Medial axis** | the ridge of the distance field: centers of maximal inscribed disks | continuous 1-D curve/graph (the domain's "spine") | MAT (medial axis transform), symmetric axis, grassfire locus, (loosely) "topological skeleton" | not directly |
 | **Skeleton** | a 1-wide, connectivity-preserving thinning of the shape | discrete 1-px / 1-element curve | thinning, morphological skeleton, centerline | `skeletonize()`; reserved, medial-axis only (#223, unimplemented) |
-| **Layers** | the mesh's elements grouped into concentric bands peeled boundary-inward | partition of elements (integer layer index) | onion peeling, concentric layering, advancing-front layers | `peel_layers()` / `_peel()` → `.layers`, `.n_layers` |
+| **Layers** | the mesh's elements grouped into concentric bands peeled boundary-inward | partition of elements (integer layer index) | onion peeling, concentric layering, advancing-front layers, (older CHILmesh misnomer) "skeletonization" | `peel_layers()` / `_peel()` → `.layers`, `.n_layers` |
 
-The chain: **distance is a field → its ridge is the medial axis → the skeleton
+The chain: distance is a field → its ridge is the medial axis → the skeleton
 is a thinned discrete approximation of that ridge → layers are concentric bands
-of which the innermost approximate the medial region.**
+of which the innermost approximate the medial region.
 
 ## Distance field
 
@@ -32,7 +30,7 @@ of which the innermost approximate the medial region.**
   of inside/outside.
 - **Algorithm.** Exact Euclidean distance transform (EDT), or the Fast Marching
   / Eikonal solution of `‖∇d‖ = 1`. `O(n)`–`O(n log n)` on a grid.
-- **Note.** In this ecosystem a *domain* distance/SDF (pre-mesh, drives element
+- **Note.** A *domain* distance/SDF (pre-mesh, drives element
   size during generation) belongs to **ADMESH**, not CHILmesh (#221).
 
 ## Medial axis
@@ -79,18 +77,14 @@ of which the innermost approximate the medial region.**
   *quantized, mesh-discrete analogue of the distance field*, `ℓ(e)` tracks
   graph-distance-to-boundary in elements, not Euclidean distance.
 - **Algorithm.** CHILmesh `_peel()`:
-  vectorized boundary-ring removal, `O(n)` in element count, storing
-  `OE`/`IE`/`OV`/`IV` (outer/inner elements and vertices) per layer.
-- **Why it is not skeletonization.** Layerization removes **every** boundary
-  element each pass with no topology test, so the active set shrinks to empty
-  and the output is a full *partition into bands*. Skeletonization removes
-  **only** elements whose deletion preserves connectivity, so the active set
-  shrinks to a thin *spine* and stops there.
+  vectorized boundary-ring removal. Each layer reads only the rows next to its
+  frontier, so the cost follows the mesh size, not the layer count. It stores
+  `OE`/`IE`/`OV`/`IV` (outer/inner elements and vertices) per layer. `OV` and `IV` are sorted by id; `paths_on_outer_vertices` gives the ring in order.
 
 ## The two mesh operations: `_peel` vs `skeletonize`
 
 Both are iterative inward peels on the same mesh; the **peel rule** is the only
-difference.
+difference. `skeletonize()` is not implemented yet (#223).
 
 | | `_peel()` | `skeletonize()` |
 |---|---|---|
@@ -100,29 +94,9 @@ difference.
 | Output | layer index per element; concentric bands | skeleton elements + the peel order that produced them |
 | Discrete analogue of | the distance field (banded) | the medial axis (thinned) |
 
-So `skeletonize()` *mimics* the peel machinery (peel, record, repeat until
-you cannot peel), but with the **skeletonization peel** (drop only simple,
-topology-safe elements) rather than the **peel** (drop the whole ring).
+## Limitations
 
-## Synonyms seen in the wild
-
-- Distance field ≈ distance transform ≈ EDT ≈ wall distance ≈ `d(x)`; signed → SDF.
-- Medial axis ≈ MAT ≈ symmetric axis ≈ (loosely) "topological skeleton".
-- Skeleton ≈ thinning ≈ morphological skeleton ≈ centerline.
-- Layers ≈ onion peeling ≈ concentric layering ≈ advancing-front layers ≈
-  (the historical CHILmesh misnomer) "skeletonization".
-
-When in doubt: **what is the input and what is the output?** A *domain* in,
-a *field* out → distance. A field's ridge → medial axis. A topology-preserving
-1-wide thinning → skeleton. A *mesh* in, an *integer band per element* out →
-layers.
-
-
----
-
-## Limitations moved from the README
-
-- **The layer peel is not a medial axis, skeleton or distance transform.** See the definitions above.
-- **The size function can trade worst-element quality for size accuracy.** On the 1.5.0 benchmark it lowers the mean size error by 4% to 20% but can lower the minimum aspect ratio, for example 0.614 → 0.453 on Test_Case_2 with FEM. Its two strength constants were tuned on the same meshes ([`benchmarks/size_smoothing.md`](benchmarks/size_smoothing.md)).
-- **The .2dm writer drops boundary records.** `save('.2dm')` then `read_from_2dm` is lossless for geometry and topology but not for fort.14 boundary metadata ([#228](https://github.com/domattioli/CHILmesh/issues/228)).
-- **Smoothing does not change topology.** Quality gains come from vertex moves only; the ADMESH truss smoother is triangle-only. Topological repair is the separate mutation API.
+- **Longitudes are plane coordinates, except at the date line.** Areas are in square degrees. An element whose corners look like degrees and span more than 315 in x, and that would overlap its neighbours in the plane, is taken to cross the date line (a mesh with only such wide elements is read as plane): areas, angles, quality, centroids, spatial queries, plots, coloring and partitions handle it. Smoothing, `MutableMesh` edits, `score_mesh` and `plot_edges` with bare edges raise `ValueError`. Plots draw such an element past the last longitude, not across the map. An element that encloses a pole, or a wide one that touches it, has no right shape in longitude and latitude: the mesh loads and peels with one `UserWarning` that names these elements, their area, angles, quality and centroid are wrong, edits and smoothing raise, and a filled plot leaves out the ones around the pole. Bounding boxes, `match_nodes` and the functions with `crs="cartesian"` use the stored numbers.
+- **The size function can trade worst-element quality for size accuracy.** On the 1.5.0 benchmark it lowers the mean size error by up to 20% but can lower the minimum aspect ratio, for example 0.614 → 0.453 on Test_Case_2 with FEM. Its two strength constants were tuned on the same meshes ([`benchmarks/size_smoothing.md`](benchmarks/size_smoothing.md)).
+- **The .2dm format keeps only part of the boundary records.** `save('mesh.2dm')` then `read_from_2dm` keeps topology and the boundary node lists, as `NS` nodestrings. The segment kind (open or flow) and the IBTYPE are lost, and coordinates are written with 10 decimals ([#228](https://github.com/domattioli/CHILmesh/issues/228)).
+- **FEM, angle-based and Laplacian smoothing do not change topology.** Their quality gains come from vertex moves only. The ADMESH truss smoother is triangle-only and can change the triangulation. Topological repair is the separate mutation API.

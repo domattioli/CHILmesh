@@ -1,9 +1,9 @@
-"""#364: a fort.14 boundary block that ends early warns and still loads.
+"""A fort.14 boundary block that ends early is refused.
 
 When the file ends before the boundary rows its header declares, both readers
-used to stop quietly. They now emit ``TruncatedBoundaryWarning`` naming the
-file and the line where the file ends, in strict and lenient mode, and load
-what is there. A complete file warns nothing.
+raise ``Fort14ParseError`` naming the file and the line where the file ends.
+With ``strict=False`` they warn (``TruncatedBoundaryWarning``) and load what is
+there. A complete file warns nothing.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import warnings
 import pytest
 
 from chilmesh import CHILmesh
-from chilmesh.fort14_io import TruncatedBoundaryWarning, read_fort14_raw
+from chilmesh.fort14_io import Fort14ParseError, TruncatedBoundaryWarning, read_fort14_raw
 
 _HEAD = ["t364", "2 4",
          "1 0.0 0.0 0.0", "2 1.0 0.0 0.0", "3 1.0 1.0 0.0", "4 0.0 1.0 0.0",
@@ -48,9 +48,14 @@ def _truncs(rec):
     (_MISSING_SEGMENTS, 15, r"NBOU declares 2 segments, found 1"),
     (_NO_NVEL, 11, r"NBOU total-node count line is missing"),
 ])
-def test_truncated_boundary_warns_and_loads(tmp_path, strict, reader, boundary, line, detail):
+def test_truncated_boundary_is_refused_unless_lenient(tmp_path, strict, reader, boundary, line, detail):
     p = _write(tmp_path, boundary)
     read = _plain if reader == "plain" else read_fort14_raw
+    if strict and boundary is not _NO_NVEL:  # a missing total after a count of 0 loses nothing
+        with pytest.raises(Fort14ParseError, match=detail) as err:
+            read(p, strict=True)
+        assert str(p) in str(err.value) and f"line {line}" in str(err.value)
+        return
     with pytest.warns(TruncatedBoundaryWarning) as rec:
         mesh = read(p, strict=strict)
     got = _truncs(rec)
@@ -89,30 +94,23 @@ def test_trailing_blank_lines_do_not_move_the_line(tmp_path):
     p = tmp_path / "m.14"
     p.write_text("\n".join(_HEAD + _SHORT_FLOW) + "\n\n\n")
     with pytest.warns(TruncatedBoundaryWarning, match=r"line 15"):
-        _plain(p)
+        _plain(p, strict=False)
 
 
 def test_report_read_warns_once(tmp_path):
     p = _write(tmp_path, _SHORT_FLOW)
     with pytest.warns(TruncatedBoundaryWarning) as rec:
-        _plain(p, report=True)
+        _plain(p, report=True, strict=False)
     assert len(_truncs(rec)) == 1
 
 
-def test_load_path_warns(tmp_path):
+def test_load_follows_strict(tmp_path):
     p = _write(tmp_path, _SHORT_FLOW)
-    with pytest.warns(TruncatedBoundaryWarning, match=r"line 15"):
+    with pytest.raises(Fort14ParseError, match=r"line 15"):
         CHILmesh.load(p, compute_layers=False)
-
-
-def test_strict_false_adds_only_the_warning(tmp_path):
-    p = _write(tmp_path, _SHORT_FLOW)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        a = _plain(p, strict=True)
-        b = _plain(p, strict=False)
-    assert a.connectivity_list.tolist() == b.connectivity_list.tolist()
-    assert len(a.boundary_segments) == len(b.boundary_segments)
+    with pytest.warns(TruncatedBoundaryWarning, match=r"line 15") as rec:
+        CHILmesh.load(p, compute_layers=False, strict=False)
+    assert rec[0].filename == __file__
 
 
 def test_bundled_examples_are_silent():

@@ -125,8 +125,16 @@ class MappingUnavailable(ValueError):
     """An adapter cannot establish the original identifiers."""
 
 
+def _ring(nodes):
+    """Same rule as reference.ring, written again so that the check does not share code with the reference."""
+    if len(nodes) == 3:
+        return sorted(nodes)
+    turns = [step[i:] + step[:i] for step in (list(nodes), list(nodes)[::-1]) for i in range(len(nodes))]
+    return min(turns)
+
+
 def canonical_output(output):
-    """Normalize explicit original IDs or a declared row-offset map."""
+    """Normalize explicit original IDs or a declared row-offset map. An element counts as a ring of corners."""
     required = ('node_ids', 'element_ids', 'coordinates', 'connectivity', 'mapping_provenance')
     if not all(output.get(k) is not None for k in required) or not output['mapping_provenance']:
         raise MappingUnavailable('missing materialized records or original-ID mapping provenance')
@@ -160,7 +168,7 @@ def canonical_output(output):
             row = [mapping[i] for i in row]
         if len(row) not in (3, 4) or len(set(row)) != len(row) or any(type(i) is not int or i not in valid_ids for i in row):
             raise ValueError('invalid connectivity/arity/winding')
-        elems.append((ident, ' '.join(map(str, [ident, len(row), *row]))))
+        elems.append((ident, ' '.join(map(str, [ident, len(row), *_ring(row)]))))
     def digest(rows):
         return hashlib.sha256('\n'.join(line for _, line in sorted(rows)).encode()).hexdigest()
     return dict(n_nodes=len(nodes), n_elems=len(elems), node_sha256=digest(nodes), element_sha256=digest(elems))
@@ -296,13 +304,39 @@ def adcircpy_output(mesh):
     return out
 
 
+def ocsmesh_output(mesh):
+    """Extract rows from ocsmesh 3.2.0 (API checked in the pinned environment).
+
+    ``mesh.meshdata`` holds coordinates, values and zero-based triangles and quads in arrays, in file order, without
+    the file IDs. Like CHILmesh, the rows declare record_order='row-order' and only the controller maps them to IDs.
+    ``Mesh.open`` stores values = -depth, an exact sign flip, so depth is recovered bit for bit.
+    Triangles and quads are kept apart, so the file order of a mixed mesh is lost.
+    """
+    out = dict(n_nodes=None, n_elems=None)
+    try:
+        data = mesh.meshdata
+        tria, quad = (data.tria.tolist() if len(data.tria) else []), (data.quad.tolist() if len(data.quad) else [])
+        out.update(n_nodes=len(data.coords), n_elems=len(tria) + len(quad))
+        if tria and quad:
+            raise ValueError('ocsmesh does not keep the file order of a mesh with triangles and quads')
+        value = data.values.reshape(len(data.coords), -1)
+        if value.shape[1] != 1:
+            raise ValueError('expected one value per node')
+        out.update(coordinates=[[x, y, -v] for (x, y), (v,) in zip(data.coords.tolist(), value.tolist())],
+                   connectivity=tria or quad, connectivity_indexing='row-offset', record_order='row-order',
+                   node_ids=None, element_ids=None, mapping_provenance=None)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        out.update(verification_state='incomplete', reason=f'original-ID/content mapping unavailable: {exc}')
+    return out
+
+
 def run_adapter(tool, operation, *, materialize=lambda value: value, extract):
     """Metadata before READY; materialize inside region; hashes after END ACK."""
     version = importlib.metadata.version(tool)
     protocol = protocol_from_environment()
     def verify(output):
         content = extract(output)
-        return dict(tool=tool, version=version, input_format='fort.14' if tool == 'adcircpy' else 'NetCDF',
+        return dict(tool=tool, version=version, input_format='fort.14' if tool in ('adcircpy', 'ocsmesh') else 'NetCDF',
                     materialization=True, output=content, n_nodes=content.get('n_nodes'), n_elems=content.get('n_elems'))
     if protocol is not None:
         protocol.ready()

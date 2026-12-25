@@ -1,4 +1,4 @@
-"""Oceanweather (OWI) WIN/PRE grid files: ADCIRC fort.221 and fort.222 (spec 005 US7).
+"""Oceanweather (OWI) WIN/PRE grid files: ADCIRC fort.221 and fort.222.
 
 fort.221 holds pressure and fort.222 holds wind. Each snapshot has one header
 line followed by ``ilat * ilon`` values in ``F10.4``, eight per line, with
@@ -71,8 +71,6 @@ def read_owi(path) -> List[OWISnapshot]:
     >>> snaps = read_owi(p)
     >>> snaps[0].values.shape
     (2, 3)
-
-    Tested by: tests/test_owi.py::test_wind_u_v_blocks.
     """
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         lines = f.read().split("\n")
@@ -101,6 +99,9 @@ def read_owi(path) -> List[OWISnapshot]:
             out.append(OWISnapshot(time, ilat, ilon, dx, dy, swlat, swlon, u=a, v=b.reshape(ilat, ilon)))
         else:
             out.append(OWISnapshot(time, ilat, ilon, dx, dy, swlat, swlon, values=a))
+        if (out[-1].u is None) != (out[0].u is None):
+            raise ValueError(f"{path}:{pos}: snapshot {len(out)} has a different number of value blocks than "
+                             "the first one; the file is truncated or mixes pressure and wind")
     return out
 
 
@@ -110,7 +111,11 @@ def _write_block(lines, arr, shape):
         raise ValueError(f"array shape {arr.shape} does not match grid {shape}")
     flat = arr.ravel()
     for i in range(0, flat.size, 8):
-        lines.append("".join(f"{x:{_W}.4f}" for x in flat[i:i + 8]))
+        cells = [f"{x:{_W}.4f}" for x in flat[i:i + 8]]
+        wide = next((c for c in cells if len(c) > _W), None)
+        if wide is not None:
+            raise ValueError(f"value {wide} does not fit the {_W} columns of the OWI format; check the units (pressure is in hPa)")
+        lines.append("".join(cells))
 
 
 def write_owi(snapshots: List[OWISnapshot], path) -> None:
@@ -128,8 +133,6 @@ def write_owi(snapshots: List[OWISnapshot], path) -> None:
     >>> write_owi([wind], p)
     >>> read_owi(p)[0].u.tolist()
     [[1.0, 1.0]]
-
-    Tested by: tests/test_owi.py::test_round_trip.
     """
     if not snapshots:
         raise ValueError("no snapshots to write")

@@ -9,6 +9,12 @@ from benchmarks.competitors import campaign
 from benchmarks.competitors.scripts import prepare_fair_campaign as prep
 
 TOOLS = prep.TOOLS
+HEAD = "c" * 40
+
+
+@pytest.fixture(autouse=True)
+def _repo_head(monkeypatch):
+    monkeypatch.setattr(prep.machine, "chilmesh_git_sha", lambda: HEAD)
 
 
 def _locks(tmp_path):
@@ -20,8 +26,9 @@ def _locks(tmp_path):
         lock.write_text(f"{tool}==1.0\nnumpy==2.0.0\nnetCDF4==1.7.0\n")
         envs.append(dict(tool=tool, lock_path=str(lock), lock_sha256=hashlib.sha256(lock.read_bytes()).hexdigest(),
                          compatible=True))
-    (d / "environments.json").write_text(json.dumps({"environments": envs}))
-    return d, {"environments": envs}
+    doc = {"environments": envs, "chilmesh_revision": HEAD, "chilmesh_tree_dirty": False, "locks_reviewed": True}
+    (d / "environments.json").write_text(json.dumps(doc))
+    return d, doc
 
 
 def _host():
@@ -170,6 +177,7 @@ def test_skip_netcdf_flag_parses(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(prep, "_enter_harness_or_exit", lambda *a, **k: None)
     monkeypatch.setattr(prep, "ensure_valence_token", lambda *a, **k: "environment")
+    monkeypatch.setattr(prep, "_refuse_foreign_disk", lambda *a, **k: None)
     def fake_build(args):
         seen["skip"] = args.skip_netcdf
         return {"missing": {}}, {"operations": {"selected": ["parse"], "skipped": {}}}
@@ -247,3 +255,49 @@ def test_prepare_proceeds_when_layout_ready(tmp_path):
 def test_prepare_unresolved_scope_is_noted_not_fatal(capsys):
     prep._enter_harness_or_exit(None, enter=lambda r: pytest.fail("no scope"), status=lambda r: pytest.fail("no scope"))
     assert "unresolved" in capsys.readouterr().err
+
+
+# --- the installed CHILmesh must be the checkout's commit ----------------------------------------------------------
+
+@pytest.mark.parametrize("change, message", [
+    ({"chilmesh_revision": "d" * 40}, "rebuild the image from this commit"),
+    ({"chilmesh_tree_dirty": True}, "uncommitted changes"),
+    ({"chilmesh_revision": ""}, "does not record"),  # what a git ownership refusal used to leave behind
+    ({"chilmesh_tree_dirty": None}, "does not record"),
+    ({"locks_reviewed": False}, "reviewed locks"),
+    ({"locks_reviewed": None}, "reviewed locks"),
+])
+def test_prepare_refuses_another_installed_commit(tmp_path, monkeypatch, change, message):
+    _, envs = _locks(tmp_path)
+    _fake_reference(monkeypatch)
+    with pytest.raises(SystemExit, match=message):
+        prep.build(_args(tmp_path), host=_host(), runtime=_runtime(), environments={**envs, **change},
+                   fetch=lambda *a: pytest.fail("refuse before any download"),
+                   runner=lambda *a, **k: type("R", (), {"returncode": 1, "stdout": ""})())
+
+
+def test_prepare_refuses_unreadable_repo_commit():
+    with pytest.raises(SystemExit, match="cannot read the commit"):
+        prep.require_image_revision({"chilmesh_revision": "unknown", "chilmesh_tree_dirty": False}, "unknown")
+
+
+def test_manifest_names_the_installed_commit(tmp_path, monkeypatch):
+    manifest, _ = _build(tmp_path, monkeypatch)
+    env = next(e for e in manifest["environment_manifests"] if e["tool_distribution"] == "chilmesh")
+    assert env["source_revision"] == f"chilmesh==1.0@{HEAD}" and manifest["chilmesh_git_sha"] == HEAD
+
+
+# --- inputs must be on the disk that the load check counts ---------------------------------------------------------
+
+def test_prepare_main_refuses_mesh_on_another_disk_before_download(tmp_path, monkeypatch):
+    mesh = tmp_path / "m.14"
+    mesh.write_text("x")
+    monkeypatch.setattr(prep, "_enter_harness_or_exit", lambda *a, **k: None)
+    monkeypatch.setattr(prep, "ensure_valence_token", lambda *a, **k: "environment")
+    monkeypatch.setattr(prep, "build", lambda args: pytest.fail("refuse before build"))
+    seen = []
+    monkeypatch.setattr(prep.machine, "foreign_disk_reasons",
+                        lambda paths, dev, **k: seen.extend(map(str, paths)) or ["other disk"], raising=False)
+    with pytest.raises(SystemExit, match="other disk"):
+        prep.main(["--out-dir", str(tmp_path / "o"), "--extra-mesh", f"X={mesh}", "--extra-sha256", "0" * 64])
+    assert seen == [str(tmp_path / "o"), str(mesh)]

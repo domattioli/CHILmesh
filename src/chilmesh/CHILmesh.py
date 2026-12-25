@@ -1,16 +1,20 @@
 from __future__ import annotations
 
-from itertools import repeat
+from contextlib import closing
 from pathlib import Path
 import warnings
 
 from .utils.plot_utils import CHILmeshPlotMixin
-from ._compact_tables import CompactSetDict, row_reader
-from ._deleted_rows import live_connectivity, live_mask
+from ._compact_tables import CompactSetDict, group_order, row_reader, smallest_int
+from . import _date_line
+from ._deleted_rows import check_finite, live_connectivity, live_mask
+from ._text_lines import TextLines, each_row, number_rows
 from ._progress import track as _track
+from .quality import broken_corners, pad_rows
 from .fort14_io import (
-    Fort14ParseError, _int_token, _warn_lenient, _warn_truncated_boundary,
-    _boundary_int, _lead_int as _fort14_lead_int,
+    Fort14ParseError, _int_token, _warn_lenient, _check_boundary_block, _check_depths, _check_table,
+    _boundary_int, _boundary_tokens, _lead_int as _fort14_lead_int,
+    _IBTYPE_1SIDED_BARRIER, _IBTYPE_2SIDED_BARRIER,
 )
 
 import numpy as np
@@ -21,18 +25,13 @@ from copy import deepcopy
 
 __all__ = ['CHILmesh', 'write_fort14']
 
-# One-time warn state for the pure-Python layerization path (#202).
-# When no compiled C++/Rust backend is present, layerization runs the
-# pure-Python path, which is linear in element count. Warn once, only
-# for meshes with at least _SLOW_PATH_ELEM_THRESHOLD elements.
-_SLOW_PATH_WARNED = False
-_ADJ_KEY_LIMIT = 1 << 62  # n_verts**2 must stay below this for the 1-D edge key (#336)
-_SLOW_PATH_ELEM_THRESHOLD = 50000
+_BLOCK = 1 << 18  # elements oriented at a time
 _FIND_ELEMENT_K = 20          # nearest-centroid fast path of find_element
 _BARY_TOL = 1e-10             # barycentric slack, dimensionless
 _DEGENERATE_TOL = 1e-12       # |2*area| <= tol * (longest edge)^2 means a triangle contains nothing
 _REACH_PAD = 1e-6             # relative inflation of the reach radii in find_element's second pass
 _REACH_BIN_FACTOR = 4.0       # geometric width of one element-size class
+_AREA_BLOCK = 1 << 16         # elements per step of signed_area on triangles
 
 def _unique_in_order(row: np.ndarray) -> list:
     """Vertex IDs of one connectivity row without padding repeats, order kept."""
@@ -45,6 +44,17 @@ def _unique_in_order(row: np.ndarray) -> list:
     return out
 
 
+class _OwnTable:
+    """An element table that a reader of this package made, so the constructor may change it in place.
+
+    That saves a second table when a large file is read. For any other table the
+    constructor copies before a change.
+    """
+
+    def __init__(self, table: np.ndarray) -> None:
+        self.table = table
+
+
 def _shoelace(xy: np.ndarray) -> float:
     """Signed polygon area of vertices ``xy`` (K, 2); positive for CCW."""
     x, y = xy[:, 0], xy[:, 1]
@@ -55,48 +65,43 @@ class CHILmesh(CHILmeshPlotMixin):
     """
     A 2D mesh class supporting triangular, quadrilateral, and mixed-element meshes.
 
-    Supports multiple file formats (ADCIRC `.fort.14`, SMS `.2dm`) and integrates
-    with Valence catalog. Provides mesh analysis (layer structure, element
-    quality, interior angles), geometric operations (smoothing), and metadata
-    queries for bulk loading.
-
-    Key Features:
-    - Element Types: Triangles, quads, and mixed-element meshes (padded convention)
     - Init without layers: pass compute_layers=False to skip the layer peel
-    - Metadata: Node count, element count, element type, bounding box (Valence compatible)
-    - Entry Point: CHILmesh.from_admesh_domain() for catalog integration (duck-typed, zero deps)
-    - File I/O: Read/write ADCIRC `.fort.14` (geometry, topology and open/flow boundary node lists;
-      barrier back nodes, heights and coefficients are not kept, see `fort14_io.read_fort14_raw`) and SMS `.2dm`
-      (geometry + topology only — boundary/nodestring metadata is not serialized)
-    - Analysis: Layers (concentric layer peel), element quality, interior angles
+    - Metadata: node count, element count, element type and bounding box, see admesh_metadata()
+    - Valence catalog records: CHILmesh.from_admesh_domain()
+    - File I/O: see load() and save() for the formats. ADCIRC `.fort.14` keeps geometry, topology and
+      open/flow boundary node lists; barrier back nodes, heights and coefficients are not kept, see
+      `fort14_io.read_fort14_raw`. SMS `.2dm` keeps geometry, topology and boundary node lists as `NS`
+      nodestrings; segment kind and IBTYPE are lost.
+    - Analysis: layers, element quality, interior angles
 
     Based on the MATLAB CHILmesh class from the Computational Hydrodynamics &
     Informatics Laboratory (CHIL) at The Ohio State University, focusing on the
     mesh layers approach described in Mattioli's thesis.
 
-    Layer Structure (Layerization):
-        After initialization, the mesh is decomposed into concentric layers via layerization.
-        Access layers via the ``layers`` property (or ``Layers`` for backwards compatibility):
+    Layers:
+        The constructor peels the mesh into concentric layers. Read them from ``layers``
+        (or its alias ``Layers``):
 
-        - mesh.layers['OE'][i]: Array of **element indices** in the outer boundary of layer i
-        - mesh.layers['IE'][i]: Array of **element indices** one step deeper than layer i's boundary
-        - mesh.layers['OV'][i]: Array of **vertex indices** on the outer boundary of layer i
-        - mesh.layers['IV'][i]: Array of **vertex indices** interior to layer i
-        - mesh.layers['bEdgeIDs'][i]: Array of **edge indices** that form the boundary between layer i and i+1
+        - mesh.layers['OE'][i]: element indices in the outer boundary of layer i
+        - mesh.layers['IE'][i]: element indices one step deeper than layer i's boundary
+        - mesh.layers['OV'][i]: vertex indices on the outer boundary of layer i
+        - mesh.layers['IV'][i]: vertex indices interior to layer i
+          (OV and IV are sorted by id. They are not a walk around the ring; use
+          mesh.paths_on_outer_vertices(i) for the vertices in ring order.)
+        - mesh.layers['bEdgeIDs'][i]: edge indices that form the outer boundary of layer i
 
-        Layer 0 is the outermost boundary; layers progress inward toward the mesh interior.
-        Use mesh.elements_in_layer(i) for a convenience method that returns all element indices
-        (union of OE[i] and IE[i]) for a layer.
+        Layer 0 is the outermost. mesh.elements_in_layer(i) returns the union of OE[i] and IE[i].
 
-    Adjacency Structures:
-        The mesh maintains multiple representations of topology:
-
-        Core Mesh Representation:
+    Data:
+        Core arrays:
         - points: ndarray[n_verts, 3] - Vertex coordinates (x, y, z)
         - connectivity_list: ndarray[n_elems, 3|4] - Element vertex indices
-          * Triangles: [v0, v1, v2, -1]
+          * Triangles: [v0, v1, v2]
           * Quads: [v0, v1, v2, v3]
-          * Mixed: Triangles padded with repeated vertex
+          * Triangles in a 4-column table: [v0, v1, v2, v0]. The constructor
+            also takes [v0, v1, v2, -1] and a repeated vertex in any other
+            place, and stores this form.
+          * Deleted elements (see MutableMesh): [-1, -1, -1, -1]
 
         Adjacency Dictionary (self.adjacencies):
         - Edge2Vert: ndarray[n_edges, 2] - Edge endpoints (canonical form: min, max)
@@ -109,8 +114,8 @@ class CHILmesh(CHILmeshPlotMixin):
         Access Patterns:
         >>> edges = mesh.get_vertex_edges(v)  # Set[int]
         >>> elems = mesh.get_vertex_elements(v)  # Set[int]
-        >>> v1, v2 = mesh.edge2vert(edge_id)
-        >>> elem_ids = mesh.edge2elem(edge_id)
+        >>> v1, v2 = mesh.edge2vert(edge_id)[0]
+        >>> elem_ids = mesh.edge2elem(edge_id)[0]
 
     Examples:
         Load from Valence catalog:
@@ -127,10 +132,13 @@ class CHILmesh(CHILmeshPlotMixin):
             edges = mesh.get_vertex_edges(5)
             elems = mesh.get_vertex_elements(5)
     """
-    
+
+    # (offsets, edge ids) by vertex, set only from the table build to the end of the first peel.
+    _vert_edges: Any = None
+
     @property
     def grid_name(self):
-        """Grid name property."""
+        """Name of the mesh."""
         return self._grid_name
     
     @grid_name.setter
@@ -141,19 +149,13 @@ class CHILmesh(CHILmeshPlotMixin):
     @property
     def Layers(self):
         """
-        Backwards compatibility property to access layers with uppercase name.
-
-        Returns:
-            The layers dictionary
+        Alias of ``layers``, kept for backward compatibility.
         """
         return self.layers
 
     def elements_in_layer(self, layer_idx: int) -> np.ndarray:
         """
-        Get all element indices for a given layerization layer.
-
-        This is a convenience method that returns the union of outer and inner
-        elements for the specified layer.
+        Get the element indices of a layer: the union of its outer and inner elements.
 
         Parameters:
             layer_idx: Zero-based layer index (0 = outermost)
@@ -181,39 +183,32 @@ class CHILmesh(CHILmeshPlotMixin):
         compute_adjacencies: Opt[bool] = None,
     ) -> "CHILmesh":
         """
-        Return a new :class:`CHILmesh` restricted to the given element indices (#138).
+        Return a new :class:`CHILmesh` restricted to the given element indices.
 
-        The sub-mesh holds a compact copy of the selected elements: vertex indices
-        are renumbered into [0, k) where k is the number of distinct vertices the
-        selection references, and ``points`` is sliced accordingly. The original
-        mesh is unchanged.
+        Vertex indices are renumbered into [0, k), where k is the number of
+        distinct vertices the selection references. The original mesh is unchanged.
 
         Parameters:
-            elem_ids: Indices of elements to include. May contain duplicates; the
-                method deduplicates internally. Must be non-empty.
+            elem_ids: Indices of elements to include. Duplicates are ignored.
+                Must be non-empty.
             compute_layers: Whether to peel the sub-mesh into layers (default: True).
-                Forwarded to :class:`CHILmesh` constructor.
             compute_adjacencies: Whether to build adjacency dicts on the sub-mesh.
                 ``None`` tracks ``compute_layers``. See :meth:`__init__`.
 
         Returns:
-            A new :class:`CHILmesh` containing only the selected elements, with
-            vertex indices remapped to a compact local numbering. ``grid_name`` is
-            suffixed with ``"_submesh"`` when the parent grid had a name.
+            The sub-mesh. Its ``grid_name`` is that of the parent plus
+            ``"_submesh"`` when the parent has a name.
 
         Raises:
             ValueError: If ``elem_ids`` is empty or contains out-of-range indices.
 
         Notes:
-            * Element ordering in the sub-mesh follows the **sorted** order of the
-              unique input indices, not the input order. This keeps the operation
-              deterministic regardless of caller iteration order.
-            * For 4-column (quad or mixed) connectivity, padded triangle rows
-              ``[v0, v1, v2, v0]`` remain padded after remapping (duplicates are
-              preserved bit-for-bit through ``np.unique`` + dict lookup).
-            * Boundary detection is recomputed from the sub-mesh topology: edges
-              that were interior in the parent may become boundary edges in the
-              sub-mesh when their partner element falls outside the selection.
+            * Elements are in the sorted order of the unique input indices, not
+              the input order.
+            * In 4-column (quad or mixed) connectivity, padded triangle rows
+              ``[v0, v1, v2, v0]`` stay padded.
+            * An interior edge of the parent becomes a boundary edge of the
+              sub-mesh when its other element is outside the selection.
 
         Example:
             >>> # Extract the outermost layerization layer as its own mesh.
@@ -248,29 +243,35 @@ class CHILmesh(CHILmeshPlotMixin):
             f"{self.grid_name}_submesh" if self.grid_name is not None else None
         )
 
-        return CHILmesh(
+        sub = CHILmesh.__new__(CHILmesh)
+        # The selection alone may hold too few elements to see the date line; the whole mesh knows.
+        sub._cut_at_date_line = self._on_globe()
+        sub.__init__(
             connectivity=remap,
             points=sub_points,
             grid_name=sub_grid_name,
             compute_layers=compute_layers,
             compute_adjacencies=compute_adjacencies,
         )
+        return sub
 
     def change_points(self, new_points, acknowledge_change=False):
         """
-        Change the mesh's (x,y,z) locations of its points.
+        Replace the coordinates of the mesh points.
 
         Parameters:
-            new_points: New coordinates for the points
-            acknowledge_change: If True, acknowledges the change in the mesh
+            new_points: New coordinates, (n_verts, 2) or (n_verts, 3). With 2 columns z is kept.
+            acknowledge_change: Must be True.
         """
-        assert acknowledge_change, "acknowledge_change must be True to change points -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
+        assert acknowledge_change, "acknowledge_change must be True: change_points changes this mesh"
         if new_points.shape[1] == 2:
+            self.points = np.array(self.points)  # not in the array the caller made the mesh from
             self.points[:, :2] = new_points
         elif new_points.shape[1] == 3:
             self.points = new_points
         else:
             raise ValueError("new_points must have 2 or 3 columns")
+        self._date_line = self._pole_ids = self._cut_at_date_line = None  # decided anew for the new coordinates
         self._invalidate_spatial_indices()
 
     def __init__( self, connectivity: Opt[np.ndarray] = None, points: Opt[np.ndarray] = None, grid_name: Opt[str] = None, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None, build_spatial_indices: bool = True, validate: bool = True ) -> None:
@@ -278,52 +279,56 @@ class CHILmesh(CHILmeshPlotMixin):
         Initialize a CHILmesh object.
 
         Parameters:
-            connectivity: Element connectivity list (n_elems × 3 for triangles, n_elems × 4 for quads/mixed)
-            points: Vertex coordinates (n_verts × 3, with z=0 for 2D meshes)
+            connectivity: Element connectivity list (n_elems × 3 for triangles, n_elems × 4 for quads/mixed).
+                A triangle in a 4-column list may be padded with -1 or with one of its own vertices; the mesh
+                stores it as [a, b, c, a]. Clockwise elements are turned. The constructor never changes your
+                array: it works on a copy when a row must change. Without such a row the mesh keeps the array
+                itself, so later edits of the mesh show in it.
+            points: Vertex coordinates (n_verts × 3, with z=0 for 2D meshes). Never changed by the constructor;
+                a 3-column array is kept, not copied.
             grid_name: Name of the mesh
             compute_layers: If False, skip layerization for fast init (default: True).
                 Layerization requires adjacencies, so when True, adjacencies are
                 always built regardless of ``compute_adjacencies``.
             compute_adjacencies: Whether to build adjacency dicts (Vert2Edge, Vert2Elem,
-                Edge2Vert, Edge2Elem, Elem2Edge, EdgeMap). If None (default), tracks
-                ``compute_layers`` for backward compatibility. Set explicitly to True
-                with ``compute_layers=False`` to obtain a mesh with usable adjacency
+                Edge2Vert, Edge2Elem, Elem2Edge, EdgeMap). None (default) tracks
+                ``compute_layers``. True with ``compute_layers=False`` gives adjacency
                 queries (``get_vertex_edges``, ``edge2vert``, ``boundary_edges`` etc.)
-                but no layer sweep — useful when downstream consumers need topology
-                without paying the layerization cost (#134).
+                without the cost of the layers.
             seed_boundary_kinds: When provided, layer-0 peeling seeds only from boundary
                 edges whose nodes belong to segments with a matching ``kind`` value
-                (``'open'`` or ``'flow'``). ``None`` (default) uses all boundary edges
-                — backward compatible. Ignored when ``compute_layers=False``. (#129)
+                (``'open'`` or ``'flow'``). ``None`` (default) uses all boundary edges.
+                Ignored when ``compute_layers=False``.
             seed_ibtypes: When provided, layer-0 peeling seeds only from boundary edges
                 whose nodes belong to segments with a matching ADCIRC IBTYPE value.
                 Combined with ``seed_boundary_kinds`` via intersection. ``None``
                 (default) applies no ibtype filter. Ignored when
-                ``compute_layers=False``. (#129)
+                ``compute_layers=False``.
             build_spatial_indices: If False, do not build the vertex and centroid KD-trees
                 during construction (default: True). They are then built by the first
                 spatial query (``find_element``, ``find_elements_in_radius``,
-                ``nearest_vertices``, ``nearest_elements``), which pays the one-time build
-                cost. Set to False when downstream consumers need only topology
-                adjacencies. (#204, #366)
-            validate: If False, skip adjacency validation checks (default: True). Set to
-                False when consumer trusts mesh coherence and can skip validation overhead
-                on large meshes. (#204)
+                ``nearest_vertices``, ``nearest_elements``).
+            validate: If False, skip adjacency validation checks (default: True).
 
         Attributes set during initialization:
-            layers (dict): Layerization result with keys:
-                - 'OE': List of arrays (outer elements per layer, **element indices**)
-                - 'IE': List of arrays (inner elements per layer, **element indices**)
-                - 'OV': List of arrays (outer vertices per layer, **vertex indices**)
-                - 'IV': List of arrays (inner vertices per layer, **vertex indices**)
-                - 'bEdgeIDs': List of arrays (boundary edges per layer, **edge indices**)
-            n_layers (int): Number of layerization layers
+            layers (dict): Lists with one array per layer, under the keys:
+                - 'OE': outer elements (element indices)
+                - 'IE': inner elements (element indices)
+                - 'OV': outer vertices (vertex indices, sorted by id)
+                - 'IV': inner vertices (vertex indices, sorted by id)
+                - 'bEdgeIDs': boundary edges (edge indices)
+            n_layers (int): Number of layers
         """
         # Public properties
         self.grid_name = grid_name
         self.last_fort14_report = None
         self.last_fort14_write_report = None
         self.points = points
+        # The constructor may write into the element table when it is its own, or from a reader.
+        self._own_table = connectivity is None
+        if isinstance(connectivity, _OwnTable):
+            connectivity = connectivity.table
+            self._own_table = connectivity.flags.writeable
         self.connectivity_list = connectivity
         self.boundary_condition = None
         # ADCIRC NOPE/NBOU boundary segments parsed from fort.14 (#129). Empty for
@@ -343,7 +348,6 @@ class CHILmesh(CHILmeshPlotMixin):
         self.layers: Dict[str, List] = {"OE": [], "IE": [], "OV": [], "IV": [], "bEdgeIDs": []}
         self._peel_backend: Opt[str] = None  # "cpp" or "python" after a peel
         self._adjacency_backend: Opt[str] = None  # edge numbering source, same values
-        self._cpp_init: Any = None  # CppMesh shared by adjacency + peel during init
         self.type: Opt[str] = None
 
         # If no inputs are provided, create a random Delaunay triangulation
@@ -367,6 +371,7 @@ class CHILmesh(CHILmeshPlotMixin):
             build_spatial_indices=build_spatial_indices,
             validate=validate,
         )
+        del self._own_table
     
     def _create_random_triangulation( self ) -> None:
         """Create a random Delaunay triangulation for testing"""
@@ -385,12 +390,11 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             compute_layers: If False, skip layerization (default: True)
             compute_adjacencies: If False, skip adjacency dict construction (default: True).
-                Cannot be False when ``compute_layers`` is True — caller is responsible
-                for that consistency (enforced in ``__init__``).
-            seed_boundary_kinds: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
-            seed_ibtypes: Forwarded to ``_peel``; see ``__init__`` docs. (#129)
-            build_spatial_indices: If False, defer the spatial index build to the first spatial query (default: True). (#204, #366)
-            validate: If False, skip adjacency validation (default: True). (#204)
+                Cannot be False when ``compute_layers`` is True (enforced in ``__init__``).
+            seed_boundary_kinds: Forwarded to ``_peel``; see ``__init__`` docs.
+            seed_ibtypes: Forwarded to ``_peel``; see ``__init__`` docs.
+            build_spatial_indices: If False, defer the spatial index build to the first spatial query (default: True).
+            validate: If False, skip adjacency validation (default: True).
         """
         if self.points is not None and self.connectivity_list is not None:
             self.n_verts = self.points.shape[0]
@@ -400,7 +404,8 @@ class CHILmesh(CHILmeshPlotMixin):
             if self.points.shape[1] == 2:
                 self.points = np.column_stack( ( self.points, np.zeros( self.n_verts ) ) )
 
-            # Check connectivity orientation and correct if needed
+            # One form for triangles in a 4-column table, then counter-clockwise order
+            self._pad_triangles()
             self._ensure_ccw_orientation()
 
             # Set element type (triangular, quadrilateral, or mixed-element)
@@ -412,20 +417,13 @@ class CHILmesh(CHILmeshPlotMixin):
             else:
                 self.type = "Mixed-Element"
 
-            # One C++ build (when C++ is selected) serves both the adjacency
-            # edge numbering and the peel; it is dropped after init.
-            self._cpp_init = (self._cpp_full_init()
-                              if compute_adjacencies and compute_layers else None)
-            try:
-                self._init_adjacency_and_layers(
-                    compute_adjacencies, compute_layers, validate,
-                    seed_boundary_kinds, seed_ibtypes)
-            finally:
-                self._cpp_init = None
+            self._init_adjacency_and_layers(
+                compute_adjacencies, compute_layers, validate,
+                seed_boundary_kinds, seed_ibtypes)
 
-            # Build spatial indices unless caller opts out (#204)
+            # Spatial indices, unless caller opts out (#204): built when first used
             if build_spatial_indices:
-                self._build_spatial_indices()
+                self._defer_spatial_indices()
 
     def _init_adjacency_and_layers(self, compute_adjacencies: bool, compute_layers: bool,
                                    validate: bool, seed_boundary_kinds: Opt[List[str]],
@@ -434,90 +432,78 @@ class CHILmesh(CHILmeshPlotMixin):
         if compute_adjacencies:
             self._build_adjacencies( validate=validate )
         if compute_layers:
-            global _SLOW_PATH_WARNED
-            if (not _SLOW_PATH_WARNED
-                    and self.n_elems >= _SLOW_PATH_ELEM_THRESHOLD):
-                from .backends.cpp_backend import CPP_AVAILABLE
-                from .backends.rust_backend import RUST_AVAILABLE
-                if not (CPP_AVAILABLE or RUST_AVAILABLE):
-                    _SLOW_PATH_WARNED = True
-                    warnings.warn(
-                        f"chilmesh: layerizing a {self.n_elems}-element mesh "
-                        "on the pure-Python backend (no compiled C++/Rust extension "
-                        "found). The pure-Python path is linear in element count. Build the "
-                        "extension (pip install ./src/chilmesh_cpp) or pass "
-                        "compute_layers=False to skip the layer peel. Introspect "
-                        "with chilmesh.backend_info(). See CHILmesh #202.",
-                        UserWarning,
-                        stacklevel=3,
-                    )
-            self._peel(
-                seed_boundary_kinds=seed_boundary_kinds,
-                seed_ibtypes=seed_ibtypes,
-            )
+            # The tables are new here, so the peel can use the edges of each vertex too.
+            self._vert_edges = self.adjacencies["Vert2Edge"].arrays()
+            try:
+                self._peel(
+                    seed_boundary_kinds=seed_boundary_kinds,
+                    seed_ibtypes=seed_ibtypes,
+                )
+            finally:
+                del self._vert_edges
+
+    def _writable_table(self) -> np.ndarray:
+        """The element table to change rows of: a copy, unless the constructor owns the array."""
+        if not self.__dict__.get("_own_table"):
+            self.connectivity_list = np.array(self.connectivity_list)
+            if "_own_table" in self.__dict__:
+                self._own_table = True
+        return self.connectivity_list
+
+    def _pad_triangles(self) -> None:
+        """Store every triangle of a 4-column table as ``[a, b, c, a]``; deleted elements stay as they are."""
+        if self.connectivity_list.ndim != 2 or self.connectivity_list.shape[1] != 4:
+            return
+        for s in range(0, len(self.connectivity_list), _BLOCK):
+            ids, rows = pad_rows(self.connectivity_list[s:s + _BLOCK])
+            if ids.size:
+                self._writable_table()[s + ids] = rows
 
     def _ensure_ccw_orientation( self ) -> None:
-        """Ensure counter-clockwise orientation of every element.
+        """Turn clockwise elements, and warn once about elements at a pole.
 
-        For mixed-element meshes (4-column connectivity containing both real
-        quads and padded triangles) the flip permutation must be selected per
-        element: a triangle pads its 4th slot with a repeated vertex, and
-        applying the quad permutation ``[0, 3, 2, 1]`` to such a row would
-        scramble it (B4).
+        A triangle padded as ``[a, b, c, a]`` becomes ``[a, c, b, a]``; a quad
+        keeps its first corner and runs the other way.
         """
-        areas = self.signed_area()
-        cw_elements = np.where(areas < 0)[0]
-        if cw_elements.size == 0:
-            return
-
-        if self.connectivity_list.shape[1] == 3:
-            self.connectivity_list[cw_elements] = self.connectivity_list[
-                cw_elements
-            ][:, [0, 2, 1]]
-            return
-
-        # 4-column connectivity: classify each CW row before flipping.
-        tri_elems, _ = self._elem_type(cw_elements)
-        tri_set = set(tri_elems.tolist())
-        for elem_id in cw_elements:
-            row = self.connectivity_list[elem_id]
-            if elem_id in tri_set:
-                # Padded triangle: only the first 3 slots carry geometry,
-                # the 4th slot is a repeated pad. Flip in place and re-pad.
-                # Find the slot that holds the pad (any duplicate of another).
-                a, b, c, d = row.tolist()
-                # Identify the three distinct vertices (in row order, ignoring
-                # the duplicated one) and reverse them to flip CCW.
-                seen = []
-                for v in (a, b, c, d):
-                    if v not in seen:
-                        seen.append(v)
-                if len(seen) != 3:
-                    # Fallback: degenerate row, leave as-is.
-                    continue
-                v0, v1, v2 = seen
-                self.connectivity_list[elem_id] = np.array([v0, v2, v1, v0])
+        # In pieces, so the corner coordinates of a large mesh are never all in memory.
+        wide: list = []
+        cw_elements = np.concatenate([
+            s + np.flatnonzero(self._signed_area(np.arange(s, min(s + _BLOCK, self.n_elems)), wide) < 0)
+            for s in range(0, max(self.n_elems, 1), _BLOCK)])
+        if cw_elements.size:
+            table = self._writable_table()
+            rows = table[cw_elements]
+            if table.shape[1] == 3:
+                table[cw_elements] = rows[:, [0, 2, 1]]
             else:
-                self.connectivity_list[elem_id] = row[[0, 3, 2, 1]]
-    
+                turned = rows[:, [0, 3, 2, 1]]
+                tri = rows[:, 3] == rows[:, 0]
+                turned[tri] = rows[tri][:, [0, 2, 1, 0]]
+                table[cw_elements] = turned
+        self._find_pole_elements(np.concatenate(wide) if wide else np.empty(0, dtype=np.intp))
+        if self._pole_ids.size:
+            _date_line.warn_pole(self._pole_ids)
+
+    def _find_pole_elements(self, wide=None) -> np.ndarray:
+        """Ids of elements that enclose a pole or are wide and touch it, found once like ``_on_date_line``."""
+        if self.__dict__.get("_pole_ids") is None:
+            self._pole_ids = _date_line.pole_rows(self.points, self.connectivity_list, self._on_date_line, wide)
+        return self._pole_ids
+
+    def _on_globe(self) -> bool:
+        """True when elements cross the date line or lie at a pole."""
+        return self._on_date_line() or bool(self._find_pole_elements().size)
+
     def signed_area( self, elem_ids: Opt[Union[int, List[int], np.ndarray]] = None ) -> np.ndarray:
         """
         Calculate the signed area of elements (float64 shoelace formula).
 
-        Numeric contract (#217):
-            - **Signed:** positive for counter-clockwise (CCW) vertex order,
-              negative for clockwise; use ``abs(signed_area(...))`` for
-              unsigned area. The constructor runs ``_ensure_ccw_orientation``,
-              so a constructed mesh's areas are positive — the sign is
-              meaningful only for hand-built connectivity rows.
-            - **Includes the 1/2 factor** (true geometric area, not 2*area).
-            - **float64 summation:** for a *near*-degenerate (nearly collinear)
-              element the numpy shoelace sum returns a tiny non-zero float from
-              rounding, **not** exactly ``0.0``. Exactly ``0.0`` occurs only
-              when the terms cancel exactly (e.g. exactly-collinear,
-              exactly-representable coords). A caller using an exact
-              ``== 0.0`` zero-area test must account for this (prefer a
-              tolerance for robustness).
+        The area is positive for counter-clockwise vertex order and negative for
+        clockwise. The constructor turns clockwise elements, so negative values
+        occur only after an edit of the mesh. The factor 1/2 is included.
+
+        A nearly collinear element gives a tiny non-zero area from rounding, not
+        exactly ``0.0``. Use a tolerance to test for zero area.
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
@@ -530,21 +516,34 @@ class CHILmesh(CHILmeshPlotMixin):
             elem_ids = np.arange( self.n_elems )
         if np.isscalar( elem_ids ):
             elem_ids = np.array( [elem_ids] )
-        elem_ids = np.asarray(elem_ids, dtype=np.intp)
+        return self._signed_area(np.asarray(elem_ids, dtype=np.intp))
 
+    def _signed_area(self, elem_ids: np.ndarray, wide: Opt[list] = None) -> np.ndarray:
+        """``signed_area``; ids of elements wider than half the globe are appended to ``wide``."""
         if self.connectivity_list.shape[1] == 3:
-            # Pure triangular mesh — single vectorised path
-            verts = self.connectivity_list[elem_ids]          # (n, 3)
-            xy = self.points[verts, :2]                       # (n, 3, 2)
-            x, y = xy[:, :, 0], xy[:, :, 1]
-            return 0.5 * (
-                x[:, 0] * (y[:, 1] - y[:, 2])
-                + x[:, 1] * (y[:, 2] - y[:, 0])
-                + x[:, 2] * (y[:, 0] - y[:, 1])
-            )
+            # Pure triangular mesh. In blocks, so that the corners of a large mesh
+            # are not all held at once.
+            areas = np.empty(len(elem_ids))
+            px, py = self.points[:, 0], self.points[:, 1]
+            if len(elem_ids) > len(px):
+                px, py = px.copy(), py.copy()  # contiguous: faster to index
+            for i in range(0, len(elem_ids), _AREA_BLOCK):
+                a, b, c = self.connectivity_list[elem_ids[i:i + _AREA_BLOCK]].T
+                xa, xb, xc = px[a], px[b], px[c]
+                ya, yb, yc = py[a], py[b], py[c]
+                span = np.maximum(np.maximum(xa, xb), xc) - np.minimum(np.minimum(xa, xb), xc)
+                if (far := np.flatnonzero(span > _date_line.POLE_SPAN)).size:
+                    if wide is not None:
+                        wide.append(elem_ids[i + far])
+                    xa, xb, xc = self._corner_xy(np.column_stack([a, b, c]))[:, :, 0].T
+                areas[i:i + _AREA_BLOCK] = 0.5 * (
+                    xa * (yb - yc) + xb * (yc - ya) + xc * (ya - yb))
+            return areas
 
         # 4-column connectivity: separate padded triangles from quads
         rows = self.connectivity_list[elem_ids]               # (n, 4)
+        if wide is not None:
+            wide.append(elem_ids[_date_line.wide_rows(self.points, rows)])
         tri_mask = (
             (rows[:, 0] == rows[:, 1])
             | (rows[:, 1] == rows[:, 2])
@@ -557,7 +556,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
         if tri_mask.any():
             verts = rows[tri_mask, :3]
-            xy = self.points[verts, :2]
+            xy = self._corner_xy(verts)
             x, y = xy[:, :, 0], xy[:, :, 1]
             areas[tri_mask] = 0.5 * (
                 x[:, 0] * (y[:, 1] - y[:, 2])
@@ -568,7 +567,7 @@ class CHILmesh(CHILmeshPlotMixin):
         quad_mask = ~tri_mask
         if quad_mask.any():
             verts = rows[quad_mask]
-            xy = self.points[verts, :2]
+            xy = self._corner_xy(verts)
             x, y = xy[:, :, 0], xy[:, :, 1]
             areas[quad_mask] = 0.5 * (
                 x[:, 0] * (y[:, 1] - y[:, 3])
@@ -579,11 +578,34 @@ class CHILmesh(CHILmeshPlotMixin):
 
         return areas
     
+    def _on_date_line(self, sample=None) -> bool:
+        """True when elements of this mesh cross the date line; decided once, again with the spatial indices.
+
+        ``sample``: vertex-id rows of some elements that could, to decide without a search for them.
+        """
+        if self.__dict__.get("_date_line") is None:
+            self._date_line = bool(self.__dict__.get("_cut_at_date_line")) or _date_line.mesh_crosses(
+                self.points, self.connectivity_list, sample if np.shape(sample)[1:] in ((3,), (4,)) else None)
+        return self._date_line
+
+    def _corner_xy(self, rows: np.ndarray) -> np.ndarray:
+        """Plane corners of vertex-id rows; rows that cross the date line are unwrapped."""
+        return _date_line.corner_xy(self.points, rows, self._on_date_line)
+
+    def _refuse_date_line(self, what: str) -> None:
+        """Raise when an element crosses the date line or lies at a pole; ``what`` works on raw x and y."""
+        n = 0
+        if self._on_date_line():
+            x, y = self.points[:, 0], self.points[:, 1]
+            conn = live_connectivity(self.connectivity_list)
+            n = int(_date_line.crosses(x[conn], y[conn]).sum())
+        _date_line.refuse(what, n, 0 if n else self._find_pole_elements().size)
+
     def _elem_type( self, elem_ids: Opt[Union[int, List[int], np.ndarray]] = None 
                   ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Identify triangular and quadrilateral elements.
-        
+
         Parameters:
             elem_ids: Indices of elements to check.
                 If None, all elements are checked.
@@ -591,11 +613,8 @@ class CHILmesh(CHILmeshPlotMixin):
         Returns:
             Tuple of (tri_elems, quad_elems) arrays of element indices
         """
-        if elem_ids is None:
-            elem_ids = np.arange( self.n_elems )
-        
         # Convert to numpy array if not already
-        elem_ids = np.array( elem_ids )
+        elem_ids = np.arange( self.n_elems ) if elem_ids is None else np.array( elem_ids )
         
         if self.connectivity_list.shape[1] == 3:
             # All triangular elements
@@ -623,34 +642,6 @@ class CHILmesh(CHILmeshPlotMixin):
 
         return tri_elems, quad_elems
     
-    @staticmethod
-    def _edges_from_cpp(cpp: Any, elem_flat: np.ndarray, slot_flat: np.ndarray,
-                        v0: np.ndarray, v1: np.ndarray) -> Opt[Tuple[np.ndarray, np.ndarray]]:
-        """Edge table and per-(element, slot) edge ids from a ``CppMesh``.
-
-        Returns ``(edge2vert, inverse)`` in the exact form the NumPy path in
-        ``_build_adjacencies`` produces (canonical ``(min, max)`` rows,
-        first-encounter numbering), or ``None`` when the C++ tables do not
-        reproduce it, so the caller falls back to NumPy.
-        """
-        e2v = np.sort(np.asarray(cpp.edge2vert, dtype=np.int64), axis=1)
-        e2e = np.asarray(cpp.elem2edge)
-        n_edges = e2v.shape[0]
-        if n_edges == 0 or len(elem_flat) == 0 or e2e.ndim != 2:
-            return None
-        if slot_flat.max() >= e2e.shape[1] or elem_flat.max() >= e2e.shape[0]:
-            return None
-        inverse = e2e[elem_flat, slot_flat].astype(np.int64)
-        if inverse.min() < 0 or inverse.max() >= n_edges:
-            return None
-        if not (np.array_equal(e2v[inverse, 0], np.minimum(v0, v1))
-                and np.array_equal(e2v[inverse, 1], np.maximum(v0, v1))):
-            return None
-        run_max = np.maximum.accumulate(inverse)
-        if inverse[0] != 0 or run_max[-1] != n_edges - 1 or np.any(np.diff(run_max) > 1):
-            return None
-        return e2v, inverse
-
     def _build_adjacencies( self, validate: bool = True ) -> None:
         """Build adjacency lists for the mesh (vectorized)."""
         from .mesh_topology import EdgeMap
@@ -662,95 +653,115 @@ class CHILmesh(CHILmeshPlotMixin):
             self.type = "Quadrilateral"
         else:
             self.type = "Mixed-Element"
-            if self.connectivity_list.shape[1] == 4:
-                self.connectivity_list[tri_elems, 3] = self.connectivity_list[tri_elems, 0]
+        if len(tri_elems):
+            self._pad_triangles()  # one padding rule everywhere, also after an edit of the table by hand
 
         conn = self.connectivity_list
-        n_elems, n_cols = conn.shape[0], conn.shape[1]
         n_verts = self.n_verts
-
-        # Build flat (elem, slot) → (v0, v1) arrays in element-major, slot-minor order
-        # (same traversal order as the legacy Python loop) so first-encounter edge IDs
-        # remain consistent with the C++ backend.
-        v0 = conn.ravel(order='C').astype(np.int64)
-        v1 = np.roll(conn, -1, axis=1).ravel(order='C').astype(np.int64)
-        elem_flat = np.repeat(np.arange(n_elems, dtype=np.int64), n_cols)
-        slot_flat = np.tile(np.arange(n_cols, dtype=np.int64), n_elems)
-
-        valid = (v0 >= 0) & (v1 >= 0) & (v0 != v1)
-        v0 = v0[valid]; v1 = v1[valid]
-        elem_flat = elem_flat[valid]; slot_flat = slot_flat[valid]
-
-        cpp = getattr(self, "_cpp_init", None)
-        cpp_edges = self._edges_from_cpp(cpp, elem_flat, slot_flat, v0, v1) if cpp is not None else None
-        self._adjacency_backend = "cpp" if cpp_edges is not None else "python"
-        if cpp_edges is not None:
-            # C++ half-edge numbering is first-encounter, same as below (#301).
-            unique_edges, inverse = cpp_edges
-        else:
-            lo = np.minimum(v0, v1)
-            hi = np.maximum(v0, v1)
-            if n_verts > 0 and n_verts * n_verts < _ADJ_KEY_LIMIT and (
-                len(hi) == 0 or int(hi.max()) < n_verts
-            ):
-                # 1-D key lo*n+hi sorts like the lexicographic (lo, hi) pair (#336).
-                key = lo * n_verts + hi
-                u, first_occur, inverse_lex = np.unique(
-                    key, return_index=True, return_inverse=True
-                )
-                unique_lex = np.column_stack([u // n_verts, u % n_verts])
-            else:
-                edges_canon = np.column_stack([lo, hi])
-                unique_lex, first_occur, inverse_lex = np.unique(
-                    edges_canon, axis=0, return_index=True, return_inverse=True
-                )
-            inverse_lex = inverse_lex.reshape(-1)
-            # Restore first-encounter ordering so edge IDs match the C++ backend.
-            insert_order = np.argsort(first_occur, kind='stable')
-            unique_edges = unique_lex[insert_order]
-            lex_to_ins = np.empty(len(insert_order), dtype=np.int64)
-            lex_to_ins[insert_order] = np.arange(len(insert_order), dtype=np.int64)
-            inverse = lex_to_ins[inverse_lex]
-
-        n_edges = len(unique_edges)
-        self.n_edges = n_edges
-        edge2vert = unique_edges
-
-        elem2edge = np.full((n_elems, n_cols), -1, dtype=int)  # -1 = padded slot (#343)
-        elem2edge[elem_flat, slot_flat] = inverse
-
-        edge2elem = np.full((n_edges, 2), -1, dtype=int)
-        ord2 = np.argsort(inverse, kind='stable')
-        si = inverse[ord2]; se = elem_flat[ord2]
-        keep = np.ones(len(si), dtype=bool)
-        keep[1:] = ~((si[1:] == si[:-1]) & (se[1:] == se[:-1]))
-        si = si[keep]; se = se[keep]
-        new_grp = np.concatenate([[True], si[1:] != si[:-1]])
-        edge2elem[si, np.where(new_grp, 0, 1)] = se
-
-        edge_map = EdgeMap._from_edge2vert(unique_edges, n_verts)
-        vert2edge = CompactSetDict.from_pairs(
-            np.concatenate([unique_edges[:, 0], unique_edges[:, 1]]),
-            np.tile(np.arange(n_edges, dtype=np.int64), 2),
-            n_verts,
-        )
-
-        flat_v = conn.ravel().astype(np.int64)
-        flat_e2 = np.repeat(np.arange(n_elems, dtype=np.int64), n_cols)
-        ok = flat_v >= 0
-        vert2elem = CompactSetDict.from_pairs(flat_v[ok], flat_e2[ok], n_verts)
-
+        tables = self._cpp_tables(conn, n_verts)
+        self._adjacency_backend = "python" if tables is None else "cpp"
+        if tables is None:
+            tables = self._numpy_tables(conn, n_verts)
+        self.n_edges = len(tables["Edge2Vert"])
         self.adjacencies = {
             "Elem2Vert": conn,
-            "Edge2Vert": edge2vert,
-            "EdgeMap": edge_map,
-            "Elem2Edge": elem2edge,
-            "Vert2Edge": vert2edge,
-            "Vert2Elem": vert2elem,
-            "Edge2Elem": edge2elem,
+            "Edge2Vert": tables["Edge2Vert"],
+            "EdgeMap": EdgeMap._from_arrays(*tables["EdgeMap"]),
+            "Elem2Edge": tables["Elem2Edge"].astype(int, copy=False),  # -1 = padded slot (#343)
+            "Vert2Edge": CompactSetDict.from_arrays(*tables["Vert2Edge"]),
+            "Vert2Elem": CompactSetDict.from_arrays(*tables["Vert2Elem"]),
+            "Edge2Elem": tables["Edge2Elem"].astype(int, copy=False),
         }
         if validate:
             self._validate_adjacencies()
+
+    @staticmethod
+    def _cpp_tables(conn: np.ndarray, n_verts: int) -> Opt[Dict[str, Any]]:
+        """The tables of ``_numpy_tables`` from the C++ backend, or None.
+
+        None means that C++ is not the selected backend (``chilmesh.backend_info()``,
+        ``CHILMESH_BACKEND``), that the installed ``chilmesh_cpp`` has no
+        ``edge_tables``, or that a vertex id is not below ``n_verts``.
+        """
+        from . import backend_info
+        if backend_info()["selected"] != "cpp":
+            return None
+        from .backends import cpp_backend
+        return cpp_backend.edge_tables(conn, n_verts)
+
+    @staticmethod
+    def _numpy_tables(conn: np.ndarray, n_verts: int) -> Dict[str, Any]:
+        """Edge and vertex tables of ``conn``, with edges numbered as the sides first meet them.
+
+        Arrays are dropped early: they set the peak memory.
+        """
+        n_elems, n_cols = conn.shape
+        # Element sides in element-major, slot-minor order. A negative id or two
+        # equal ids is not a side.
+        v0 = smallest_int(conn.ravel())
+        v1 = smallest_int(np.roll(conn, -1, axis=1).ravel())
+        valid = (v0 >= 0) & (v1 >= 0) & (v0 != v1)
+        used = None if valid.all() else np.flatnonzero(valid)  # None: every slot is a side
+        if used is not None:
+            v0, v1 = v0[used], v1[used]
+        del valid
+        lo, hi = np.minimum(v0, v1), np.maximum(v0, v1)
+        del v0, v1
+        n_sides = len(lo)
+
+        # Sort the sides by (lo, hi); equal pairs are one edge and keep their order.
+        order = group_order(hi, n_verts)[1]
+        order = order[group_order(lo[order], n_verts)[1]]
+        starts = np.ones(n_sides, dtype=bool)
+        a = lo[order]
+        same = a[1:] == a[:-1]
+        a = hi[order]
+        same &= a[1:] == a[:-1]
+        np.logical_not(same, out=starts[1:])
+        del a, same
+        first = order[starts]  # first side of each edge
+        is_first = np.zeros(n_sides, dtype=bool)
+        is_first[first] = True
+        edge2vert = np.column_stack([lo[is_first], hi[is_first]]).astype(np.int64)
+        # The edges in (lo, hi) order, and the edge of each side.
+        edge_id = (np.cumsum(is_first) - 1)[first]
+        del is_first, first, lo, hi
+        n_edges = len(edge2vert)
+        inverse = np.empty(n_sides, dtype=int)
+        inverse[order] = np.repeat(edge_id, np.diff(np.append(np.flatnonzero(starts), n_sides)))
+        del order, starts, edge_id
+
+        if used is None:
+            elem2edge = inverse.reshape(n_elems, n_cols)
+        else:
+            elem2edge = np.full((n_elems, n_cols), -1, dtype=int)
+            elem2edge.ravel()[used] = inverse
+
+        # First element of each edge, then the last other one. A later write wins.
+        edge2elem = np.full((n_edges, 2), -1, dtype=int)
+        elem = smallest_int(np.arange(n_elems))
+        elem = np.repeat(elem, n_cols) if used is None else elem[used // n_cols]
+        edge2elem[inverse[::-1], 0] = elem[::-1]
+        other = np.flatnonzero(edge2elem[inverse, 0] != elem)
+        edge2elem[inverse[other], 1] = elem[other]
+        del inverse, elem, other, used
+
+        ptr, ids = group_order(edge2vert[:, 0], n_verts)
+        edge_map = ptr, smallest_int(edge2vert[ids, 1]), ids
+        ends = np.concatenate([smallest_int(edge2vert[:, 0]), smallest_int(edge2vert[:, 1])])
+        ptr, ids = group_order(ends, n_verts)
+        del ends
+        ids %= max(n_edges, 1)
+        vert2edge = ptr, ids
+        flat_v = conn.ravel()
+        if flat_v.min(initial=0) >= 0:
+            vert2elem = group_order(flat_v, n_verts, width=n_cols)
+        else:
+            place = np.flatnonzero(flat_v >= 0)
+            ptr, ids = group_order(flat_v[place], n_verts)
+            vert2elem = ptr, smallest_int(place[ids] // n_cols)
+        return {"Edge2Vert": edge2vert, "Elem2Edge": elem2edge, "Edge2Elem": edge2elem,
+                "EdgeMap": edge_map, "Vert2Edge": vert2edge, "Vert2Elem": vert2elem}
 
     def _validate_adjacencies(self) -> None:
         """
@@ -770,25 +781,37 @@ class CHILmesh(CHILmeshPlotMixin):
         v2m = self.adjacencies['Vert2Elem']
         edges_of, elems_of = row_reader(v2e), row_reader(v2m)
         e2v = self.adjacencies['Edge2Vert']
-        e2v_list = e2v.tolist()
 
         # Check: All vertices have entries
         assert len(v2e) == self.n_verts, f"Vert2Edge has {len(v2e)} entries, expected {self.n_verts}"
         assert len(v2m) == self.n_verts, f"Vert2Elem has {len(v2m)} entries, expected {self.n_verts}"
 
+        # Whole-array checks first. Only a table that fails, or rows that were read
+        # or edited as sets, need the row-by-row checks (and their exact messages).
+        edge_rows = elem_rows = range(self.n_verts)
+        if isinstance(v2e, CompactSetDict) and v2e.is_compact:
+            verts, edges = v2e.flat()
+            if not len(edges) or (edges.min() >= 0 and edges.max() < self.n_edges
+                                  and (e2v[edges] == verts[:, None]).any(axis=1).all()):
+                edge_rows = v2e.built_keys()
+        if isinstance(v2m, CompactSetDict) and v2m.is_compact:
+            _, elems = v2m.flat()
+            if not len(elems) or (elems.min() >= 0 and elems.max() < self.n_elems):
+                elem_rows = v2m.built_keys()
+
         # Check: Vert2Edge structure
-        for vert_id in range(self.n_verts):
+        for vert_id in edge_rows:
             assert vert_id in v2e, f"Vertex {vert_id} missing from Vert2Edge"
             row = edges_of(vert_id)
             assert isinstance(row, set), f"Vert2Edge[{vert_id}] is not a set"
             for edge_id in row:
                 assert 0 <= edge_id < self.n_edges, f"Invalid edge ID {edge_id} in Vert2Edge[{vert_id}]"
                 # Verify vertex is endpoint of edge
-                v1, v2 = e2v_list[edge_id]
+                v1, v2 = e2v[edge_id]
                 assert vert_id in [v1, v2], f"Vertex {vert_id} not endpoint of edge {edge_id}"
 
         # Check: Vert2Elem structure
-        for vert_id in range(self.n_verts):
+        for vert_id in elem_rows:
             assert vert_id in v2m, f"Vertex {vert_id} missing from Vert2Elem"
             row = elems_of(vert_id)
             assert isinstance(row, set), f"Vert2Elem[{vert_id}] is not a set"
@@ -894,14 +917,11 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Get all edges incident to a vertex.
 
-        Returns a set of edge IDs where the vertex appears as an endpoint.
-        For an isolated vertex (degree 0), returns empty set.
-
         Parameters:
             vert_id: Vertex index [0, n_verts)
 
         Returns:
-            Set of edge IDs incident to this vertex
+            Set of edge IDs; empty for an isolated vertex
 
         Raises:
             ValueError: If vert_id is out of range
@@ -913,7 +933,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Example:
             >>> edges = mesh.get_vertex_edges(5)
             >>> for edge_id in edges:
-            ...     v1, v2 = mesh.edge2vert(edge_id)
+            ...     v1, v2 = mesh.edge2vert(edge_id)[0]
         """
         if not 0 <= vert_id < self.n_verts:
             raise ValueError(f"Vertex {vert_id} out of range [0, {self.n_verts})")
@@ -923,14 +943,11 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Get all elements incident to a vertex.
 
-        Returns a set of element IDs that contain this vertex.
-        For an isolated vertex (degree 0), returns empty set.
-
         Parameters:
             vert_id: Vertex index [0, n_verts)
 
         Returns:
-            Set of element IDs incident to this vertex
+            Set of element IDs; empty for an isolated vertex
 
         Raises:
             ValueError: If vert_id is out of range
@@ -952,10 +969,9 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Return the edge IDs incident to ``vert_id`` in counterclockwise order.
 
-        Order is the geometric one in the XY plane: each incident edge is parameterised
-        by ``atan2(dy, dx)`` from ``vert_id`` to its other endpoint, then sorted ascending
-        (CCW from the positive x-axis). For a vertex with no incident edges this returns
-        an empty list. Stable across runs given the same mesh (ties broken by edge ID).
+        Edges are sorted ascending by ``atan2(dy, dx)`` from ``vert_id`` to the other
+        endpoint, in (-pi, pi], ties by edge ID. A vertex with no incident edges
+        gives an empty list.
 
         Parameters:
             vert_id: Vertex index [0, n_verts)
@@ -975,7 +991,7 @@ class CHILmesh(CHILmeshPlotMixin):
         Example:
             >>> # Walk neighbors of vertex 5 in CCW order
             >>> for edge_id in mesh.ccw_edges_around_vert(5):
-            ...     v0, v1 = mesh.edge2vert(edge_id)
+            ...     v0, v1 = mesh.edge2vert(edge_id)[0]
             ...     other = v1 if v0 == 5 else v0
         """
         if not 0 <= vert_id < self.n_verts:
@@ -994,33 +1010,26 @@ class CHILmesh(CHILmeshPlotMixin):
         endpoints = edge2vert[edge_ids]
         # Pick the "other" endpoint per edge in one vectorised step.
         other = np.where(endpoints[:, 0] == vert_id, endpoints[:, 1], endpoints[:, 0])
-        origin = self.points[vert_id, :2]
-        deltas = self.points[other, :2] - origin
+        ends = self._corner_xy(np.column_stack([np.full(len(other), vert_id), other]))
+        deltas = ends[:, 1] - ends[:, 0]
         angles = np.arctan2(deltas[:, 1], deltas[:, 0])
         order = np.lexsort((np.asarray(edge_ids), angles))
         return [int(edge_ids[i]) for i in order]
 
     def rebuild_adjacencies(self, rebuild_spatial_indices: bool = True) -> None:
-        """Force a full rebuild of the adjacency cache from current connectivity.
+        """Rebuild the adjacency tables from the current connectivity.
 
-        Use after a mid-sweep mutation of ``connectivity_list`` (or ``points``)
-        where the cached adjacency dicts (``Edge2Vert``, ``Edge2Elem``,
-        ``Vert2Edge``, ``Vert2Elem``, ``Elem2Edge``, ``EdgeMap``) are now stale.
-        This is the public, non-private alternative to constructing a fresh
-        ``CHILmesh(connectivity, points)`` and is the supported entry point for
-        downstream consumers that mutate topology between adjacency queries.
+        Call this after you change ``connectivity_list`` yourself: the cached
+        ``Edge2Vert``, ``Edge2Elem``, ``Vert2Edge``, ``Vert2Elem``,
+        ``Elem2Edge`` and ``EdgeMap`` are then stale.
 
         Parameters:
             rebuild_spatial_indices: When True (default), also rebuild the
                 vertex / centroid KD-trees, which become stale when ``points``
-                or ``connectivity_list`` change. Set False if only adjacency
-                metadata changed without geometry shifts.
+                or ``connectivity_list`` change.
 
-        Notes:
-            - Does NOT recompute layerization layers. If the topology
-              change altered the peel structure, also call ``_peel()``
-              or invalidate layers separately.
-            - Preserves ``grid_name``, ``type``, and other metadata.
+        Note:
+            Layers are not recomputed. Call :meth:`peel_layers` for that.
         """
         self._build_adjacencies()
         if rebuild_spatial_indices:
@@ -1042,13 +1051,34 @@ class CHILmesh(CHILmeshPlotMixin):
         """Build KD-trees for fast spatial queries on vertices and element centroids.
 
         Also drops the cached centroids and the reach structure used by
-        ``find_element`` so they are recomputed from the current mesh (#366).
+        ``find_element`` so they are recomputed from the current mesh.
         """
+        self._date_line = self._pole_ids = None  # decided anew for the current mesh
+        self._on_date_line()
         self._vertex_tree = cKDTree(self.points[:, :2])
         self._centroid_tree = cKDTree(self._get_centroids())
         self._centroids_cache = None      # `centroids` recomputes on next access
         self._reach_index = None          # built on the first find_element fallback query
         self._spatial_dirty = False
+        self._spatial_deferred = False
+
+    def _defer_spatial_indices(self) -> None:
+        """Let the first use build the KD-trees; refuse now what the build would refuse."""
+        if not np.isfinite(self.points[:, :2]).all():
+            raise ValueError("data must be finite, check for nan or inf values")
+        for name in ("_vertex_tree", "_centroid_tree"):
+            self.__dict__.pop(name, None)
+        self._centroids_cache = None
+        self._reach_index = None
+        self._spatial_dirty = False
+        self._spatial_deferred = True
+
+    def __getattr__(self, name: str) -> Any:
+        # Called only for a missing attribute: a deferred KD-tree is built on first use.
+        if name in ("_vertex_tree", "_centroid_tree") and self.__dict__.get("_spatial_deferred"):
+            self._build_spatial_indices()
+            return self.__dict__[name]
+        return object.__getattribute__(self, name)  # raises the original error, also one from inside a property
 
     def _live_centroids(self) -> tuple:
         """Centroid KD-tree without deleted elements, and its element ids (None = all)."""
@@ -1082,14 +1112,13 @@ class CHILmesh(CHILmeshPlotMixin):
     def _get_centroids(self) -> np.ndarray:
         """Compute element centroids (mean of vertex coordinates).
 
-        Vectorized over all elements. For padded triangles (``[v0,v1,v2,v0]``)
-        the repeated column is included in the mean — exactly matching the
-        prior per-element loop (bit-identical) — so layer / layerization behaviour
-        is unchanged.
+        For padded triangles (``[v0,v1,v2,v0]``) the repeated column counts in the mean.
         """
         n_cols = self.connectivity_list.shape[1]
-        verts = self.points[self.connectivity_list[:, :n_cols], :2]
-        return verts.mean(axis=1)
+        mean = self._corner_xy(self.connectivity_list[:, :n_cols]).mean(axis=1)
+        if _date_line.may_cross(self.points[:, 0]) and self._on_date_line():  # an unwrapped element can end up past the last longitude
+            mean[mean[:, 0] > self.points[:, 0].max(), 0] -= 360
+        return mean
 
     @property
     def centroids(self) -> np.ndarray:
@@ -1105,7 +1134,7 @@ class CHILmesh(CHILmeshPlotMixin):
         A triangle whose twice-signed-area is within ``1e-12`` of ``(longest
         edge)^2`` (a sliver, a zero-size row, or NaN coordinates) contains
         nothing. The test is relative, so it does not depend on the units of the
-        coordinates (#365).
+        coordinates.
         """
         e1x, e1y = v0[0] - v2[0], v0[1] - v2[1]
         e2x, e2y = v1[0] - v2[0], v1[1] - v2[1]
@@ -1124,7 +1153,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """Check if point is inside quad by checking two triangles.
 
         The quad is split along v0-v2. When v1 or v3 is a reflex corner that
-        diagonal lies outside the quad, so the split is along v1-v3 instead (#374).
+        diagonal lies outside the quad, so the split is along v1-v3 instead.
         """
         def side(a, b, p):
             return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
@@ -1140,6 +1169,10 @@ class CHILmesh(CHILmeshPlotMixin):
         """Check if point is inside element (handles tri and quad)."""
         elem = self.connectivity_list[elem_id]
         verts = self.points[elem, :2]
+        if verts[:, 0].max() - verts[:, 0].min() > _date_line.MIN_SPAN:
+            raw, verts = verts, self._corner_xy(elem)
+            if not np.array_equal(raw, verts):
+                point = min(_date_line.images(point), key=lambda p: abs(p[0] - verts[0, 0]))
         if elem.size == 3 or elem[3] == elem[0]:
             return self._point_in_triangle(point, verts[0], verts[1], verts[2])
         else:
@@ -1152,7 +1185,7 @@ class CHILmesh(CHILmeshPlotMixin):
         return self._point_in_element(point, elem_id)
 
     def _build_reach_index(self):
-        """Group elements by size for the exact fallback search of ``find_element`` (#365).
+        """Group elements by size for the exact fallback search of ``find_element``.
 
         The reach of an element is the largest distance from its stored centroid to
         one of its vertices; the centroid is a mean of the vertices, so every point
@@ -1163,7 +1196,11 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         data = self._centroid_tree.data
         verts = self.points[self.connectivity_list, :2]
-        reach = np.sqrt(((verts - data[:, None, :]) ** 2).sum(axis=2).max(axis=1))
+        delta = verts - data[:, None, :]
+        if getattr(self, "_date_line", False):
+            rows = _date_line.crosses(verts[:, :, 0], verts[:, :, 1])
+            delta[rows, :, 0] -= 360 * np.round(delta[rows, :, 0] / 360)
+        reach = np.sqrt((delta ** 2).sum(axis=2).max(axis=1))
         live = np.flatnonzero(reach > 0)
         levels = []
         if live.size:
@@ -1199,6 +1236,13 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         self._ensure_spatial_indices()
         point = np.asarray(point)
+        for p in _date_line.images(point) if getattr(self, "_date_line", False) else [point]:
+            if (e := self._find_element_near(p)) >= 0:
+                return e
+        return -1
+
+    def _find_element_near(self, point: np.ndarray) -> int:
+        """The two passes of ``find_element`` for one copy of the point."""
         n = self._centroid_tree.n
         k = min(_FIND_ELEMENT_K, n)
         _, cand = self._centroid_tree.query(point, k=k)
@@ -1245,8 +1289,23 @@ class CHILmesh(CHILmeshPlotMixin):
         self._ensure_spatial_indices()
         point = np.asarray(point)
         tree, ids = self._live_centroids()
-        elem_ids = np.array(tree.query_ball_point(point, radius), dtype=int)
+        if getattr(self, "_date_line", False):
+            elem_ids = np.unique(np.concatenate(
+                [np.array(tree.query_ball_point(p, radius), dtype=int) for p in _date_line.images(point)]))
+        else:
+            elem_ids = np.array(tree.query_ball_point(point, radius), dtype=int)
         return elem_ids if ids is None else ids[elem_ids]
+
+    def _nearest(self, tree: cKDTree, point: np.ndarray, k: int):
+        """Ids of the ``k`` nearest tree points; the distance runs across the date line when the mesh does."""
+        if not getattr(self, "_date_line", False):
+            return tree.query(point, k=k)[1]
+        found = [tree.query(p, k=k) for p in _date_line.images(point)]
+        d = np.concatenate([np.atleast_1d(f[0]) for f in found])
+        ids = np.concatenate([np.atleast_1d(f[1]) for f in found])
+        ids = ids[np.argsort(d, kind="stable")]
+        ids = ids[np.sort(np.unique(ids, return_index=True)[1])][:k]
+        return ids if k > 1 else int(ids[0])
 
     def nearest_vertices(self, point: np.ndarray, k: int = 1) -> np.ndarray:
         """
@@ -1267,7 +1326,7 @@ class CHILmesh(CHILmeshPlotMixin):
         if k <= 0:
             return np.array([], dtype=int)
         self._ensure_spatial_indices()
-        _, vert_ids = self._vertex_tree.query(point, k=k)
+        vert_ids = self._nearest(self._vertex_tree, point, k)
         if k == 1:
             return np.array([vert_ids], dtype=int)
         return np.array(vert_ids, dtype=int)
@@ -1294,12 +1353,12 @@ class CHILmesh(CHILmeshPlotMixin):
         k = min(k, tree.n)
         if k <= 0:
             return np.array([], dtype=int)
-        _, elem_ids = tree.query(point, k=k)
+        elem_ids = self._nearest(tree, point, k)
         elem_ids = np.atleast_1d(np.asarray(elem_ids, dtype=int))
         return elem_ids if ids is None else ids[elem_ids]
 
     def _resolve_seed_nodes(self, seed_boundary_kinds: Opt[List[str]], seed_ibtypes: Opt[List[int]]) -> Opt[np.ndarray]:
-        """Return the union of node arrays from boundary segments matching the filter (#129).
+        """Return the union of node arrays from boundary segments matching the filter.
 
         Falls back to ``None`` (use all boundary edges) with a warning when
         ``boundary_segments`` is empty. Raises ``ValueError`` when segments exist but
@@ -1331,77 +1390,58 @@ class CHILmesh(CHILmeshPlotMixin):
             )
         return np.unique(np.concatenate([seg["nodes"] for seg in matching]))
 
-    def _cpp_full_init(self) -> Any:
-        """Build the C++ half-edge mesh (adjacency + peel) when C++ is selected.
+    def _edges_by_vertex(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Offsets and edge ids by vertex; a last row holds ends that are no vertex (-1)."""
+        n = len(self.points)
+        ends = self.adjacencies["Edge2Vert"].ravel()
+        ptr, ids = group_order(np.where(ends < 0, n, ends), n + 1)
+        ids //= 2
+        return ptr, ids
 
-        Returns the ``CppMesh`` from ``chilmesh_cpp.full_init``, or ``None``
-        when C++ is not the selected backend (``chilmesh.backend_info()``,
-        ``CHILMESH_BACKEND``) or the mesh is outside what the half-edge build
-        accepts. The C++ build assumes a valid 2-manifold: in-range vertex
-        ids, no repeated vertex inside an element, at most two elements per
-        edge. Anything else stays on the Python path.
+    def _elem2edge_for_peel(self) -> Opt[np.ndarray]:
+        """``Elem2Edge`` when it lists every edge under the elements of ``Edge2Elem``, else None.
+
+        A caller can replace the tables. The peel finds the next frontier through this
+        one, so a table that misses an edge would lose a part of a layer.
         """
-        if not self.n_elems or not self.n_verts:
+        elem2edge = self.adjacencies.get("Elem2Edge")
+        if self._vert_edges is not None:
+            return elem2edge  # just built
+        edge2elem = self.adjacencies["Edge2Elem"]
+        n_edges = len(edge2elem)
+        if elem2edge is None or elem2edge.shape != self.connectivity_list.shape or not n_edges:
             return None
-        from . import backend_info
-        if backend_info()["selected"] != "cpp":
+        if elem2edge.max(initial=-1) >= n_edges or edge2elem[:, 0].min() < 0 or edge2elem.max() >= len(elem2edge):
             return None
-        from .backends import cpp_backend
-
-        conn = np.array(self.connectivity_list, dtype=np.int32)
-        if conn.ndim != 2 or conn.shape[1] not in (3, 4):
-            return None
-        if conn.shape[1] == 4:
-            tri_elems, _ = self._elem_type()
-            conn[tri_elems, 3] = -1  # C++ marks a triangle row with -1 padding
-        if conn[:, :3].min() < 0 or conn.max() >= self.n_verts:
-            return None
-        srt = np.sort(conn, axis=1)
-        if np.any((srt[:, 1:] == srt[:, :-1]) & (srt[:, 1:] >= 0)):
-            return None
-        # Edge use count from 1-D int64 keys: a key seen 3+ times is non-manifold.
-        v0 = conn.astype(np.int64)
-        v1 = np.roll(v0, -1, axis=1)
-        if conn.shape[1] == 4:
-            pad = v0[:, 3] < 0
-            v1[pad, 2] = v0[pad, 0]  # triangle row closes on slot 2
-        ok = (v0 >= 0) & (v1 >= 0)
-        lo = np.minimum(v0, v1)[ok]
-        hi = np.maximum(v0, v1)[ok]
-        keys = np.sort(lo * self.n_verts + hi)
-        if keys.size > 2 and np.any(keys[2:] == keys[:-2]):
-            return None
-        return cpp_backend.full_init(self.points, conn)
+        for k in (0, 1):
+            edges = np.flatnonzero(edge2elem[:, k] >= 0)
+            if not (elem2edge[edge2elem[edges, k]] == edges[:, None]).any(axis=1).all():
+                return None
+        return elem2edge
 
     def _peel_cpp(self) -> bool:
         """Run the layer peel on the C++ backend when it is selected.
 
-        Returns ``True`` when ``self.layers`` and ``self.n_layers`` were filled
-        from ``chilmesh_cpp.full_init`` (reusing the mesh built during
-        ``_initialize_mesh`` when present). Returns ``False`` (caller runs the
-        Python peel) when ``_cpp_full_init`` declines, or when the C++ edge
-        numbering differs from ``self.adjacencies["Edge2Vert"]``, so
-        ``bEdgeIDs`` always index the Python edge table. Layer arrays are
-        sorted int64, the same form the Python peel produces.
+        Returns ``True`` when ``self.layers`` and ``self.n_layers`` were filled, with the
+        layers the Python peel gives (sorted int64 arrays). Returns ``False`` (caller runs
+        the Python peel) when C++ is not selected, when the installed ``chilmesh_cpp`` has
+        no ``peel_tables``, or when a caller replaced the adjacency tables with ones that
+        do not fit together.
         """
         self._peel_backend = "python"
-        if "Edge2Vert" not in self.adjacencies:
+        from . import backend_info
+        if "Edge2Vert" not in self.adjacencies or backend_info()["selected"] != "cpp":
             return False
-        cpp = getattr(self, "_cpp_init", None)
-        if cpp is None:
-            cpp = self._cpp_full_init()
-        if cpp is None:
+        elem2edge = self._elem2edge_for_peel()
+        if elem2edge is None:
             return False
-
-        py_e2v = self.adjacencies["Edge2Vert"]
-        cpp_e2v = np.sort(np.asarray(cpp.edge2vert, dtype=np.int64), axis=1)
-        if cpp_e2v.shape != py_e2v.shape or not np.array_equal(cpp_e2v, py_e2v):
+        from .backends import cpp_backend
+        ptr, ids = self._vert_edges or self._edges_by_vertex()
+        layers = cpp_backend.peel_tables(
+            self.connectivity_list, self.adjacencies["Edge2Vert"], elem2edge,
+            self.adjacencies["Edge2Elem"], ptr[:len(self.points) + 1], ids[:ptr[len(self.points)]])
+        if layers is None:
             return False
-
-        layers = {"OE": [], "IE": [], "OV": [], "IV": [], "bEdgeIDs": []}
-        for layer in cpp.layers:
-            for key in layers:
-                layers[key].append(np.sort(np.asarray(layer[key], dtype=np.int64)))
         self.layers = layers
         self.n_layers = len(layers["OE"])
         self._peel_backend = "cpp"
@@ -1410,14 +1450,11 @@ class CHILmesh(CHILmeshPlotMixin):
     def _peel(self, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None,
               *, _progress=None, _tick=None) -> None:
         """
-        Peel the mesh by iteratively peeling concentric layers inward.
+        Peel the mesh into concentric layers, from the boundary inward.
 
-        Peels the mesh into concentric layers (``OE``/``IE``/``OV``/``IV``).
-        This approximates but is distinct from the geometric medial axis and
-        from a topological skeleton (see issue #221).
-
-        Faithful Python port of the MATLAB ``meshLayers`` function.  Each
-        iteration of layer ``iL`` produces:
+        The layers approximate but are not the geometric medial axis or a
+        topological skeleton. Python port of the MATLAB ``meshLayers``
+        function. Each iteration of layer ``iL`` produces:
 
         - ``OV[iL]``: outer ring of vertices bounding the layer's outer side.
         - ``OE[iL]``: elements adjacent to the boundary edges of ``OV[iL]``.
@@ -1436,10 +1473,10 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             seed_boundary_kinds: When not None, layer-0 seeds only from edges whose
                 both vertices belong to boundary segments with matching ``kind``.
-                ``None`` uses all boundary edges (default, MATLAB-parity). (#129)
+                ``None`` uses all boundary edges (default, MATLAB-parity).
             seed_ibtypes: When not None, layer-0 seeds only from edges whose both
                 vertices belong to segments with matching IBTYPE. Combined with
-                ``seed_boundary_kinds`` via intersection. (#129)
+                ``seed_boundary_kinds`` via intersection.
         """
         if _tick is None:
             # Private progress line (spec 008 FR-8..FR-14): re-enter once with a tick callback.
@@ -1455,12 +1492,20 @@ class CHILmesh(CHILmeshPlotMixin):
         elif self._peel_cpp():
             return
 
-        edge2vert_work = self.adjacencies["Edge2Vert"].copy()
-        edge2elem_work = self.adjacencies["Edge2Elem"].copy()
-        # Boolean lookup tables replace np.isin (#337). The extra last slot is
-        # always False so the -1 sentinel (last index) reads False.
-        vert_flag = np.zeros(len(self.points) + 1, dtype=bool)
-        elem_flag = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
+        edge2vert = self.adjacencies["Edge2Vert"]
+        edge2elem = self.adjacencies["Edge2Elem"]
+        elem2edge = self._elem2edge_for_peel()
+        # Each layer reads only the rows next to its frontier, so the cost of the
+        # whole peel follows the mesh size, not layers x mesh size. take() reads rows
+        # faster than an index array does.
+        n_edges = len(edge2vert)
+        first_edge, order = self._vert_edges or self._edges_by_vertex()
+        # The extra last slot reads -1, which marks "no element", as consumed.
+        consumed = np.zeros(len(self.connectivity_list) + 1, dtype=bool)
+        consumed[-1] = True
+        vert_consumed = np.zeros(len(self.points) + 1, dtype=bool)
+        vert_consumed[-1] = True
+        is_ov = np.zeros(len(self.points) + 1, dtype=bool)
 
         iL = 0
         # Defensive termination guard (#203): a valid mesh cannot have more
@@ -1468,95 +1513,79 @@ class CHILmesh(CHILmeshPlotMixin):
         # working set is not shrinking (malformed/non-manifold adjacency) — fail
         # loudly instead of spinning forever (the #155 hang class).
         max_layers = len(self.connectivity_list) + 1
-        while np.any(edge2elem_work >= 0):
+        # Step 1 of layer 0: boundary edges
+        iLbEdgeIDs = np.where(edge2elem[:, 1] == -1)[0] if (edge2elem >= 0).any() else np.empty(0, dtype=int)
+        if seed_nodes is not None and len(iLbEdgeIDs) > 0:
+            ev = edge2vert[iLbEdgeIDs]  # (n, 2)
+            mask = np.isin(ev[:, 0], seed_nodes) & np.isin(ev[:, 1], seed_nodes)
+            iLbEdgeIDs = iLbEdgeIDs[mask]
+            if len(iLbEdgeIDs) == 0:
+                raise ValueError(
+                    "seed_boundary_kinds/seed_ibtypes matched segments but no "
+                    "boundary edges have both vertices in the seed node set. "
+                    "Check that segment nodes lie on actual boundary edges."
+                )
+        while len(iLbEdgeIDs) > 0:
             if iL > max_layers:
                 raise RuntimeError(
                     f"_peel did not converge: exceeded max layer count "
                     f"({max_layers}). The layer peel is not shrinking the active "
                     f"element set, indicating a malformed or non-manifold mesh."
                 )
-            # Step 1: boundary edges
-            if iL == 0:
-                iLbEdgeIDs = np.where(self.adjacencies["Edge2Elem"][:, 1] == -1)[0]
-                if seed_nodes is not None and len(iLbEdgeIDs) > 0:
-                    ev = self.adjacencies["Edge2Vert"][iLbEdgeIDs]  # (n, 2)
-                    mask = np.isin(ev[:, 0], seed_nodes) & np.isin(ev[:, 1], seed_nodes)
-                    iLbEdgeIDs = iLbEdgeIDs[mask]
-                    if len(iLbEdgeIDs) == 0:
-                        raise ValueError(
-                            "seed_boundary_kinds/seed_ibtypes matched segments but no "
-                            "boundary edges have both vertices in the seed node set. "
-                            "Check that segment nodes lie on actual boundary edges."
-                        )
-            else:
-                active_count = np.sum(edge2elem_work >= 0, axis=1)
-                iLbEdgeIDs = np.where(active_count == 1)[0]
-
-            if len(iLbEdgeIDs) == 0:
-                break
-
-            # Step 2: OV = unique vertices on boundary edges (from working copy)
-            ov_raw = edge2vert_work[iLbEdgeIDs].ravel()
-            iLOV = np.unique(ov_raw[ov_raw >= 0]).astype(int)
+            # Step 2: OV = vertices on boundary edges that no earlier layer took
+            ov_raw = edge2vert.take(iLbEdgeIDs, axis=0).ravel()
+            iLOV = _sorted_unique(ov_raw[~vert_consumed[ov_raw]])
             self.layers["OV"].append(iLOV)
             self.layers["bEdgeIDs"].append(iLbEdgeIDs)
 
-            # Step 3: OE = active elements adjacent to those boundary edges
-            oe_raw = edge2elem_work[iLbEdgeIDs].ravel()
-            iLOE = np.unique(oe_raw[oe_raw >= 0]).astype(int)
+            # Steps 3 and 4: OE = active elements adjacent to those boundary edges
+            oe_raw = edge2elem.take(iLbEdgeIDs, axis=0).ravel()
+            iLOE = _sorted_unique(oe_raw[~consumed[oe_raw]])
             self.layers["OE"].append(iLOE)
+            consumed[iLOE] = True
 
-            # Step 4: consume OE from edge2elem_work
-            if len(iLOE) > 0:
-                elem_flag[iLOE] = True
-                edge2elem_work[elem_flag[edge2elem_work]] = -1
-                elem_flag[iLOE] = False
-
-            # Step 5: find edges touching ANY OV vertex (broader than just boundary edges)
-            vert_flag[iLOV] = True
-            ov_edge_mask = vert_flag[edge2vert_work].any(axis=1)
-            ov_edge_indices = np.where(ov_edge_mask)[0]
-
-            # Step 6: IE = active elements adjacent to those edges
-            if len(ov_edge_indices) > 0:
-                ie_raw = edge2elem_work[ov_edge_indices].ravel()
-                iLIE = np.unique(ie_raw[ie_raw >= 0]).astype(int)
-            else:
-                iLIE = np.empty(0, dtype=int)
+            # Steps 5 to 7: IE = active elements adjacent to ANY edge that touches
+            # an OV vertex (broader than just boundary edges)
+            start = first_edge[iLOV]
+            count = first_edge[iLOV + 1] - start
+            shift = np.repeat(start - (np.cumsum(count) - count), count)
+            ie_raw = edge2elem.take(order[shift + np.arange(len(shift))], axis=0).ravel()
+            iLIE = _sorted_unique(ie_raw[~consumed[ie_raw]])
             self.layers["IE"].append(iLIE)
-
-            # Step 7: consume OV vertices and IE elements
-            if len(iLOV) > 0:
-                edge2vert_work[vert_flag[edge2vert_work]] = -1
-            vert_flag[iLOV] = False
-            if len(iLIE) > 0:
-                elem_flag[iLIE] = True
-                edge2elem_work[elem_flag[edge2elem_work]] = -1
-                elem_flag[iLIE] = False
+            consumed[iLIE] = True
+            vert_consumed[iLOV] = True
 
             # Step 8: IV = vertices of (OE ∪ IE) connectivity, minus OV
-            if len(iLOE) > 0 or len(iLIE) > 0:
-                layer_elems = np.concatenate((iLOE, iLIE))
-                lv = self.connectivity_list[layer_elems].ravel()
-                lv = lv[lv >= 0]
-                iLIV = np.setdiff1d(np.unique(lv), iLOV).astype(int)
-            else:
-                iLIV = np.empty(0, dtype=int)
+            layer_elems = np.concatenate((iLOE, iLIE))
+            lv = _sorted_unique(self.connectivity_list.take(layer_elems, axis=0))
+            is_ov[iLOV] = True
+            iLIV = lv[(lv >= 0) & ~is_ov[lv]]
+            is_ov[iLOV] = False
             self.layers["IV"].append(iLIV)
 
             iL += 1
             _tick()
 
+            # Step 1 of the next layer: edges with one active element left. Only
+            # edges of consumed elements can have become one, except after layer 0,
+            # when a seed filter can leave boundary edges behind.
+            if elem2edge is None or (iL == 1 and seed_nodes is not None):
+                near = np.arange(n_edges)
+            else:
+                near = elem2edge.take(layer_elems, axis=0).ravel()
+                near = near[near >= 0]
+            beside = edge2elem.take(near, axis=0)
+            # -1 reads as consumed, so the flags differ when one element is left.
+            iLbEdgeIDs = _sorted_unique(near[consumed[beside[:, 0]] != consumed[beside[:, 1]]])
+
         self.n_layers = iL
 
     def peel_layers(self, seed_boundary_kinds: Opt[List[str]] = None, seed_ibtypes: Opt[List[int]] = None,
                     *, _progress=None) -> dict:
-        """Recompute the mesh's onion-peel layer decomposition (public entry).
+        """Recompute the layers from the boundary inward.
 
-        Iteratively peels boundary elements inward, recording each ring as a
-        layer (a discrete level set of the graph-distance-to-boundary). This is
-        the canonical public verb for the layer peel; the medial-axis
-        ``skeletonize`` name is reserved for a distinct future operation.
+        ``seed_boundary_kinds`` and ``seed_ibtypes`` limit the boundary edges
+        that start layer 0, as in the constructor.
 
         Returns
         -------
@@ -1576,7 +1605,9 @@ class CHILmesh(CHILmeshPlotMixin):
 
         Returns:
             Dictionary with outer elements (OE), inner elements (IE),
-            outer vertices (OV), and inner vertices (IV) of the layer
+            outer vertices (OV), inner vertices (IV) and boundary edges
+            (bEdgeIDs) of the layer. OV and IV are sorted by id, not in order
+            around the ring; see :meth:`paths_on_outer_vertices` for that.
         """
         if self.n_layers == 0:
             raise RuntimeError(
@@ -1596,17 +1627,15 @@ class CHILmesh(CHILmeshPlotMixin):
     def paths_on_outer_vertices(self, layer_idx: int) -> List[np.ndarray]:
         """Ordered vertex paths along the outer boundary of a layer.
 
-        Thin wrapper around :func:`chilmesh.layer_paths.paths_on_outer_vertices`.
-        Returns the layer's outer-vertex subgraph as a sequence of closed
-        walks covering every boundary edge, with junction-aware ordering
-        used by downstream layer-based heuristics (Tri2Quad, etc.).
+        Calls :func:`chilmesh.layer_paths.paths_on_outer_vertices`, which
+        describes the closed walks it returns.
         """
         from .layer_paths import paths_on_outer_vertices
         return paths_on_outer_vertices(self, layer_idx)
 
     def element_quality( self, metric: str = "aspect_ratio", elem_ids: Opt[Union[int, List[int], np.ndarray]] = None ) -> np.ndarray:
         """
-        Compute element quality metric for elements in the mesh.
+        Compute a quality metric per element.
 
         Supported metrics:
             aspect_ratio (default): 2 * inradius / circumradius, range [0, 1].
@@ -1618,7 +1647,7 @@ class CHILmesh(CHILmeshPlotMixin):
         A quad is scored on all four vertices, as ``chilmesh.element_quality``
         does: ``aspect_ratio`` is the lower value of triangles (v0, v1, v2) and
         (v0, v2, v3); the angle metrics use the four corner angles, each in
-        [0, pi]. Before 2.0.0 a quad was scored as the triangle (v0, v1, v2). (#344)
+        [0, pi].
 
         Parameters:
             metric: Quality metric to compute. One of 'aspect_ratio', 'min_angle', 'max_angle'.
@@ -1626,8 +1655,10 @@ class CHILmesh(CHILmeshPlotMixin):
                 If None, all elements are evaluated.
 
         Returns:
-            Array of quality values, one per element. The value of a deleted
-            element (a row of -1) has no meaning; leave it out with ``elem_ids``.
+            Array of quality values, one per element. An element that crosses
+            itself, is inverted (after an edit of the points), has no area or
+            repeats a corner gets 0 in every metric; so does a deleted element
+            (a row of -1). A valid concave quad keeps its value.
 
         Raises:
             ValueError: If metric is unknown.
@@ -1646,16 +1677,32 @@ class CHILmesh(CHILmeshPlotMixin):
         elem_ids = np.asarray(elem_ids, dtype=int)
 
         rows = self.connectivity_list[elem_ids]
-        out = self._tri_quality(rows[:, :3], metric)
+        xy = self._corner_xy(rows)
+        out = self._tri_quality(xy[:, :3], metric)
+        broken = broken_corners(xy[:, :3])
         if rows.shape[1] == 4:
             quad = ~self._padded_tri_mask(rows)
             if quad.any():
-                q = rows[quad]
+                q = xy[quad]
+                broken[quad] = broken_corners(q)
                 if metric == "aspect_ratio":
                     out[quad] = np.minimum(out[quad], self._tri_quality(q[:, [0, 2, 3]], metric))
                 else:
-                    ang = np.radians(self._corner_angles(self.points[q, :2]))
+                    ang = np.radians(self._corner_angles(q))
                     out[quad] = ang.min(axis=1) if metric == "min_angle" else ang.max(axis=1)
+        out[broken] = 0.0
+        return out
+
+    def _broken_elements(self, elem_ids: np.ndarray) -> np.ndarray:
+        """True for elements that cross themselves, are inverted, have no area or repeat a corner."""
+        out = np.zeros(len(elem_ids), dtype=bool)
+        for s in range(0, len(elem_ids), _BLOCK):
+            rows = self.connectivity_list[elem_ids[s:s + _BLOCK]]
+            xy = self._corner_xy(rows)
+            part = broken_corners(xy[:, :3])
+            if rows.shape[1] == 4 and (quad := ~self._padded_tri_mask(rows)).any():
+                part[quad] = broken_corners(xy[quad])
+            out[s:s + _BLOCK] = part
         return out
 
     @staticmethod
@@ -1670,11 +1717,10 @@ class CHILmesh(CHILmeshPlotMixin):
             | (rows[:, 1] == rows[:, 3])
         )
 
-    def _tri_quality(self, tri: np.ndarray, metric: str) -> np.ndarray:
-        """``element_quality`` metric for vertex-id triples ``tri`` of shape (n, 3)."""
-        v0 = self.points[tri[:, 0], :2]
-        v1 = self.points[tri[:, 1], :2]
-        v2 = self.points[tri[:, 2], :2]
+    @staticmethod
+    def _tri_quality(xy: np.ndarray, metric: str) -> np.ndarray:
+        """``element_quality`` metric for triangle corners ``xy`` of shape (n, 3, 2)."""
+        v0, v1, v2 = xy[:, 0], xy[:, 1], xy[:, 2]
         a = v1 - v0
         b = v2 - v1
         c = v0 - v2
@@ -1686,7 +1732,7 @@ class CHILmesh(CHILmeshPlotMixin):
         lb = np.sqrt(_dot(b, b))
         lc = np.sqrt(_dot(c, c))
         if metric == "aspect_ratio":
-            qualities = np.zeros(len(tri))
+            qualities = np.zeros(len(xy))
             s = (la + lb + lc) / 2
             d2 = v2 - v0
             area = np.abs(a[:, 0] * d2[:, 1] - a[:, 1] * d2[:, 0]) / 2
@@ -1708,18 +1754,20 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def elem_quality(self, elem_ids=None, quality_type='skew', *, _progress=None, _tick=None) -> Tuple[np.ndarray, np.ndarray, dict]:
         """
-        Calculate the quality of mesh elements.
+        Calculate the angular skewness quality of elements: 1 when every angle is
+        ideal (60 degrees in a triangle, 90 in a quad), 0 when degenerate.
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
                 If None, all elements are evaluated.
             quality_type: Type of quality metric to use.
-                'skew', 'skewness', 'angular skewness': Measures deviation from ideal angles
+                'skew', 'skewness' and 'angular skewness' are the same metric.
 
         Returns:
             Tuple of (Quality, Angles, stats) where:
-            - Quality: Array of quality measurements for each element
-            - Angles: Array of interior angles for each element
+            - Quality: One value per element; 0 for one that crosses itself, is
+              inverted, has no area or repeats a corner
+            - Angles: Interior angles in degrees, see :meth:`interior_angles`
             - stats: Dict with mean, median, min, max, std
         """
         if elem_ids is None:
@@ -1775,6 +1823,7 @@ class CHILmesh(CHILmeshPlotMixin):
             quality[tri_sum_mask] = 0
             quad_sum_mask = quad_mask & (np.sum(angles, axis=1) <= 359.99)
             quality[quad_sum_mask] = 0
+            quality[self._broken_elements(elem_ids)] = 0
 
         else:
             raise ValueError(f"Unknown quality type: {quality_type}")
@@ -1793,9 +1842,8 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Load a mesh from a Gmsh ASCII .msh file.
 
-        Supports both format 2.2 and 4.1. Parses nodes and elements, supporting
-        triangular and quadrilateral elements only. Mixed-element meshes use
-        the padded-triangle convention in a 4-column array.
+        Reads format 2.2 and 4.1, triangles and quads only. In a mixed mesh
+        triangles are padded to 4 columns.
 
         Parameters:
             full_file_name: Path to the .msh file
@@ -1824,8 +1872,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Export the current mesh to Gmsh ASCII .msh format.
 
-        Supports format versions 2.2 and 4.1. Triangles in mixed-element meshes
-        (padded convention) are written as 3-node triangles; quads as 4-node quads.
+        Padded triangles of a mixed mesh are written as 3-node triangles.
 
         Parameters:
             filename: Path to save the file
@@ -1834,6 +1881,10 @@ class CHILmesh(CHILmeshPlotMixin):
 
         Returns:
             ``True`` on success.
+
+        The third coordinate is the depth, ``points[:, 2]``, positive down and
+        written without a sign change. Gmsh draws z upward, so deep water shows
+        as a hill.
 
         Raises:
             ValueError: If version is not "2.2" or "4.1".
@@ -1858,6 +1909,10 @@ class CHILmesh(CHILmeshPlotMixin):
         ``boundaries`` is true, the open-boundary block (``NOPE``, ``NETA``,
         one node list per segment) and the land-boundary block (``NBOU``,
         ``NVEL``, per segment ``n flag`` with flag 0 = land, 1 = island).
+
+        Islands: a closed island ring (flag 1, first node repeated at the end,
+        as in fort.14) is written without the repeated node, as the SCHISM
+        manual asks. :meth:`read_from_gr3` closes it again.
 
         Depth: SCHISM depth is positive below the datum, the same sign as the
         ADCIRC fort.14 ``DP`` column (SCHISM manual, hgrid.gr3). ``points[:, 2]``
@@ -1888,10 +1943,13 @@ class CHILmesh(CHILmeshPlotMixin):
             gr3_flag}``) and ``dropped`` (list of ``{segment, ibtype, what,
             reason}``). Also stored as ``self.last_gr3_report``.
 
+        Raises:
+            ValueError: a coordinate or depth is NaN or infinite. No file is
+                written.
+
         Note:
-            The boundary block was checked only by CHILmesh's own reader round
-            trip, not by SCHISM; no SCHISM reader is installed in the
-            development environment.
+            The boundary block was checked by a round trip through CHILmesh's
+            own reader, not by SCHISM.
 
         Example:
             >>> import os, tempfile
@@ -1903,8 +1961,6 @@ class CHILmesh(CHILmeshPlotMixin):
             (False, True)
             >>> CHILmesh.read_from_gr3(p).n_elems == mesh.n_elems
             True
-
-        Tested by: tests/test_gr3_io.py.
         """
         from . import gr3_io
 
@@ -1920,13 +1976,67 @@ class CHILmesh(CHILmeshPlotMixin):
         Non-sequential node and element ids are mapped to positions and kept
         as ``source_node_ids`` / ``source_element_ids``. The boundary block is
         optional: open segments read as kind ``"open"``, land segments as kind
-        ``"flow"`` with ``ibtype`` 0 (land) or 1 (island). Depth is read
-        unchanged into ``points[:, 2]``.
+        ``"flow"`` with ``ibtype`` 0 (land) or 1 (island). An island of three or
+        more nodes gets its first node again at the end, as in fort.14. Depth is
+        read unchanged into ``points[:, 2]``.
         """
         from . import gr3_io
 
         return gr3_io.read_gr3(filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                _stacklevel=_stacklevel + 1)
+
+    @classmethod
+    def read_from_netcdf(cls, filename: Path, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None,
+                         *, mesh: Opt[str] = None, _stacklevel: int = 2) -> "CHILmesh":
+        """Read a mesh from a NetCDF file (needs the optional extra ``netcdf``).
+
+        The file content decides the layout:
+
+        * **UGRID 1.0**, a 2D ``mesh_topology``. ``start_index`` is 0 unless the
+          file says 1. Padded triangles in a table with quads, and a table with
+          the face dimension last (attribute ``face_dimension``), are read.
+        * **ADCIRC output** (fort.63.nc, maxele.63.nc and others): ``x``, ``y``,
+          ``element`` (one-based), ``depth`` and the open and flow boundary
+          segments. Results such as ``zeta`` are read by
+          :func:`~chilmesh.read_adcirc_output_nc`.
+
+        Depth goes to ``points[:, 2]``, positive down as in
+        :meth:`read_from_fort14`. ADCIRC files use ``depth`` unchanged. In a
+        UGRID file the depth is the one variable on the nodes, without a time
+        dimension, whose ``standard_name`` is a depth (``depth``,
+        ``sea_floor_depth_*``) or an altitude (``altitude``,
+        ``height_above_mean_sea_level`` and similar), or that has no
+        ``standard_name`` but the attribute ``positive``. An altitude, or
+        ``positive = "up"``, changes sign. With several such variables, or a
+        ``standard_name`` that contradicts ``positive``, no depth is read and a
+        ``UserWarning`` names them. Without any, the depth is 0.
+
+        Coordinates keep their values and units. x and y are told apart by
+        ``standard_name``, else by their order in ``node_coordinates``.
+
+        Parameters:
+            filename: Path to the file.
+            compute_layers: If False, skip layerization for fast init.
+            compute_adjacencies: See :meth:`read_from_fort14`.
+            mesh: Name of the ``mesh_topology`` variable to read. Needed only
+                when the file has several 2D meshes.
+
+        Raises:
+            ImportError: netCDF4 is not installed.
+            ValueError: no mesh in the file, several meshes and no ``mesh``, a
+                1D or 3D topology, a face with more than 4 nodes, a node id
+                out of range, a missing or non-finite coordinate, or a file
+                that is damaged or cut short.
+
+        Warns:
+            UserWarning: something of the mesh is not kept, such as the heights
+                and back nodes of ADCIRC barriers or a 1D mesh beside the 2D one.
+        """
+        from . import netcdf_mesh_io
+
+        return netcdf_mesh_io.read_netcdf_mesh(
+            filename, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies, mesh=mesh,
+            _stacklevel=_stacklevel + 1)
 
     def write_to_fort14( self, filename: str, grid_name: Opt[str] = None, *, strict: bool = False,
                          report: bool = False, _progress=None) -> bool:
@@ -1943,19 +2053,15 @@ class CHILmesh(CHILmeshPlotMixin):
                 :class:`~chilmesh.fort14_io.Fort14Report` listing what this
                 write left missing, defaulted or dropped (see
                 :func:`write_fort14`). Default False leaves the attribute
-                unchanged; the file is the same either way. (#311)
+                unchanged; the file is the same either way.
 
         Returns:
             ``True`` on success.
 
         Note:
-            Prior to 0.1.1 this method recursed into itself instead of
-            delegating to the module-level ``write_fort14`` writer (B1).
-            A write is read-only on the mesh: a custom ``grid_name`` applies
-            to the OUTPUT header only and never mutates ``self`` — mutating a
-            shared/cached instance poisoned later tests (xdist-ordering flake).
+            A custom ``grid_name`` goes to the file header only; the mesh keeps
+            its own name.
 
-        Note:
             Node and element ids are written as 1..N in mesh order. A mesh read
             from a file with sparse or non-sequential ids keeps the file ids in
             ``source_node_ids`` / ``source_element_ids``, but this writer does
@@ -2009,8 +2115,6 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Calculate interior angles of mesh elements.
 
-        Angles come from ``atan2(cross, dot)``, so they stay accurate near 180
-        degrees (``arccos`` is ill-conditioned there).
 
         Parameters:
             elem_ids: Indices of elements to evaluate.
@@ -2035,7 +2139,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
         if self.connectivity_list.shape[1] == 3:
             verts = self.connectivity_list[elem_ids]   # (n, 3)
-            return self._corner_angles(self.points[verts, :2], reflex)
+            return self._corner_angles(self._corner_xy(verts), reflex)
 
         # 4-column connectivity
         rows = self.connectivity_list[elem_ids]        # (n, 4)
@@ -2052,22 +2156,20 @@ class CHILmesh(CHILmeshPlotMixin):
         angles = np.zeros((len(elem_ids), n_angle_cols))
 
         if tri_mask.any():
-            xy = self.points[rows[tri_mask, :3], :2]   # (n_tri, 3, 2)
+            xy = self._corner_xy(rows[tri_mask, :3])   # (n_tri, 3, 2)
             angles[tri_mask, :3] = self._corner_angles(xy, reflex)
 
         if quad_mask.any():
-            xy = self.points[rows[quad_mask], :2]      # (n_quad, 4, 2)
+            xy = self._corner_xy(rows[quad_mask])      # (n_quad, 4, 2)
             angles[quad_mask, :4] = self._corner_angles(xy, reflex)
 
         return angles
 
     def smooth(self, n_iter: int = 5, weight: float = 0.5, fixed_boundary: bool = True) -> None:
         """
-        Apply Laplacian smoothing to the mesh (in-place).
+        Apply Laplacian smoothing to the mesh, in place.
 
-        This method moves each interior vertex toward the average of its
-        neighbors, optionally fixing boundary vertices. It modifies
-        ``self.points`` in-place.
+        Each vertex that is not fixed moves toward the average of its neighbors.
 
         Parameters:
             n_iter: Number of smoothing iterations (default: 5).
@@ -2088,6 +2190,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         if not 0 <= weight <= 1:
             raise ValueError(f"weight must be in [0, 1], got {weight}")
+        self._refuse_date_line("smoothing")
 
         boundary_nodes = set(self.boundary_node_indices().tolist()) if fixed_boundary else set()
 
@@ -2113,26 +2216,28 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def smooth_mesh(self, method: str, acknowledge_change: bool=False, *, sdf=None, size_fn=None, **kwargs) -> np.ndarray:
         """
-        Perform mesh smoothing using a modified FEM-based approach.
+        Smooth the mesh in place with the chosen method and return the new points.
 
         Parameters:
-            method: Smoothing method ('FEM','angle-based','sdf')
+            method: 'fem', 'angle-based' or 'sdf' (upper or lower case)
                 'fem' / 'angle-based': size-blind by default. When ``size_fn`` is
                 given it is forwarded to ``direct_smoother`` /
                 ``angle_based_smoother``, which then pull nodes toward edge
                 lengths that follow ``size_fn`` (see those docstrings).
                 'sdf': spring-based truss optimization against a signed-distance
                 function (ADMESH warm-start). Requires sdf=<callable>; triangle-only;
-                rebuilds the mesh (geometry + topology).
-            acknowledge_change: If True, acknowledges the change in the mesh
+                rebuilds the mesh (geometry + topology). Depths are interpolated;
+                boundary segments are kept. Extra keywords go to the optimizer.
+            acknowledge_change: Must be True.
         """
-        assert acknowledge_change, "acknowledge_change must be True to change mesh -- this will change the mesh, make sure you understand this before using this method within a broader algorithm."
+        assert acknowledge_change, "acknowledge_change must be True: smooth_mesh changes this mesh"
+        self._refuse_date_line("smoothing")
         if method.lower() == 'sdf':
             if sdf is None:
                 raise ValueError("method='sdf' requires sdf=<callable>")
             from .admesh_warmstart import optimize_with_admesh_truss
             saved_grid_name = self.grid_name
-            optimized = optimize_with_admesh_truss(self, sdf, size_fn=size_fn)
+            optimized = optimize_with_admesh_truss(self, sdf, size_fn=size_fn, **kwargs)
             self.__dict__.update(optimized.__dict__)
             # The optimized mesh may carry no trees, and the update keeps this
             # mesh's old centroid cache: make the next query rebuild (#366).
@@ -2226,7 +2331,8 @@ class CHILmesh(CHILmeshPlotMixin):
         drives each sector angle toward the equiangular target 2pi/m. Deficit
         is clamped to +/-pi/3 to prevent overshoot in near-degenerate sectors.
         Updates are Gauss-Seidel and accepted only when the local minimum-quality
-        metric strictly improves, guaranteeing monotone quality growth.
+        metric strictly improves. The mesh is not changed; the new points are
+        returned.
 
         Parameters:
             n_iter: Maximum number of passes over all interior vertices
@@ -2236,23 +2342,15 @@ class CHILmesh(CHILmeshPlotMixin):
                 ``(K, 2)`` array and returning ``(K,)`` positive target edge
                 lengths (same convention as ``size_fn`` of
                 ``admesh_warmstart.optimize_with_admesh_truss``). ``None``
-                (default) runs the unchanged size-blind algorithm.
+                (default) ignores size.
 
                 When given, ``h`` is evaluated once at the input vertices and
-                every move gets a second term, an edge-length correction of
-                strength ``beta = 1`` (class constant ``_SIZE_PULL_BETA``, applied with the
-                same ``omega`` as the angle term):
+                every move gets a second term, scaled by ``omega`` and the class
+                constant ``_SIZE_PULL_BETA`` (1):
                 ``mean_j (|d_j| - h_vj) * d_j / |d_j|`` with ``d_j = p_j - p_v``
-                and ``h_vj = (h_v + h_j) / 2``. Why: an edge longer than its
-                target pulls the node toward that neighbour and a shorter edge
-                pushes it away, so the term vanishes when edges already match
-                ``h`` (the angle term alone only equalizes angles and says
-                nothing about edge length). The acceptance rule is relaxed
-                by one case: a move is kept when it strictly improves the local
-                minimum quality, or when the resulting quality is positive (no
-                inversion) and not lower than before, since a size-driven move
-                often leaves the worst element unchanged. Boundary nodes stay
-                fixed.
+                and ``h_vj = (h_v + h_j) / 2``. A move is then also kept when
+                the local minimum quality stays positive (no inversion) and is
+                not lower than before. Boundary nodes stay fixed.
 
         Reference:
             Zhou, M., & Shimada, K. (2000).
@@ -2263,6 +2361,7 @@ class CHILmesh(CHILmeshPlotMixin):
             # Private progress line (spec 008 FR-8..FR-14): re-enter once with a tick callback.
             with _track("Smoothing", "iteration", n_iter, past="Smoothed", _progress=_progress) as _t:
                 return self.angle_based_smoother(n_iter, omega, tol, size_fn, _tick=_t.tick)
+        self._refuse_date_line("smoothing")
         p = self.points[:, :2].copy()
         n = self.n_verts
 
@@ -2449,7 +2548,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """Trial displacement for vertex ``v`` in ``angle_based_smoother``, or None if negligible.
 
         Without a size field this is the angle correction alone (and the 1e-14
-        skip test uses the correction, as before). With one, the step adds a pull
+        skip test uses the correction). With one, the step adds a pull
         along the ring edges so that each edge approaches its target length.
         """
         step = omega * correction / m_ring
@@ -2588,14 +2687,8 @@ class CHILmesh(CHILmeshPlotMixin):
         Laplacian stiffness block plus the load ``b_a = -k h u_ab``,
         ``b_b = +k h u_ab``.
 
-        Why rest-length springs, not weights alone (measured, #197): the
-        Balendran and Q4 element energies are scale-free, so scaling element
-        blocks by 1/h leaves each element's own optimum (equilateral / square)
-        intact and moves nodes almost nowhere; a bare 1/h-weighted Laplacian
-        pulls nodes to weighted centroids and degrades a mesh whose edges
-        already match ``h``. With rest vectors the input is a fixed point of the
-        spring term whenever its edge lengths equal ``h``, so the term resists
-        only the size erosion caused by the shape stiffness.
+        The input is a fixed point of the spring term when its edge lengths
+        equal ``h``.
 
         Returns ``(rows, cols, data, load)`` with ``load`` of shape ``(2n,)``.
         """
@@ -2644,11 +2737,7 @@ class CHILmesh(CHILmeshPlotMixin):
 
     @staticmethod
     def _solve_pinned_penalty(K, F: np.ndarray, p: np.ndarray, pinned: set, kinf) -> np.ndarray:
-        """Penalty (large-stiffness) Dirichlet enforcement, solved with spsolve.
-
-        Byte-identical to the prior shared-penalty path; spsolve handles the
-        resulting ill-conditioning via exact LU.
-        """
+        """Penalty (large-stiffness) Dirichlet enforcement, solved with spsolve."""
         for v in pinned:
             F[2*v:2*v+2] = kinf * p[v]
             K[2*v, 2*v] = kinf
@@ -2658,14 +2747,11 @@ class CHILmesh(CHILmeshPlotMixin):
     @staticmethod
     def _solve_pinned_minres(K, F: np.ndarray, p: np.ndarray, pinned: set, n: int,
                              tol: float, maxiter: Opt[int]) -> np.ndarray:
-        """Dirichlet-eliminated, Jacobi-preconditioned MINRES solve (#168 follow-up).
+        """Dirichlet-eliminated, Jacobi-preconditioned MINRES solve.
 
-        Rather than the kinf penalty (which gives K a ~1e12 condition number and
-        makes MINRES' residual stop converge to a different solution than spsolve
-        at scale), remove the pinned DOFs and solve the well-conditioned reduced
-        system K_ff x_f = -K_fp x_p. Pinned coords are known (= original
-        positions), so the free-DOF MINRES converges to the true Dirichlet
-        solution while staying matrix-free (no LU fill-in, no OOM at WNAT scale).
+        Removes the pinned DOFs and solves the reduced system
+        K_ff x_f = -K_fp x_p. The kinf penalty is not used: it gives K a ~1e12
+        condition number, and MINRES then stops at another solution than spsolve.
         """
         from scipy.sparse import diags
         from scipy.sparse.linalg import minres
@@ -2726,55 +2812,40 @@ class CHILmesh(CHILmeshPlotMixin):
                         maxiter: int | None = None,
                         size_fn: Opt[Callable[[np.ndarray], np.ndarray]] = None) -> np.ndarray:
         """
-        Perform direct (non-iterative) FEM smoothing with fixed boundary nodes.
-        Supports triangle, quad, and mixed-element meshes.
+        FEM smoothing in one linear solve, with fixed boundary nodes.
+        Works on triangle, quad, and mixed-element meshes. The mesh is not
+        changed; the new points are returned.
 
         Triangles use the Balendran rotation-based stiffness (equilateral target);
         quads use the Q4 bilinear Laplacian (square target).
 
-        Interior RHS F = 0 per Balendran/MATLAB FEMSmooth.m — only boundary
-        pinning terms are non-zero. (#173 fix: removed incorrect
-        _compute_angle_based_forces call from interior RHS.)
-
-        Note (size-field behavior, #168, #197): by default this smoother is
-        **isotropic**. The Balendran stiffness targets a uniform equilateral
-        triangle (60 deg) / square quad (90 deg) and takes **no size-field
-        input** — it equalizes element *shape*, not *size*. Applied to a graded
-        mesh it grows fine (e.g. coastal) edges and shrinks coarse (offshore)
-        edges, eroding the original sizing. Pass ``size_fn`` to make it
-        size-aware.
+        By default the smoother equalizes element shape and ignores size. On a
+        graded mesh it grows fine (e.g. coastal) edges and shrinks coarse
+        (offshore) edges. Pass ``size_fn`` to keep the sizing.
 
         Parameters:
             kinf: Large stiffness value for fixed (pinned) vertices.
             freeze_quad_nodes: When True, pin every vertex that is a corner of any
                 quad element in addition to the boundary.
-            solver: Linear solver choice. 'direct' (default) uses scipy spsolve (dense LU);
-                'iterative' or 'minres' uses a Jacobi-preconditioned MINRES Krylov solve
-                with far lower peak memory for large meshes (#168). The iterative path
-                eliminates pinned DOFs (Dirichlet reduction) so it converges to the same
-                solution as the direct path (parity ~1e-4 absolute at WNAT scale).
+            solver: 'direct' (default) uses scipy spsolve (sparse LU); 'iterative' or
+                'minres' uses a Jacobi-preconditioned MINRES solve with lower peak
+                memory for large meshes. Both give the same solution (within ~1e-4
+                absolute on the WNAT mesh).
             tol: Convergence tolerance for the iterative solver (ignored if solver='direct').
             maxiter: Iteration cap for the iterative solver; None uses scipy default.
             size_fn: Optional size function ``size_fn(points) -> h`` taking an
                 ``(K, 2)`` array of coordinates and returning ``(K,)`` positive
                 target edge lengths (same convention as ``size_fn`` of
                 ``admesh_warmstart.optimize_with_admesh_truss``). ``None``
-                (default) runs the unchanged size-blind algorithm.
+                (default) ignores size.
 
-                When given, a rest-length spring is added on every edge:
-                stiffness ``k = h_ref / h(mid)``, rest vector ``h(mid)`` along
-                the input edge direction (see ``_size_spring_stiffness``), all
-                evaluated once on the input geometry, so the result is still
-                one linear solve. Why: the Balendran / Q4 shape energy is
-                scale-free and shrinks or grows edges toward uniform size,
-                while the springs hold each edge near ``h``; the input is a
-                fixed point of the spring term when its edges already equal
-                ``h``. The shape and size terms compromise (the spring strength
-                is the class constant ``_SIZE_SPRING_ALPHA``). If the full
-                step would invert an element it is backtracked (halved) until
-                no element that was valid on input is inverted. The boundary
-                stays pinned. Works with both ``solver`` choices and on tri,
-                quad and mixed meshes.
+                When given, a spring on every edge holds its length near ``h``,
+                evaluated once at the edge midpoints of the input mesh. Its
+                strength is the class constant ``_SIZE_SPRING_ALPHA``. If the
+                full step would invert an element it is halved until no element
+                that was valid on input is inverted. The boundary stays pinned.
+                Works with both ``solver`` choices and on tri, quad and mixed
+                meshes.
 
         Reference:
             Balendran, B. (1999).
@@ -2783,6 +2854,7 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         from scipy.sparse import csr_matrix
 
+        self._refuse_date_line("smoothing")
         p = self.points[:, :2]
         n = self.n_verts
 
@@ -2845,9 +2917,6 @@ class CHILmesh(CHILmeshPlotMixin):
         """
         Get boundary edge IDs for advancing-front mesh generation.
 
-        Returns edge IDs on the current mesh boundary, suitable for placing
-        new elements during advancing-front generation.
-
         Returns:
             List of boundary edge IDs (sorted)
 
@@ -2867,11 +2936,9 @@ class CHILmesh(CHILmeshPlotMixin):
         self, vertices: List[int], elem_type: str = "tri"
     ) -> int:
         """
-        Add element to mesh during advancing-front generation.
+        Add one triangle or quad to the mesh and rebuild all adjacencies.
 
-        Adds a single element (triangle or quad) to the mesh and updates all
-        adjacency structures. This is the primary method for MADMESHR advancing-front
-        generation. Elements are added in order; mesh is valid after each call.
+        The layers are cleared.
 
         Parameters:
             vertices: Vertex indices for new element
@@ -2883,12 +2950,14 @@ class CHILmesh(CHILmeshPlotMixin):
             ID of newly added element
 
         Raises:
-            ValueError: If vertices out of range or elem_type invalid
-            RuntimeError: If adjacency update fails
+            ValueError: If a vertex is out of range, ``elem_type`` is invalid or
+                does not match the number of vertices, or a quad is added to a
+                3-column (triangle-only) table
 
         Complexity:
-            Time: O(k) where k = element degree (typically 3-4)
-            Space: O(k) for adjacency updates
+            Time: O(n_elems): each call copies the element table and rebuilds all
+                adjacencies. To add many elements, build one mesh from the whole table.
+            Space: O(n_elems)
 
         Example:
             >>> new_elem_id = mesh.add_advancing_front_element([v1, v2, v3], 'tri')
@@ -2934,17 +3003,17 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def remove_boundary_loop(self, edge_ids: List[int]) -> None:
         """
-        Remove boundary loop elements (residual closure).
+        Remove the elements adjacent to the given boundary edges.
 
-        Removes elements adjacent to the specified boundary edges. Used in
-        advancing-front generation to discard the residual boundary loop
-        when it shrinks to ≤4 vertices.
+        Used in advancing-front generation to discard the residual boundary loop
+        when it shrinks to ≤4 vertices. Element IDs are renumbered and the
+        layers are cleared.
 
         Parameters:
-            edge_ids: List of boundary edge IDs to remove adjacent elements
+            edge_ids: List of boundary edge IDs. Interior edges are ignored.
 
         Raises:
-            ValueError: If any edge_id is out of range or not a boundary edge
+            ValueError: If any edge_id is out of range
 
         Complexity:
             Time: O(m + n) where m = number of edges, n = mesh size
@@ -2993,10 +3062,9 @@ class CHILmesh(CHILmeshPlotMixin):
 
     def pinch_points(self, width_threshold: float = 0.5) -> List[int]:
         """
-        Identify bottleneck vertices (pinch points) in the mesh.
+        Find vertices whose shortest edge is much shorter than their longest.
 
-        Detects vertices where the local mesh width drops below a threshold.
-        Useful for domain splitting in advancing-front generation.
+        Used for domain splitting in advancing-front generation.
 
         Parameters:
             width_threshold: Relative width threshold [0, 1]
@@ -3004,7 +3072,7 @@ class CHILmesh(CHILmeshPlotMixin):
                   are considered pinch points
 
         Returns:
-            List of vertex IDs identified as pinch points (sorted)
+            Sorted list of vertex IDs
 
         Complexity:
             Time: O(n_verts * avg_degree)
@@ -3028,8 +3096,7 @@ class CHILmesh(CHILmeshPlotMixin):
             for edge_id in edges:
                 v1, v2 = self.edge2vert(edge_id)[0]
                 other_vert = v2 if v1 == vert_id else v1
-                p1 = self.points[vert_id, :2]
-                p2 = self.points[other_vert, :2]
+                p1, p2 = self._corner_xy(np.array([vert_id, other_vert]))
                 dist = np.linalg.norm(p2 - p1)
                 distances.append(dist)
 
@@ -3044,24 +3111,23 @@ class CHILmesh(CHILmeshPlotMixin):
         return sorted(pinches)
 
     def copy( self ) -> "CHILmesh":
-        """ Returns: a deep copy of the  new CHILmesh object with the same properties."""
+        """Return a deep copy of the mesh."""
         return deepcopy(self)
 
     def admesh_metadata(self) -> dict:
         """
-        Return a metadata dictionary compatible with the Valence catalog schema.
+        Return the fields Valence expects from a mesh record.
 
-        The returned dict contains all fields that Valence expects from a
-        mesh record: node count, element count, element type, and bounding box.
-        Designed to be callable on a ``compute_layers=False`` mesh for fast bulk
-        loading.
+        Works on a mesh loaded with ``compute_layers=False``.
 
         Returns:
             dict with keys:
                 - 'node_count' (int)
                 - 'element_count' (int)
-                - 'element_type' (str): 'tri', 'quad', or 'mixed'
-                - 'bounding_box' (dict): with keys 'min_x', 'max_x', 'min_y', 'max_y'
+                - 'element_type' (str): 'Triangular', 'Quadrilateral' or 'Mixed-Element'
+                - 'bounding_box' (dict): with keys 'min_x', 'max_x', 'min_y', 'max_y', the range of the
+                  stored coordinates. For a mesh across the date line that is nearly -180 to 180, also when
+                  the mesh itself is narrow.
 
         Example:
             >>> mesh = CHILmesh.from_admesh_domain(record)
@@ -3086,69 +3152,67 @@ class CHILmesh(CHILmeshPlotMixin):
     @classmethod
     def from_admesh_domain(cls, record: object, compute_layers: bool = True, compute_adjacencies: Opt[bool] = None) -> "CHILmesh":
         """
-        Construct a CHILmesh from an Valence catalog record.
+        Construct a CHILmesh from a Valence catalog record.
 
-        The catalog record is duck-typed: any object with ``connectivity``
-        (ndarray, n_elems × 3|4) and ``points`` (ndarray, n_verts × 2|3)
-        attributes qualifies. This avoids a hard dependency on the
-        ``admesh_domains`` package — consumers can pass any compatible object.
+        The record can be any object with ``connectivity`` (ndarray,
+        n_elems × 3|4) and ``points`` (ndarray, n_verts × 2|3) attributes; the
+        ``valence_domains`` package is not needed.
 
-        Alternatively, if the record has a ``type`` attribute, routes to the
-        appropriate file reader:
-        - type == "SMS_2DM" (or "2dm"): calls read_from_2dm(record.filename)
-        - type == "fort14", "FORT14", "ADCIRC": calls read_from_fort14(record.filename)
+        Alternatively, a record that names a mesh file is read with the
+        matching reader. The file is ``record.path`` when that exists, else
+        ``record.filename``. ``record.type``, or ``record.format`` in current
+        Valence records, names the reader (upper or lower case):
+        - "SMS_2DM" or "2dm": read_from_2dm
+        - "fort14", "ADCIRC" or "ADCIRC_GRD": read_from_fort14
+        - none: read_from_fort14; any other: the same with a UserWarning
 
         Parameters:
             record: An object with ``.connectivity`` and ``.points`` attributes,
-                or a ``type`` and ``filename`` attribute for file-based loading.
+                or with ``.path`` or ``.filename`` for file-based loading.
                 Optionally ``.grid_name`` (str) for naming the mesh.
             compute_layers: If False, skip layerization for fast init.
-            compute_adjacencies: Forwarded to the file reader / constructor. (#192)
+            compute_adjacencies: Forwarded to the file reader / constructor.
 
         Returns:
             A CHILmesh instance.
 
+        Raises:
+            FileNotFoundError: If the record names a file that is not on this
+                computer. A Valence record's ``load()`` downloads it and
+                returns the path; pass that to :meth:`load`.
+
         Example:
-            >>> from admesh_domains import get_mesh
+            >>> from valence_domains import get_mesh
             >>> record = get_mesh("WNAT/hagen@v1")
-            >>> mesh = CHILmesh.from_admesh_domain(record)
+            >>> mesh = CHILmesh.from_admesh_domain(record)  # a mesh of a local registry
+            >>> mesh = CHILmesh.load(record.load())         # or a downloaded one
         """
-        # Check for filename attribute for file-based routing
+        # A file, unless the record holds the arrays; then only ``filename`` asks for one.
         filename = getattr(record, "filename", None)
-        if filename is not None:
-            filepath = Path(filename)
-            if not filepath.exists():
+        has_arrays = getattr(record, "connectivity", None) is not None and getattr(record, "points", None) is not None
+        path = None if has_arrays and filename is None else getattr(record, "path", None)
+        names = [Path(name) for name in (path, filename) if name is not None]
+        if names:
+            filepath = next((name for name in names if name.exists()), None)
+            if filepath is None:
                 raise FileNotFoundError(
-                    f"File not found: {filepath}. "
-                    "If using Valence, call mesh_record.load() first."
+                    f"File not found: {names[0]}. "
+                    "If using Valence, call mesh_record.load() first and pass the path it returns to CHILmesh.load()."
                 )
 
             record_type = getattr(record, "type", None)
-            if record_type is not None:
-                record_type_lower = str(record_type).lower()
-                if record_type_lower in ("sms_2dm", "2dm"):
-                    return cls.read_from_2dm(
-                        filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
-                    )
-                elif record_type_lower in ("fort14", "adcirc", "adcirc_grd"):
-                    return cls.read_from_fort14(
-                        filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
-                    )
-                else:
-                    # Unknown type: warn and fall back to fort14 reader
-                    warnings.warn(
-                        f"Unrecognised mesh type '{record_type}', falling back to ADCIRC reader.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                    return cls.read_from_fort14(
-                        filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
-                    )
-            else:
-                # No type: default to fort14 reader
-                return cls.read_from_fort14(
-                    filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies
+            if record_type is None:
+                record_type = getattr(record, "format", None)
+            kind = "adcirc" if record_type is None else str(record_type).lower()
+            if kind not in ("sms_2dm", "2dm", "fort14", "adcirc", "adcirc_grd"):
+                warnings.warn(
+                    f"Unrecognised mesh type '{record_type}', falling back to ADCIRC reader.",
+                    UserWarning,
+                    stacklevel=2,
                 )
+            reader = cls.read_from_2dm if kind in ("sms_2dm", "2dm") else cls.read_from_fort14
+            return reader(filepath, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                          _stacklevel=3)
 
         # Fall through to duck-typed path (connectivity + points attributes)
         name = getattr(record, "grid_name", None)
@@ -3214,18 +3278,20 @@ class CHILmesh(CHILmeshPlotMixin):
         Load a mesh from a file.
 
         Supported formats: ADCIRC fort.14 (`.14`, `.fort14`), SMS 2dm (`.2dm`),
-        SCHISM hgrid (`.gr3`), experimental `.chil` container.
+        SCHISM hgrid (`.gr3`), NetCDF (`.nc`, UGRID or ADCIRC output, needs the
+        ``netcdf`` extra; see :meth:`read_from_netcdf`), experimental `.chil`
+        container.
 
         Parameters:
             filename: Input file path.
             compute_layers: If False, skip layerization for fast init.
-            compute_adjacencies: Forwarded to the reader. (#192)
+            compute_adjacencies: Forwarded to the reader.
             limits: ``chil_io.ChilLimits`` for a `.chil` file; ignored otherwise.
             strict: Forwarded to ``read_from_fort14`` (`.14`, `.fort14`) and
-                ``read_from_2dm`` (`.2dm`); ignored for `.chil` and `.gr3`,
-                which are always strict. Default True raises on a short
-                element row or a non-integer node id; False reads the old
-                lossy way and warns. (#364)
+                ``read_from_2dm`` (`.2dm`); ignored for `.chil`, `.gr3` and
+                `.nc`, which are always strict. Default True raises on a short
+                element row or a non-integer node id; False pads or truncates
+                them and warns.
 
         Returns:
             A CHILmesh instance.
@@ -3246,7 +3312,8 @@ class CHILmesh(CHILmeshPlotMixin):
         if path.suffix.lower() == ".chil":
             from . import chil_io
             return chil_io.load_chil(path, compute_layers=compute_layers,
-                                     compute_adjacencies=compute_adjacencies, limits=limits)
+                                     compute_adjacencies=compute_adjacencies, limits=limits,
+                                     _stacklevel=3)
         if path.suffix in (".14", ".fort14"):
             return cls.read_from_fort14(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                         strict=strict, _stacklevel=3)
@@ -3256,13 +3323,17 @@ class CHILmesh(CHILmeshPlotMixin):
         elif path.suffix == ".gr3":
             return cls.read_from_gr3(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
                                      _stacklevel=3)
+        elif path.suffix == ".nc":
+            return cls.read_from_netcdf(path, compute_layers=compute_layers, compute_adjacencies=compute_adjacencies,
+                                        _stacklevel=3)
         else:
-            raise ValueError(f"Unrecognized file format: {path.suffix!r}. Supported: .14, .fort14, .2dm, .gr3, .chil")
+            raise ValueError(f"Unrecognized file format: {path.suffix!r}. "
+                             "Supported: .14, .fort14, .2dm, .gr3, .nc, .chil")
 
     def write_to_2dm(self, filename: str, *, nodestrings: bool = True) -> None:
         """Write mesh to SMS 2dm format.
 
-        Serializes node coordinates (ND), element connectivity (E3T/E4Q) and,
+        Writes node coordinates (ND), element connectivity (E3T/E4Q) and,
         when ``nodestrings`` is true, one ``NS`` card group per boundary
         segment in ``boundary_segments``. Node order is kept and the last node
         of each string is negative (SMS convention). Meshes without boundary
@@ -3283,10 +3354,11 @@ class CHILmesh(CHILmeshPlotMixin):
             >>> back.n_elems == mesh.n_elems, back.boundary_segments == mesh.boundary_segments
             (True, True)
 
-        Tested by: tests/test_2dm_nodestrings.py::test_tri_nodestrings_roundtrip.
+        Raises ``ValueError`` if a coordinate or depth is NaN or infinite.
         """
         segs = (getattr(self, 'boundary_segments', None) or []) if nodestrings else []
         conn = live_connectivity(self.connectivity_list, "2dm write")
+        check_finite(self.points, "2dm write")
         with open(filename, 'w', encoding='utf-8', newline='\n') as f:
             f.write("MESH2D\n")
             for i, elem in enumerate(conn):
@@ -3300,7 +3372,7 @@ class CHILmesh(CHILmeshPlotMixin):
                 f.write(f"ND {i+1} {pt[0]:.10f} {pt[1]:.10f} {pt[2]:.10f}\n")
             for seg in segs:
                 ids = [int(n) + 1 for n in seg["nodes"]]
-                if len(ids) < 2:
+                if not ids:
                     continue
                 ids[-1] = -ids[-1]
                 for j in range(0, len(ids), 10):
@@ -3319,15 +3391,15 @@ class CHILmesh(CHILmeshPlotMixin):
         Parameters:
             filename: Path to the 2dm file.
             compute_layers: If False, skip layerization for fast init.
-            compute_adjacencies: See :meth:`read_from_fort14`. (#192)
+            compute_adjacencies: See :meth:`read_from_fort14`.
             strict: If True (default), an ``E3T`` or ``E4Q`` card with fewer
                 than 3 or 4 node ids, a node id that is not an integer on an
                 element card, or a numeric but non-integer token on an ``NS``
                 card raises ``ValueError`` naming the line. Integer-valued
-                forms (``3.0``, ``1e0``) are accepted. If False, the old
-                lossy read is kept (short cards pad, ``1.9`` reads 1) and one
+                forms (``3.0``, ``1e0``) are accepted. If False, short cards
+                are padded, ``1.9`` reads 1, and one
                 :class:`~chilmesh.fort14_io.LenientParseWarning` names the
-                first defect. (#364)
+                first defect.
 
         Node ids need not run 1..N. Elements and ``NS`` strings are remapped
         through the ids in file order; when the ids are not 1..N the file ids
@@ -3442,7 +3514,7 @@ class CHILmesh(CHILmeshPlotMixin):
         strings = [[_lookup_id(pos, n_nodes, v, "nodestring", "2dm") for v in ns]
                    for ns in strings]
         elem_order, elem_src, _ = _plan_ids(elem_ids, "2dm", "element")
-        if elem_src is not None:
+        if elem_order is not None:
             elems = [elems[j] for j in elem_order]
 
         # Handle padding for mixed-element meshes
@@ -3457,12 +3529,12 @@ class CHILmesh(CHILmeshPlotMixin):
             conn = np.array(padded_elems, dtype=int)
         else:
             conn = np.array(elems, dtype=int)
-        mesh = cls(connectivity=conn, points=pts,
+        mesh = cls(connectivity=_OwnTable(conn), points=pts,
                    grid_name=filename.stem, compute_layers=compute_layers,
                    compute_adjacencies=compute_adjacencies)
         mesh.boundary_segments = [
             {"kind": "nodestring", "ibtype": None, "nodes": np.array(ns, dtype=int)}
-            for ns in strings if len(ns) >= 2
+            for ns in strings
         ]
         _set_source_ids(mesh, node_src, elem_src)
         _warn_lenient("2dm", notes, _stacklevel)
@@ -3490,26 +3562,22 @@ class CHILmesh(CHILmeshPlotMixin):
                 (default) tracks ``compute_layers``; set True with
                 ``compute_layers=False`` for a fast adjacency-only load, or
                 False with ``compute_layers=False`` for a bare conn+pts mesh.
-                Forced True when ``compute_layers=True``. (#192)
+                Forced True when ``compute_layers=True``.
             report: If True, also set ``mesh.last_fort14_report`` to a
                 :class:`~chilmesh.fort14_io.Fort14Report` listing missing,
                 defaulted and dropped fields per block, ``IBTYPEE`` first.
-                The return value is unchanged. Default False sets nothing.
-                The report covers reads only: it says what this reader
-                missed, defaulted or dropped, and nothing about what a
-                write would emit. (#311)
+                Default False sets nothing.
             strict: If True (default), an element row that lists fewer node
                 ids than it declares, or a node id that is not an integer,
                 raises :class:`~chilmesh.fort14_io.Fort14ParseError` naming
                 the line and element. Integer-valued float forms (``3.0``,
                 ``1e0``) are accepted, tokens after the declared node count
                 are ignored, and the arity is not limited to 3 or 4. If
-                False, the old lossy read is kept (a short row is padded,
-                ``1.9`` reads 1) and one
+                False, a short row is padded, ``1.9`` reads 1, and one
                 :class:`~chilmesh.fort14_io.LenientParseWarning` names the
                 first defect; a clean file warns nothing. A fractional IBTYPE
                 or IBTYPEE token reads as ``None`` with a ``UserWarning`` when
-                strict, and truncates when not. (#364)
+                strict, and truncates when not.
 
         Returns:
             A CHILmesh instance with boundary_segments populated from
@@ -3518,31 +3586,45 @@ class CHILmesh(CHILmeshPlotMixin):
         Node ids need not run 1..N. Elements and boundary node lists are
         remapped through the ids in file order; when the ids are not 1..N the
         file ids are kept in ``source_node_ids`` / ``source_element_ids``.
+        Elements whose ids are 1..N in another order keep the file order, with
+        the ids in ``source_element_ids``; nodes are put in id order.
 
         Raises:
             ValueError: duplicate node id, or an element or boundary that
                 references an unknown node id.
-            Fort14ParseError: (``strict=True``) a short element row or a
-                non-integer node id. A subclass of ``ValueError``.
+            Fort14ParseError: a file that ends inside the node or element
+                table, a node row without a depth beside rows that have one,
+                a negative count, or a node row where a boundary segment
+                header must stand; (``strict=True``) a short element row, a
+                non-integer node id, or a boundary row that is not a number. A
+                subclass of ``ValueError``.
+
+        Warns:
+            UserWarning: barrier heights, coefficients and back nodes are not
+                kept (:func:`~chilmesh.fort14_io.read_fort14_raw` reads them);
+                no node row has a depth, and 0.0 is used; the NETA or NVEL
+                total differs from the node rows.
+            TruncatedBoundaryWarning: (``strict=False``) the boundary block ends
+                before all the segments and nodes it declares. The default
+                raises Fort14ParseError.
         """
         filename = Path(filename)
-        with open(filename, encoding='utf-8') as f:
-            lines = f.readlines()
         notes = None if strict else []
-        mesh = cls._from_fort14_lines(
-            lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
-            _warn_path=filename, _stacklevel=_stacklevel + 1)
-        _warn_lenient("fort.14", notes, _stacklevel)
-        if report:
-            from .fort14_io import _build_report, read_fort14_raw
-            try:
-                raw = read_fort14_raw(filename, strict=strict, _stacklevel=None)
-                mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
-            except Exception as e:  # the report must never fail a load that succeeded
-                from .fort14_io import Fort14Report, Fort14ReportEntry
-                mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
-                    "file", "parse", "dropped", 1, [],
-                    f"report failed: {type(e).__name__}: {e}")])
+        with closing(TextLines.from_file(filename)) as lines:
+            mesh = cls._from_fort14_lines(
+                lines, compute_layers, compute_adjacencies, _progress=_progress, notes=notes,
+                _warn_path=filename, _stacklevel=_stacklevel + 1)
+            _warn_lenient("fort.14", notes, _stacklevel)
+            if report:
+                from .fort14_io import _build_report, read_fort14_raw
+                try:
+                    raw = read_fort14_raw(filename, strict=strict, _stacklevel=None)
+                    mesh.last_fort14_report = _build_report(lines, raw, mesh_level=True)
+                except Exception as e:  # the report must never fail a load that succeeded
+                    from .fort14_io import Fort14Report, Fort14ReportEntry
+                    mesh.last_fort14_report = Fort14Report([Fort14ReportEntry(
+                        "file", "parse", "dropped", 1, [],
+                        f"report failed: {type(e).__name__}: {e}")])
         return mesh
 
     @classmethod
@@ -3559,46 +3641,73 @@ class CHILmesh(CHILmeshPlotMixin):
     ) -> "CHILmesh":
         """Build a mesh from the lines of a fort.14 file (private).
 
-        ``notes=None`` is the strict read (#364). A list selects the lenient
+        ``notes=None`` is the strict read. A list selects the lenient
         read and collects the defects it tolerates. With ``_warn_path`` set, a
-        boundary block that ends early warns once, naming that path (#364).
+        boundary block that ends early warns once, naming that path.
         """
+        path = "fort.14" if _warn_path is None else _warn_path
+        level = None if _warn_path is None else _stacklevel
+        if len(lines) < 2:
+            raise Fort14ParseError(f"{path}: too short to be a fort.14 file")
         i = 0
         grid_name = lines[i].strip(); i += 1
         parts = lines[i].split(); i += 1
-        n_elems, n_verts = int(parts[0]), int(parts[1])
+        try:
+            n_elems, n_verts = int(parts[0]), int(parts[1])
+        except (IndexError, ValueError):
+            raise Fort14ParseError(f"{path}: line 2: expected the element and node counts, "
+                                   f"found {' '.join(parts)!r}") from None
+        _check_table(lines, i, n_verts, "node", path)
+        _check_table(lines, i + n_verts, n_elems, "element", path)
 
         with _track("Reading fort.14", "record", n_verts + n_elems,
                     past="Read", _progress=_progress) as _t:
             node_ids: list = []
             elem_ids: list = []
-            pts, i = _read_fort14_points(lines, i, n_verts, node_ids)
-            node_ids = np.fromiter(map(int, node_ids), np.int64, len(node_ids))
-            order, node_src, pos = _plan_ids(node_ids, "fort.14")
-            if order is not None:
-                pts = pts[order]
+            fast = _fast_fort14_points(lines, i, n_verts)
+            bare = []
+            if fast is not None:  # ids are 1..N in order, and all rows have a depth or none has
+                if len(lines[i].split()) < 4:
+                    bare = range(i + 1, i + 1 + n_verts)
+                (pts, i), node_src, pos = fast, None, None
+            else:
+                pts, i = _read_fort14_points(lines, i, n_verts, node_ids, bare)
+                node_ids = np.fromiter(map(int, node_ids), np.int64, len(node_ids))
+                order, node_src, pos = _plan_ids(node_ids, "fort.14")
+                if order is not None:
+                    pts = pts[order]
+            _check_depths(bare, n_verts, path, notes, level)
             _t.tick(n_verts)
-            conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
+            fast = _fast_fort14_connectivity(lines, i, n_elems, n_verts, None) if pos is None else None
+            if fast is not None:
+                (conn, i), elem_src = fast, None
+            else:
+                conn, i = _read_fort14_connectivity(lines, i, n_elems, n_verts, pos, elem_ids, notes)
+                elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
+                if elem_order is not None:
+                    conn = conn[elem_order]
             _t.tick(n_elems)
-            elem_order, elem_src, _ = _plan_ids(elem_ids, "fort.14", "element")
-            if elem_src is not None:
-                conn = conn[elem_order]
 
         mesh = cls(
-            connectivity=conn,
+            connectivity=_OwnTable(conn),
             points=pts,
             grid_name=grid_name,
             compute_layers=False,
             compute_adjacencies=False,
-            build_spatial_indices=False,  # built once below (#340)
+            build_spatial_indices=False,  # deferred once below (#340)
         )
 
-        if _warn_path is not None:
-            _warn_truncated_boundary(lines, i, _warn_path, _stacklevel)
+        _check_boundary_block(lines, i, path, level, lenient=notes is not None)
 
         # --- parse boundary segments (#129) ---
+        lost: list = []
         boundary_segments, boundaries_present = _read_fort14_boundary_segments(
-            lines, i, (pos, n_verts), notes, _warn_path, _stacklevel)
+            lines, i, (pos, n_verts), notes, _warn_path, _stacklevel, lost)
+        if lost and level is not None:
+            warnings.warn(
+                f"{path}: the heights, coefficients and back nodes of {len(lost)} barrier or periodic segment(s) "
+                f"(ibtype {', '.join(map(str, sorted(set(lost))))}) are not kept; "
+                "read_fort14_raw reads them", UserWarning, stacklevel=level)
 
         mesh.boundary_segments = boundary_segments
         mesh.boundaries_present = boundaries_present
@@ -3616,10 +3725,13 @@ class CHILmesh(CHILmeshPlotMixin):
             mesh._peel(_progress=_progress)
         elif compute_adjacencies:
             mesh._build_adjacencies()
-        mesh._build_spatial_indices()
+        mesh._defer_spatial_indices()
 
         return mesh
 
+
+_FORT14_BARRIERS = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
+_FORT14_PAIRED = _FORT14_BARRIERS | {94}  # and periodic boundaries: more than the node id in a row
 
 # Default id map for direct helper calls: dense ids, no upper bound.
 _NO_NMAP = (None, 1 << 62)
@@ -3633,12 +3745,20 @@ class _MeshIdError(ValueError):
     """
 
 
+def _sorted_unique(a: np.ndarray) -> np.ndarray:
+    """``np.unique`` as int; a plain sort is faster on the short arrays of a peel."""
+    a = np.sort(a, axis=None).astype(int, copy=False)
+    return a[np.concatenate([[True], a[1:] != a[:-1]])] if len(a) else a
+
+
 def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
     """Classify file ids; return ``(order, source_ids, pos)``.
 
     * ids exactly ``1..N`` in order: ``(None, None, None)``.
-    * ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1`` is
-      the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * node ids a permutation of ``1..N``: ``order`` sorts rows so row ``id-1``
+      is the row with that id; no ``source_ids``, ``pos`` is None (ids are dense).
+    * element ids a permutation of ``1..N``: no ``order``, the rows keep the
+      file order; ``source_ids`` are the ids in that order.
     * truly sparse ids: rows in sorted-id order, ``source_ids`` the sorted ids,
       ``pos`` an ``{id: index}`` dict.
 
@@ -3658,7 +3778,7 @@ def _plan_ids(ids, fmt: str, kind: str = "node") -> tuple:
             return None, None, None  # repeated element ids: keep file order
         raise _MeshIdError(f"{fmt} duplicate {kind} id {int(srt[dup[0]])}")
     if np.array_equal(srt, ref):
-        return order, None, None
+        return (None, ids, None) if kind == "element" else (order, None, None)
     return order, srt, {int(v): k for k, v in enumerate(srt)}
 
 
@@ -3673,80 +3793,49 @@ def _lookup_id(pos, n: int, nid: int, what: str, fmt: str) -> int:
 
 
 def _set_source_ids(mesh, node_src, elem_src) -> None:
-    """Record sorted file ids on ``mesh`` only for truly sparse ids."""
+    """Record on ``mesh`` the file ids, row by row, that are not ``1..N`` in order."""
     if node_src is not None:
         mesh.source_node_ids = np.asarray(node_src, dtype=np.int64)
     if elem_src is not None:
         mesh.source_element_ids = np.asarray(elem_src, dtype=np.int64)
 
 
-_WS_ASCII = np.zeros(256, dtype=bool)
-_WS_ASCII[[9, 10, 11, 12, 13, 28, 29, 30, 31, 32]] = True
+def _fast_fort14_points(lines, i: int, n_verts: int):
+    """Bulk node parse for ids ``1..N`` in order; None to fall back."""
+    def pick(rows):
+        if rows.shape[1] == 3:  # no depth
+            return np.column_stack([rows[:, 1:], np.zeros(len(rows))])
+        return rows[:, 1:4] if rows.shape[1] > 3 else None
+
+    pts = number_rows(lines, i, n_verts, np.float64, pick)
+    return None if pts is None else (pts, i + n_verts)
 
 
-def _bulk_tokens(lines: list, i: int, n: int):
-    """Tokens of ``lines[i:i+n]`` as ``(tokens, k)`` or None.
-
-    None unless every one of the n lines is present, newline-terminated, ASCII
-    and holds the same token count k >= 1. The per-line count is checked on
-    the bytes (str.split whitespace set), so a short row cannot hide behind a
-    long one.
-    """
-    if n <= 0 or i < 0:
-        return None
-    blk = lines[i:i + n]
-    if len(blk) != n:
-        return None
-    text = "".join(blk)
-    # n lines, each ending in "\n", and n newlines in all: one per line, at its end.
-    if (not text.isascii() or text.count("\n") != n
-            or not all(map(str.endswith, blk, repeat("\n")))):
-        return None
-    b = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
-    ws = _WS_ASCII[b]
-    start = ~ws
-    start[1:] &= ws[:-1]
-    nl = np.flatnonzero(b == 10)
-    if len(nl) != n:
-        return None
-    first = np.concatenate(([0], nl[:-1] + 1))
-    per = np.add.reduceat(start.view(np.uint8), first, dtype=np.int64)
-    k = int(per[0])
-    if k < 1 or not np.all(per == k):
-        return None
-    tokens = text.split()
-    if len(tokens) != n * k:
-        return None
-    return tokens, k
-
-
-def _fast_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int, ids_out):
+def _fast_fort14_connectivity(lines, i: int, n_elems: int, n_verts: int, ids_out):
     """Bulk element parse for a dense, single-size file; None to fall back."""
-    try:
-        got = _bulk_tokens(lines, i, n_elems)
-        if got is None or got[1] not in (5, 6):
+    def pick(rows):
+        k = rows.shape[1] - 2
+        if k not in (3, 4) or not (rows[:, 1] == k).all():
             return None
-        tokens, k = got
-        arr = np.array(tokens, dtype=np.int64).reshape(n_elems, k)
-        if not np.array_equal(arr[:, 0], np.arange(1, n_elems + 1)):
-            return None
-        if not np.all(arr[:, 1] == k - 2):
-            return None
-        conn = arr[:, 2:]
+        conn = rows[:, 2:]
         if conn.min() < 1 or conn.max() > n_verts:
             return None  # let the loop raise the exact message
-        conn = (conn - 1).astype(int)
-    except Exception:
+        return conn - 1
+
+    conn = number_rows(lines, i, n_elems, np.int64, pick)
+    if conn is None:
         return None
     if ids_out is not None:
         ids_out.extend(range(1, n_elems + 1))
-    return conn, i + n_elems
+    return conn.astype(int, copy=False), i + n_elems
 
 
-def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None) -> tuple:
+def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = None,
+                        bare: Opt[list] = None) -> tuple:
     """Parse ``n_verts`` node rows starting at line ``i``.
 
     If ``ids_out`` is a list, the file node ids are appended to it in file order.
+    If ``bare`` is a list, the 1-based line numbers of rows without a depth are.
 
     Returns
     -------
@@ -3755,11 +3844,17 @@ def _read_fort14_points(lines: list, i: int, n_verts: int, ids_out: Opt[list] = 
         Rows are positional; node ids are reported through ``ids_out``.
     """
     pts = np.zeros((n_verts, 3))
-    for j in range(n_verts):
-        p = lines[i].split(); i += 1
-        pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
-        if ids_out is not None:
-            ids_out.append(p[0])  # raw token; converted in one C-level pass
+    try:
+        for j, row in enumerate(each_row(lines, i, n_verts)):
+            p = row.split(); i += 1
+            pts[j] = [float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 else 0.0]
+            if len(p) < 4 and bare is not None:
+                bare.append(i)
+            if ids_out is not None:
+                ids_out.append(p[0])  # raw token; converted in one C-level pass
+    except (IndexError, ValueError) as e:
+        why = "too few values" if isinstance(e, IndexError) else e
+        raise Fort14ParseError(f"fort.14 line {i}: bad node row: {why}") from None
     return pts, i
 
 
@@ -3787,7 +3882,7 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
     ids_out : list, optional
         Receives the element ids in file order.
     notes : list, optional
-        ``None`` (default) is the strict read (#364). A list selects the
+        ``None`` (default) is the strict read. A list selects the
         lenient read: a short row is padded and a fractional id truncated as
         before, and each defect is appended to ``notes``.
 
@@ -3813,10 +3908,14 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
     elem_ids: list = []
     has_tri = False
     has_quad = False
-    for j in range(n_elems):
-        p = lines[i].split(); i += 1
-        elem_id = int(p[0])
-        n_verts_elem = int(p[1])
+    for row in each_row(lines, i, n_elems):
+        p = row.split(); i += 1
+        try:
+            elem_id = int(p[0])
+            n_verts_elem = int(p[1])
+        except (IndexError, ValueError) as e:
+            why = "too few values" if isinstance(e, IndexError) else e
+            raise Fort14ParseError(f"fort.14 line {i}: bad element row: {why}") from None
         slc = p[2:2 + n_verts_elem]
         if len(slc) != n_verts_elem:  # i is now the 1-based line number of this row
             msg = (f"fort.14 line {i}: element {elem_id} declares {n_verts_elem} nodes, "
@@ -3870,6 +3969,22 @@ def _read_fort14_connectivity(lines: list, i: int, n_elems: int, n_verts: int,
     return conn, i
 
 
+def _fast_fort14_node_list(lines, i: int, n_seg: int, pos: Opt[dict], n_verts: int) -> Opt[list]:
+    """Boundary node rows without comments, all ids known; None to fall back."""
+    if not isinstance(lines, TextLines) or not 0 < n_seg <= len(lines) - i:
+        return None
+    text = lines.text(i, n_seg)
+    if "!" in text:
+        return None
+    try:
+        ids = [int(row.split(None, 1)[0]) for row in text.removesuffix("\n").split("\n")]
+        if pos is not None:
+            return [pos[nid] for nid in ids]
+    except (ValueError, IndexError, KeyError):
+        return None  # let the loop raise the exact message
+    return [nid - 1 for nid in ids] if min(ids) >= 1 and max(ids) <= n_verts else None
+
+
 def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NMAP) -> tuple:
     """Read ``n_seg`` boundary node rows; returns ``(0-based nodes, next index)``.
 
@@ -3877,6 +3992,9 @@ def _read_fort14_node_list(lines: list, i: int, n_seg: int, nmap: tuple = _NO_NM
     (None when ids run 1..N). An id outside the file raises ``_MeshIdError``.
     """
     pos, n_verts = nmap
+    nodes = _fast_fort14_node_list(lines, i, n_seg, pos, n_verts)
+    if nodes is not None:
+        return nodes, i + n_seg
     nodes = []
     for _ in range(n_seg):
         nid, _toks = _boundary_int(lines, i, "boundary node id")
@@ -3893,7 +4011,7 @@ def _quad_corners_ok(px, py) -> bool:
 
     Corner ``k`` passes when ``cross(p[k+1]-p[k], p[k-1]-p[k]) >
     _SJ_MIN * |u| * |w|``. Catches reflex ("dart") quads that two positive
-    diagonal triangles miss. (#306)
+    diagonal triangles miss.
     """
     for k in range(4):
         ux = px[(k + 1) % 4] - px[k]; uy = py[(k + 1) % 4] - py[k]
@@ -3922,28 +4040,37 @@ def _read_fort14_open_segments(lines: list, i: int, segments: list, state: dict,
 
 
 def _read_fort14_flow_segments(lines: list, i: int, segments: list, nmap: tuple = _NO_NMAP,
-                               notes: Opt[list] = None) -> int:
-    """Parse the NBOU block, appending to ``segments``; returns the next index."""
+                               notes: Opt[list] = None, lost: Opt[list] = None) -> int:
+    """Parse the NBOU block, appending to ``segments``; returns the next index.
+
+    ``lost`` (a list) receives the ibtype of each barrier or periodic segment whose rows
+    hold more than the node id.
+    """
     nbou, _ = _boundary_int(lines, i, "NBOU count"); i += 1
     _boundary_int(lines, i, "NBOU total-node count"); i += 1  # not used
     for _ in range(nbou):
         n_seg, hdr = _boundary_int(lines, i, "segment node count"); i += 1
         ibtype = _fort14_lead_int(hdr, 1, notes)
+        first = i
         nodes, i = _read_fort14_node_list(lines, i, n_seg, nmap)
+        if (lost is not None and ibtype in _FORT14_PAIRED
+                and any(len(_boundary_tokens(lines[k])) > 1 for k in range(first, i))):
+            lost.append(ibtype)
         segments.append({"kind": "flow", "ibtype": ibtype, "nodes": np.array(nodes, dtype=int)})
     return i
 
 
 def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
                                    notes: Opt[list] = None, path=None,
-                                   stacklevel: int = 1) -> tuple:
+                                   stacklevel: int = 1, lost: Opt[list] = None) -> tuple:
     """Parse the NOPE/NBOU block into boundary-segment dicts.
 
     A missing block leaves the list empty without a warning, because legacy
     meshes have none. A block that ends early keeps the segments read so far;
-    ``_warn_truncated_boundary`` reports it. A malformed row keeps the segments
-    before it and warns with the line number, the parse error and what was
-    kept (#346). ``stacklevel`` counts from the caller of this helper.
+    ``_check_boundary_block`` reports it. A row that is not a number raises
+    ``Fort14ParseError`` with the line number. With ``notes`` (``strict=False``)
+    it warns, and the segments before it are kept. ``stacklevel`` counts
+    from the caller of this helper.
 
     Returns
     -------
@@ -3954,7 +4081,7 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
     state = {"present": False}
     try:
         i = _read_fort14_open_segments(lines, i, segments, state, nmap, notes)
-        _read_fort14_flow_segments(lines, i, segments, nmap, notes)
+        _read_fort14_flow_segments(lines, i, segments, nmap, notes, lost)
     except IndexError:
         pass  # file ended: no block (legacy mesh), or a truncated one
     except _MeshIdError:
@@ -3962,6 +4089,8 @@ def _read_fort14_boundary_segments(lines: list, i: int, nmap: tuple = _NO_NMAP,
     except ValueError as e:
         n_open = sum(s["kind"] == "open" for s in segments)
         where = f"{path}: " if path is not None else ""
+        if notes is None:
+            raise Fort14ParseError(f"{where}malformed boundary block: {e}") from e
         warnings.warn(
             f"{where}Malformed boundary section in fort.14 file: {e}. Kept the "
             f"{len(segments)} segments before it ({n_open} open, "
@@ -3977,11 +4106,9 @@ def _fort14_loss_findings(segs) -> list:
     ``category`` is ``"barrier"`` (flow segment with a barrier ibtype: back
     nodes, heights and coefficients not written) or ``"nodestring"`` (dropped).
     """
-    from .fort14_io import _IBTYPE_1SIDED_BARRIER, _IBTYPE_2SIDED_BARRIER
-    barrier = _IBTYPE_1SIDED_BARRIER | _IBTYPE_2SIDED_BARRIER
     found = []
     for k, s in enumerate(segs):
-        if s["kind"] == "flow" and s.get("ibtype") in barrier:
+        if s["kind"] == "flow" and s.get("ibtype") in _FORT14_BARRIERS:
             found.append(("barrier", k, s["ibtype"]))
         elif s["kind"] == "nodestring":
             found.append(("nodestring", k, None))
@@ -4020,8 +4147,7 @@ def _fort14_warn_loss(findings, label: str, stacklevel: int) -> None:
 def _write_fort14_boundaries(f, mesh) -> list:
     """Write the NOPE/NBOU block to the open file ``f``; return the loss findings.
 
-    Always emitted — a canonical fort.14 carries the trailing block even with
-    zero open/flow segments (written 0/0/0/0). (#216)
+    The block is always written, as 0/0/0/0 without open or flow segments.
 
     Barrier flow segments lose their back nodes, heights and coefficients, and
     ``nodestring`` segments are dropped. The writer does not warn: it returns
@@ -4064,7 +4190,7 @@ _PROGRESS_CHUNK = 20000
 
 
 def _fort14_write_report(mesh):
-    """Field report for a fort.14 write of ``mesh`` (#311).
+    """Field report for a fort.14 write of ``mesh``.
 
     Lists what the file will not carry or carries by default. ``index`` holds
     positions in ``mesh.boundary_segments``. ``IBTYPEE`` comes first, as in
@@ -4130,24 +4256,24 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = Fa
             name or boundary block, and dropped file ids, barrier columns and
             nodestring segments; ``index`` holds positions in
             ``mesh.boundary_segments``. The report does not replace the
-            ``UserWarning``. Default False: the attribute is not touched and
-            the file is byte-identical. (#311)
+            ``UserWarning``. Default False: the attribute is not touched. The
+            file is the same either way.
 
     Returns:
-        ``True`` on success. (#216)
+        ``True`` on success.
+
+    Raises:
+        ValueError: a coordinate or depth is NaN or infinite. No file is written.
 
     Notes:
-        Node, element, and boundary records (NOPE/NBOU) are written. The
-        trailing NOPE/NBOU boundary block is **always** emitted — a canonical
-        ADCIRC fort.14 carries it even when the mesh has zero boundary
-        segments (written as ``0``/``0``/``0``/``0``). Open and plain flow
+        The NOPE/NBOU boundary block is always written, as
+        ``0``/``0``/``0``/``0`` when the mesh has no segments. Open and plain flow
         segments on ``mesh.boundary_segments`` keep their node lists and
         ibtype. The write is not lossless for barrier flow segments (ibtype 3,
         13, 23, 4, 24, 64, 5, 25): the back nodes, heights and coefficients
         are not written. ``nodestring`` segments are dropped. Both emit a
         ``UserWarning`` (``ValueError`` with ``strict=True``). Use
         ``fort14_io.read_fort14_raw`` / ``write_fort14_raw`` to keep them.
-        (#216)
 
     Example:
         >>> write_fort14(mesh, "output.14")
@@ -4156,6 +4282,7 @@ def write_fort14(mesh, filename: str, *, strict: bool = False, report: bool = Fa
     if strict:
         _fort14_check_strict(mesh, "fort.14 write")
     live_connectivity(mesh.connectivity_list, "fort.14 write", _stacklevel)
+    check_finite(mesh.points, "fort.14 write")
     with open(filename, 'w', encoding='utf-8', newline='\n') as f:
         findings = _write_fort14_stream(mesh, f, _progress=_progress)
     if report:
@@ -4187,10 +4314,11 @@ def _fort14_elem_text(block, start: int) -> str:
         return ""
     ids = np.arange(start + 1, start + k + 1, dtype=np.int64)
     v = block.astype(np.int64) + 1
-    if block.shape[1] == 3 or bool((block[:, 3] == block[:, 0]).all()):
+    # A triangle repeats a vertex in slot 4: the first, or the last before the adjacencies are built.
+    tri = None if block.shape[1] == 3 else (block[:, 3] == block[:, 0]) | (block[:, 3] == block[:, 2])
+    if tri is None or bool(tri.all()):
         arr = np.column_stack([ids, np.full(k, 3, dtype=np.int64), v[:, :3]])
         return ("%d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())
-    tri = block[:, 3] == block[:, 0]
     if not tri.any():
         arr = np.column_stack([ids, np.full(k, 4, dtype=np.int64), v])
         return ("%d %d %d %d %d %d\n" * k) % tuple(arr.ravel().tolist())

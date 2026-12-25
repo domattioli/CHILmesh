@@ -12,7 +12,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-CANONICALIZATION_REVISION = 'binary64-repr-v1'
+CANONICALIZATION_REVISION = 'binary64-repr-v2'  # v2: an element is a ring, see ring()
 PARSER_REVISION = 'fort14-reference-v1'
 
 
@@ -23,6 +23,22 @@ class ReferenceError(ValueError):
 def significant_digits(token):
     mantissa = re.split('[eE]', token.lstrip('+-'))[0].replace('.', '')
     return len(mantissa.lstrip('0'))
+
+
+def ring(nodes):
+    """The same polygon for every start corner and direction: smallest ID first, then its smaller neighbour.
+
+    A reader may turn an element. CHILmesh turns the ones that a file lists clockwise, such as those
+    across the date line of a global mesh. The corner order around the element still has to match.
+    """
+    first = nodes.index(min(nodes))
+    nodes = nodes[first:] + nodes[:first]
+    return nodes if nodes[1] < nodes[-1] else nodes[:1] + nodes[:0:-1]
+
+
+def element_line(line):
+    ident, arity, *nodes = line.split()
+    return ' '.join([ident, arity, *map(str, ring([int(n) for n in nodes]))])
 
 
 def _positive(token):
@@ -66,7 +82,8 @@ def _merge_group(paths, output):
             stream.write(row)
 
 
-def _canonical_file(chunks, output, directory):
+def _canonical_file(chunks, output, directory, canonical=None):
+    """Write the sorted rows. Returns the hash of the file, the hash of the canonical rows, and the count."""
     # Bound open file descriptors as well as the in-memory record chunk.
     generation = 0
     while len(chunks) > 32:
@@ -77,7 +94,7 @@ def _canonical_file(chunks, output, directory):
             merged.append(target)
         chunks = merged
         generation += 1
-    digest, previous, count = hashlib.sha256(), None, 0
+    digest, rows, previous, count = hashlib.sha256(), hashlib.sha256(), None, 0
     with ExitStack() as stack:
         streams = [stack.enter_context(p.open()) for p in chunks]
         out = stack.enter_context(output.open('xb'))
@@ -85,10 +102,12 @@ def _canonical_file(chunks, output, directory):
             ident = int(line.split(' ', 1)[0])
             if previous == ident:
                 raise ReferenceError('duplicate ID')
-            raw = (('\n' if count else '') + line.rstrip('\n')).encode('utf-8')
+            line, start = line.rstrip('\n'), '\n' if count else ''
+            raw = (start + line).encode('utf-8')
             digest.update(raw); out.write(raw)
+            if canonical: rows.update((start + canonical(line)).encode('utf-8'))
             previous, count = ident, count + 1
-    return digest.hexdigest(), count
+    return digest.hexdigest(), (rows if canonical else digest).hexdigest(), count
 
 
 def build_reference(path, output_dir, *, name=None, version=None, served_sha256=None,
@@ -158,8 +177,8 @@ def build_reference(path, output_dir, *, name=None, version=None, served_sha256=
                 raise ReferenceError('served digest mismatch')
             nodes_path = output_dir / f'{raw_hash}.nodes'
             elements_path = output_dir / f'{raw_hash}.elements'
-            nh, nc = _canonical_file(node_chunks, nodes_path, scratch)
-            eh, ec = _canonical_file(element_chunks, elements_path, scratch)
+            nodes_file, nh, nc = _canonical_file(node_chunks, nodes_path, scratch)
+            elements_file, eh, ec = _canonical_file(element_chunks, elements_path, scratch, element_line)
         except (UnicodeError, sqlite3.IntegrityError, OverflowError) as exc:
             raise ReferenceError(f'invalid source/duplicate ID: {exc}') from exc
         finally:
@@ -173,7 +192,7 @@ def build_reference(path, output_dir, *, name=None, version=None, served_sha256=
                 precision_token_count_gt17=precision, malformed=[], nonfinite=[], duplicate=[], missing=[],
                 verification_state='incomplete' if precision else 'verified',
                 nodes_path=str(nodes_path.resolve()), elements_path=str(elements_path.resolve()),
-                evidence_hashes={'nodes': nh, 'elements': eh}, rights_ruling_id=None,
+                evidence_hashes={'nodes': nodes_file, 'elements': elements_file}, rights_ruling_id=None,
                 boundary_section_sha256=boundary_digest.hexdigest(),
                 file_order_ids_sequential=dict(sequential),
                 sort_chunks=len(node_chunks) + len(element_chunks))

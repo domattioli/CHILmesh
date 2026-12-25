@@ -1,12 +1,10 @@
 """Rust quad-edge backend for CHILmesh.
 
-This module wraps the compiled chilmesh_core extension (PyO3/maturin).
-It provides the same logical interface as the C++ backend wrapper.
+Wraps the compiled chilmesh_core extension.
 
-STATUS: FROZEN (2026-07-14). This backend is kept and output-equivalent to
-Python, but is not developed further and is not the recommended compiled
-backend. Use the C++ backend instead. See
-``docs/RUST_EVALUATION.md`` and ``src/chilmesh_core/STATUS.md``.
+Frozen: this backend gives the same output as Python but is not developed
+further. Use the C++ backend instead. See ``docs/RUST_EVALUATION.md`` and
+``src/chilmesh_core/STATUS.md``.
 
 Usage::
 
@@ -39,7 +37,7 @@ def _require_rust() -> None:
 
 
 def full_init(points: np.ndarray, connectivity: np.ndarray) -> Any:
-    """Build quad-edge mesh with full adjacency and skeletonization.
+    """Build a quad-edge mesh with adjacency and layers.
 
     Parameters
     ----------
@@ -51,7 +49,7 @@ def full_init(points: np.ndarray, connectivity: np.ndarray) -> Any:
     Returns
     -------
     RustMesh
-        Rust quad-edge mesh object with adjacency and skeletonization.
+        Rust quad-edge mesh object with adjacency and layers.
     """
     _require_rust()
     pts = np.asarray(points[:, :2], dtype=np.float64, order='C')

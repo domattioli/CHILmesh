@@ -36,7 +36,6 @@ docs/introspections/ export-ignore
 specs/ export-ignore
 *introspect*.yml export-ignore
 .github/ export-ignore
-docs/LEXICON_PROPOSAL.md export-ignore
 CODEX.md export-ignore
 COPILOT.md export-ignore
 copilot-instructions.md export-ignore

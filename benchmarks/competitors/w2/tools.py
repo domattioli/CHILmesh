@@ -51,7 +51,8 @@ def all_tools() -> list:
     return ["chilmesh"] + sorted(COMPETITORS)
 
 # Fair mode inventories all tools without changing the legacy W2 scheduling API.
-FAIR_TOOLS = ('chilmesh', 'adcircpy', 'thalassa', 'xarray', 'oceanmesh', 'OceanMesh2D')
+FAIR_TOOLS = ('chilmesh', 'adcircpy', 'ocsmesh', 'thalassa', 'xarray', 'oceanmesh', 'OceanMesh2D')
+FORT14_READERS = ('chilmesh', 'adcircpy', 'ocsmesh')
 FAIR_OPERATIONS = ('parse', 'parse-netcdf', 'adjacency-cpp', 'adjacency-python',
                    'locate-tree-build', 'locate-query', 'render', 'stations', 'write', 'full-init')
 NETCDF_ONLY_REASON = '{tool} reads NetCDF; native fort.14 work is not comparable'
@@ -70,7 +71,7 @@ def operation_contract(tool, operation, *, options=None):
         reason = 'W1-only tool; no W2 operation contract' + ('; Octave runtime is not Python equivalent' if tool == 'OceanMesh2D' else '')
     elif operation == 'parse' and tool in ('thalassa', 'xarray'):
         reason = NETCDF_ONLY_REASON.format(tool=tool)
-    elif operation == 'parse' and tool in ('chilmesh', 'adcircpy'):
+    elif operation == 'parse' and tool in FORT14_READERS:
         equivalence, reason = 'like-for-like', 'requires verified actual native output and original ID mapping'
     elif operation == 'parse-netcdf' and tool in ('thalassa', 'xarray'):
         equivalence, reason = 'like-for-like', 'conversion / NetCDF only; verified fair-netcdf-v1 lineage required; no native ratio'
@@ -81,8 +82,8 @@ def operation_contract(tool, operation, *, options=None):
                     measured_work=operation, required_output='canonical mesh content' if operation.startswith('parse') else operation,
                     materialization='complete before END', prerequisites=[] if operation.startswith('parse') else ['verified parsed input'],
                     output_verification='actual output after END ACK')
-    contract['tools_covered'] = ['chilmesh', 'adcircpy'] if operation == 'parse' and tool in ('chilmesh', 'adcircpy') else [tool]
-    contract['canonicalization_revision'] = 'binary64-repr-v1'
+    contract['tools_covered'] = list(FORT14_READERS) if operation == 'parse' and tool in FORT14_READERS else [tool]
+    contract['canonicalization_revision'] = 'binary64-repr-v2'
     identity = {key: value for key, value in contract.items() if key not in ('tool', 'actual_backend', 'reason')}
     contract['contract_id'] = hashlib.sha256(json.dumps(identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return contract

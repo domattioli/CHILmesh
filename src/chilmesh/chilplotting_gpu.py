@@ -1,4 +1,4 @@
-"""GPU render backend for :mod:`chilmesh.chilplotting` (CHILmesh #167, Phase A).
+"""GPU render backend for :mod:`chilmesh.chilplotting`.
 
 Renders a mesh from bare ``points`` + ``connectivity`` arrays through
 ``pygfx`` / ``wgpu`` (Metal, Vulkan, D3D12 or GL, whichever ``wgpu`` finds).
@@ -14,17 +14,17 @@ Design notes
   element id and ``elem_of_tri`` maps each triangle back to its element.
 * Every triangle owns three private vertices, so a per-element scalar becomes a
   per-vertex texture coordinate sampled through a 1-D colormap texture on the
-  GPU. This costs 3 vertices per triangle but makes
-  :meth:`GPUMeshView.set_scalar` an O(n_elements) buffer write with no geometry
-  rebuild. Position and index buffers are uploaded once.
-* Colormaps come from matplotlib (already a hard dependency), so colours match
-  the matplotlib backend for any registered colormap name.
+  GPU. :meth:`GPUMeshView.set_scalar` is then an O(n_elements) buffer write;
+  position and index buffers are uploaded once.
+* Colormaps come from matplotlib, so colours match the matplotlib backend.
 """
 from __future__ import annotations
 
 from typing import Optional, Sequence, Tuple
 
 import numpy as np
+
+from . import _date_line
 
 try:  # the optional [gpu] extra
     import wgpu
@@ -151,6 +151,8 @@ class GPUMeshView:
 
         self._n_elem = len(conn)
         self._vmin, self._vmax = vmin, vmax
+        # Elements at the date line run on past the last longitude, as in chilplotting.
+        globe = _date_line.on_globe(pts, conn)
         self._bounds = (pts[:, 0].min(), pts[:, 0].max(),
                         pts[:, 1].min(), pts[:, 1].max())
         # Shift to the bbox centre in float64 so float32 GPU buffers keep their
@@ -159,9 +161,14 @@ class GPUMeshView:
                                  (self._bounds[2] + self._bounds[3]) / 2])
 
         tris, self._elem_of_tri = _triangulate(conn)
-        xy = (pts[:, :2] - self._origin).astype(np.float32)
+        corners = _date_line.draw_xy(pts, conn, globe)[self._elem_of_tri]
+        # Position of each triangle corner within its element's row.
+        slot = (conn[self._elem_of_tri][:, None, :] == tris[:, :, None]).argmax(axis=2)
+        corners = np.take_along_axis(corners, slot[:, :, None], axis=1)
+        if globe:
+            self._bounds = (self._bounds[0], np.nanmax(corners[..., 0]), *self._bounds[2:])
         positions = np.zeros((len(tris) * 3, 3), dtype=np.float32)
-        positions[:, :2] = xy[tris.ravel()]
+        positions[:, :2] = np.nan_to_num(corners - self._origin).reshape(-1, 2)  # NaN: not drawn
         indices = np.arange(len(tris) * 3, dtype=np.uint32).reshape(-1, 3)
 
         self.canvas = canvas if canvas is not None else OffscreenRenderCanvas(
@@ -189,7 +196,7 @@ class GPUMeshView:
         if edge_color is not None:
             e = _unique_edges_vec(conn)
             seg = np.zeros((len(e) * 2, 3), dtype=np.float32)
-            seg[:, :2] = xy[e.ravel()]
+            seg[:, :2] = (_date_line.draw_xy(pts, e, globe) - self._origin).reshape(-1, 2)
             self.edges = gfx.Line(
                 gfx.Geometry(positions=seg),
                 gfx.LineSegmentMaterial(thickness=linewidth, color=edge_color,

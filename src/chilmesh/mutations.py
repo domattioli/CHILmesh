@@ -1,11 +1,4 @@
-"""Topology mutation operations for adaptive mesh refinement.
-
-Provides single and bulk mesh modification operations (split, swap, merge, insert, remove)
-without modifying the original CHILmesh instance. Preserves all adjacency invariants
-and mixed-element padding conventions.
-
-Ref: specs/phase-5-mutation/spec.md
-"""
+"""Edits of the mesh topology: split, swap, merge, insert, remove and collapse."""
 
 from __future__ import annotations
 
@@ -20,13 +13,12 @@ _SWAP_DIAGONAL_TOL = 1e-10
 
 
 class MutableMesh:
-    """Wrapper enabling topology mutations on a CHILmesh instance.
+    """Edits the topology of a CHILmesh in place.
 
-    Operations are performed in-place on the wrapped mesh. All operations
-    maintain adjacency invariants and element orientation (CCW).
+    Every edit keeps the adjacencies valid and the elements counter-clockwise.
 
-    Mixed-element padding: Operations respect quad padding (elem_type==4 means
-    quad; elem_type==3 or <4 means triangle or padded quad element).
+    Edits work in the plane: each one raises ``ValueError`` on a mesh with
+    elements that cross the date line or lie at a pole.
     """
 
     def __init__(self, mesh: CHILmesh):
@@ -43,15 +35,14 @@ class MutableMesh:
         assert self.mesh.points.shape[0] == n_verts
         assert self.mesh.points.shape[1] >= 2
 
+    def _refuse_date_line(self) -> None:
+        """Every edit measures raw x and y, so refuse a mesh that crosses the date line or a pole."""
+        self.mesh._refuse_date_line("editing")
+
     def split_triangle(
         self, elem_id: int, point: Opt[np.ndarray] = None
     ) -> np.ndarray:
-        """Split a triangle into 4 smaller triangles.
-
-        Subdivides a single triangle into 4 congruent triangles by:
-        1. Inserting a new vertex at the barycenter (or given point)
-        2. Connecting it to all 3 original vertices
-        3. Updating adjacency structures
+        """Split a triangle into 3 by joining a new vertex to its corners.
 
         Parameters
         ----------
@@ -63,7 +54,7 @@ class MutableMesh:
         Returns
         -------
         ndarray
-            Array of 4 new element IDs (original + 3 new)
+            Array of 3 element IDs (the original and 2 new)
 
         Raises
         ------
@@ -72,8 +63,9 @@ class MutableMesh:
         ValueError
             If element is not a triangle (has 4 vertices)
         RuntimeError
-            If point is outside element bounds
+            If point is outside the element, or the element has no area
         """
+        self._refuse_date_line()
         if elem_id < 0 or elem_id >= self.mesh.n_elems:
             raise IndexError(f"Element {elem_id} out of range [0, {self.mesh.n_elems})")
 
@@ -113,11 +105,8 @@ class MutableMesh:
     def split_edge(self, u: int, v: int, at: float = 0.5) -> np.ndarray:
         """Split interior edge ``(u, v)`` into 4 triangles via a midpoint vertex.
 
-        The two triangles incident to interior edge ``(u, v)`` are each bisected
-        by a new vertex at ``u + at*(v - u)`` (midpoint when ``at == 0.5``),
-        turning 2 triangles into 4. The new vertex has valence 4 (even), adding
-        even-valence topology without the odd-valence injection that a
-        point-in-triangle ``insert_vertex`` would cause (ref #237).
+        The new vertex at ``u + at*(v - u)`` bisects the two triangles of the
+        edge, and has valence 4.
 
         Parameters
         ----------
@@ -140,6 +129,7 @@ class MutableMesh:
             If ``at`` is not in (0, 1), ``(u, v)`` is not an edge, the edge is
             on the boundary, or either incident element is not a triangle.
         """
+        self._refuse_date_line()
         if not (0.0 < at < 1.0):
             raise ValueError(f"at={at} must be in the open interval (0, 1)")
 
@@ -182,11 +172,8 @@ class MutableMesh:
     def split_boundary_edge(self, u: int, v: int, at: float = 0.5) -> np.ndarray:
         """Split boundary edge ``(u, v)`` into 2 triangles via an edge vertex.
 
-        The single triangle incident to boundary edge ``(u, v)`` is bisected by
-        a new vertex at ``u + at*(v - u)`` (midpoint when ``at == 0.5``), turning
-        1 triangle into 2. Companion to :meth:`split_edge` for the boundary case
-        (ref #237, secondary acceptance item). The new vertex has valence 3 (two
-        boundary edges to ``u``/``v`` plus one interior edge to the apex).
+        The new vertex at ``u + at*(v - u)`` bisects the triangle of the edge,
+        and has valence 3. For an interior edge see :meth:`split_edge`.
 
         Parameters
         ----------
@@ -210,6 +197,7 @@ class MutableMesh:
             interior (two incident triangles), or the incident element is not a
             triangle.
         """
+        self._refuse_date_line()
         if not (0.0 < at < 1.0):
             raise ValueError(f"at={at} must be in the open interval (0, 1)")
 
@@ -264,13 +252,13 @@ class MutableMesh:
         tri = self._tri_ccw(a, b, c)
         self.mesh.connectivity_list[elem_id, :3] = tri
         if self.mesh.connectivity_list.shape[1] == 4:
-            self.mesh.connectivity_list[elem_id, 3] = tri[2]
+            self.mesh.connectivity_list[elem_id, 3] = tri[0]
 
     def _append_triangle(self, a: int, b: int, c: int) -> int:
         """Append a new CCW triangle (a, b, c); return its element ID."""
         tri = self._tri_ccw(a, b, c)
         if self.mesh.connectivity_list.shape[1] == 4:
-            row = [tri[0], tri[1], tri[2], tri[2]]
+            row = [tri[0], tri[1], tri[2], tri[0]]
         else:
             row = tri
         self.mesh.connectivity_list = np.vstack(
@@ -283,8 +271,7 @@ class MutableMesh:
 
         Replaces edge (v0, v1) shared by triangles (v0, v1, v2) and (v0, v1, v3)
         with edge (v2, v3), creating new triangles (v0, v2, v3) and (v1, v2, v3).
-
-        Improves quality and restores anti-clockwise orientation violations.
+        Element quality is not checked.
 
         Parameters
         ----------
@@ -307,6 +294,7 @@ class MutableMesh:
             If the two triangles form a concave quad, or the swap would
             violate another invariant
         """
+        self._refuse_date_line()
         if edge_id < 0 or edge_id >= self.mesh.n_edges:
             raise IndexError(f"Edge {edge_id} out of range [0, {self.mesh.n_edges})")
 
@@ -374,6 +362,7 @@ class MutableMesh:
             If merging an element with itself, if the elements are not
             adjacent, or if either element is not a triangle.
         """
+        self._refuse_date_line()
         if elem_a == elem_b:
             raise ValueError("Cannot merge element with itself")
 
@@ -402,14 +391,12 @@ class MutableMesh:
     def remove_vertex(self, vert_id: int) -> None:
         """Remove an interior vertex and re-triangulate the resulting cavity.
 
-        Coarsening / degenerate-vertex removal. The incident elements (which
-        must be triangles) are deleted and the surrounding ring is fan
-        re-triangulated without the removed vertex.
+        The incident elements (which must be triangles) are deleted and the
+        surrounding ring is fan re-triangulated without the removed vertex.
 
-        Tombstone convention: deleted elements are marked ``-1`` (consistent
-        with ``merge_elements``); the removed vertex is left orphaned in
-        ``points`` (``n_verts`` unchanged, no renumbering) so existing vertex
-        IDs stay stable for callers and incremental adjacency (see #162).
+        Deleted elements become rows of ``-1``. The removed vertex stays in
+        ``points`` without an element (``n_verts`` unchanged, no renumbering),
+        so vertex IDs stay stable.
 
         Parameters
         ----------
@@ -423,16 +410,17 @@ class MutableMesh:
         ValueError
             If ``vert_id`` is a boundary vertex (would change the domain
             boundary), is already orphaned, or has a non-triangular incident
-            element (not supported in v1).
+            element.
         RuntimeError
             If the cavity cannot be fan re-triangulated without producing a
             non-positive-area element.
         """
+        self._refuse_date_line()
         if vert_id < 0 or vert_id >= self.mesh.n_verts:
             raise IndexError(f"Vertex {vert_id} out of range [0, {self.mesh.n_verts})")
 
         if vert_id in {int(v) for v in self.mesh.boundary_node_indices()}:
-            raise ValueError(f"Vertex {vert_id} is on the boundary; cannot remove in v1")
+            raise ValueError(f"Vertex {vert_id} is on the boundary; cannot remove")
 
         incident = sorted(int(e) for e in self.mesh.get_vertex_elements(vert_id))
         if not incident:
@@ -442,7 +430,7 @@ class MutableMesh:
             if not self._is_triangle(eid):
                 raise ValueError(
                     f"Vertex {vert_id} has a non-triangular incident element {eid}; "
-                    "only triangular cavities are supported in v1"
+                    "only triangular cavities are supported"
                 )
 
         # Each incident triangle, walked from vert_id in its stored CCW order,
@@ -468,7 +456,7 @@ class MutableMesh:
         if new_tris is None:
             raise RuntimeError(
                 f"Cavity around vertex {vert_id} is not fan-triangulable "
-                "without inversion (non-convex); not supported in v1"
+                "without inversion (non-convex); not supported"
             )
 
         n_cols = self.mesh.connectivity_list.shape[1]
@@ -493,13 +481,13 @@ class MutableMesh:
         """Collapse an interior edge by merging its endpoints into one vertex.
 
         The two triangles incident to the edge degenerate to zero area and are
-        deleted; every element referencing the removed endpoint is rewritten to
-        reference the survivor. Standard coarsening / short-edge elimination.
+        deleted; every other element of the removed endpoint gets the survivor
+        in its place.
 
         Survivor: ``v0`` (the first endpoint of the edge), or the endpoint on
-        the boundary if only one is, so the domain keeps its shape. Tombstone ``-1`` for
-        the two collapsed elements; the removed endpoint is left orphaned in
-        ``points`` (``n_verts`` unchanged), consistent with ``remove_vertex``.
+        the boundary if only one is, so the domain keeps its shape. The two
+        deleted elements become rows of ``-1``; the removed endpoint stays in
+        ``points`` without an element (``n_verts`` unchanged).
 
         Parameters
         ----------
@@ -516,19 +504,20 @@ class MutableMesh:
         IndexError
             If ``edge_id`` is out of range.
         ValueError
-            If the edge is on the boundary (not supported in v1), if both
+            If the edge is on the boundary, if both
             endpoints are boundary vertices, or if one of its two elements is
             not a triangle.
         RuntimeError
             If the collapse would invert any incident element (signed-area sign
             flip); no mutation is applied in that case.
         """
+        self._refuse_date_line()
         if edge_id < 0 or edge_id >= self.mesh.n_edges:
             raise IndexError(f"Edge {edge_id} out of range [0, {self.mesh.n_edges})")
 
         elems = [int(e) for e in self.mesh.edge2elem(np.array([edge_id]))[0]]
         if -1 in elems:
-            raise ValueError(f"Edge {edge_id} is on the boundary; cannot collapse in v1")
+            raise ValueError(f"Edge {edge_id} is on the boundary; cannot collapse")
 
         edge_verts = self.mesh.edge2vert(np.array([edge_id]))[0]
         survivor, removed = int(edge_verts[0]), int(edge_verts[1])
@@ -607,11 +596,7 @@ class MutableMesh:
                 )
 
     def move_boundary_node(self, vert_id: int, new_xy: np.ndarray) -> None:
-        """Move a boundary vertex to new coordinates with inversion guard.
-
-        Pure coordinate update — topology (connectivity) is unchanged. The move
-        is validated against all incident elements before applying; if any
-        element would become non-positive-area the move is aborted.
+        """Move a boundary vertex; the connectivity is unchanged.
 
         Parameters
         ----------
@@ -627,8 +612,10 @@ class MutableMesh:
         ValueError
             If ``vert_id`` is not a boundary vertex.
         RuntimeError
-            If the move would invert any incident element; no mutation applied.
+            If the move would leave an incident element without positive area.
+            The vertex is not moved in that case.
         """
+        self._refuse_date_line()
         if vert_id < 0 or vert_id >= self.mesh.n_verts:
             raise IndexError(f"Vertex {vert_id} out of range [0, {self.mesh.n_verts})")
 
@@ -660,11 +647,10 @@ class MutableMesh:
         self._validate_invariants()
 
     def split_triangles(self, elem_ids: np.ndarray) -> np.ndarray:
-        """Split multiple triangles atomically; rebuild adjacencies once.
+        """Split triangles at their barycenters; rebuild adjacencies once.
 
-        Equivalent to N sequential ``split_triangle`` calls but with a single
-        adjacency + spatial-index rebuild at the end. Atomic: any per-element
-        precondition failure rolls back to the pre-call state.
+        Gives the elements of ``split_triangle`` called for each ID in turn. On
+        any error the mesh goes back to its state before the call.
 
         Parameters
         ----------
@@ -674,7 +660,7 @@ class MutableMesh:
         Returns
         -------
         ndarray
-            Concatenated array of new element IDs from all splits.
+            The 3 element IDs of each split, concatenated.
 
         Raises
         ------
@@ -683,26 +669,42 @@ class MutableMesh:
         ValueError
             If any element is not a triangle.
         RuntimeError
-            If a provided split point is outside its element; full rollback.
+            If an element has no area.
         """
+        self._refuse_date_line()
         elem_ids = np.asarray(elem_ids, dtype=int).ravel()
         snap = self._snapshot()
         new_ids_all: list = []
+        n_verts, n_elems = self.mesh.n_verts, self.mesh.n_elems
+        k = len(elem_ids)
+        # Room for all new rows at once; appending one by one copies the tables per element.
+        points = np.vstack([self.mesh.points, np.zeros((k, self.mesh.points.shape[1]))])
+        conn = np.vstack([self.mesh.connectivity_list,
+                          np.zeros((2 * k, self.mesh.connectivity_list.shape[1]), self.mesh.connectivity_list.dtype)])
+        n_cols = conn.shape[1]
+        self.mesh.points, self.mesh.connectivity_list = points, conn
         try:
             for eid in elem_ids:
-                if eid < 0 or eid >= self.mesh.n_elems:
-                    raise IndexError(f"Element {eid} out of range [0, {self.mesh.n_elems})")
-                elem = self.mesh.connectivity_list[eid]
-                n_cols = self.mesh.connectivity_list.shape[1]
+                if eid < 0 or eid >= n_elems:
+                    raise IndexError(f"Element {eid} out of range [0, {n_elems})")
+                elem = conn[eid].copy()
                 if n_cols == 4 and elem[3] != elem[0]:
                     raise ValueError(f"Element {eid} is not a triangle")
                 tri_verts = elem[:3]
                 p0, p1, p2 = self.mesh.points[tri_verts, :2]
                 point = (p0 + p1 + p2) / 3.0
                 self._validate_point_in_triangle(point, tri_verts)
-                new_vert_id = self._insert_vertex_internal(point, self._interpolated_depth(tri_verts, point))
-                new_ids = self._create_triangle_subdivisions(eid, tri_verts, new_vert_id)
-                new_ids_all.extend(new_ids.tolist())
+                if points.shape[1] > 2:
+                    points[n_verts, 2] = self._interpolated_depth(tri_verts, point)
+                points[n_verts, :2] = point
+                v0, v1, v2 = tri_verts
+                for row, tri in ((eid, (v0, v1, n_verts)), (n_elems, (v1, v2, n_verts)), (n_elems + 1, (v2, v0, n_verts))):
+                    conn[row, :3] = tri
+                    if n_cols == 4:
+                        conn[row, 3] = tri[0]
+                new_ids_all.extend([int(eid), n_elems, n_elems + 1])
+                n_verts, n_elems = n_verts + 1, n_elems + 2
+            self.mesh.n_verts, self.mesh.n_elems = n_verts, n_elems
         except Exception:
             self._restore(snap)
             raise
@@ -714,10 +716,10 @@ class MutableMesh:
     def smooth_topology(self, metric_threshold: float = 0.0, max_passes: int = 100) -> int:
         """Improve mesh quality by swapping interior edges that raise min angle.
 
-        Scans all interior edges each pass; swaps any edge whose flip raises
-        the minimum angle of the two adjacent triangles above
-        ``metric_threshold``. Repeats until no improvement or ``max_passes``
-        reached (monotone, always terminates).
+        Each pass scans all interior edges and swaps an edge when that raises
+        the minimum angle of its two triangles by more than
+        ``metric_threshold``. Stops after a pass without a swap or after
+        ``max_passes``.
 
         Parameters
         ----------
@@ -732,6 +734,7 @@ class MutableMesh:
         int
             Total number of edges swapped.
         """
+        self._refuse_date_line()
         n_swapped = 0
         for _ in range(max_passes):
             swapped_this_pass = 0
@@ -762,21 +765,18 @@ class MutableMesh:
     ) -> None:
         """Re-peel only the neighborhood affected by mutated elements.
 
-        Finds the earliest layer touched by ``elem_ids``, backs up ``radius``
-        layers, replays consumption of all earlier layers into fresh working
-        arrays, then re-peels from that start point — updating only
-        ``layers[start_layer:]`` and ``n_layers``.
+        Starts ``radius`` layers before the earliest layer touched by
+        ``elem_ids`` and keeps the layers before that.
 
-        Falls back to a full ``_peel()`` when the affected elements are
-        in the first ``radius`` layers or when no layer data exists yet.
+        Does a full peel when that start is layer 0, when no layer holds any
+        of the elements, or when the mesh has no layers yet.
 
         Parameters
         ----------
         elem_ids : array-like of int
             Element IDs changed by the most recent mutation.
         radius : int
-            How many layers *before* the first affected layer to start the
-            partial re-peel (provides a safety margin). Default 2.
+            How many layers before the first affected layer to start. Default 2.
         """
         elem_ids = np.asarray(elem_ids, dtype=int).ravel()
         layers = self.mesh.layers
@@ -1020,8 +1020,8 @@ class MutableMesh:
 
         Reuses ``old_eid`` slot for the new edge (no array resizing). Updates:
         Edge2Vert, EdgeMap, Vert2Edge, Edge2Elem (for 3 affected edges),
-        Vert2Elem (4 vertices), Elem2Edge (2 elements).  KD-trees are NOT
-        rebuilt here — caller must call ``mesh._invalidate_spatial_indices()``.
+        Vert2Elem (4 vertices), Elem2Edge (2 elements). The caller must call
+        ``mesh._invalidate_spatial_indices()``.
         """
         adj = self.mesh.adjacencies
         edge_map = adj['EdgeMap']
@@ -1150,7 +1150,7 @@ class MutableMesh:
     def _create_triangle_subdivisions(
         self, elem_id: int, tri_verts: np.ndarray, center_vert: int
     ) -> np.ndarray:
-        """Create 4 subdivisions of a triangle around center vertex.
+        """Create 3 subdivisions of a triangle around center vertex.
 
         Original triangle (v0, v1, v2) becomes:
         - (v0, v1, center)
@@ -1158,13 +1158,15 @@ class MutableMesh:
         - (v2, v0, center)
         - Original elem_id reused for first sub-triangle
 
-        Returns array of 4 element IDs.
+        Returns array of 3 element IDs.
         """
         v0, v1, v2 = tri_verts
         n_cols = self.mesh.connectivity_list.shape[1]
 
         # Update original element to first sub-triangle
         self.mesh.connectivity_list[elem_id, :3] = [v0, v1, center_vert]
+        if n_cols == 4:
+            self.mesh.connectivity_list[elem_id, 3] = v0
 
         # Append 3 new sub-triangles
         sub_elems = [
@@ -1176,7 +1178,7 @@ class MutableMesh:
             if n_cols == 3:
                 new_row = np.array([sub])
             else:  # n_cols == 4
-                new_row = np.array([[sub[0], sub[1], sub[2], sub[2]]])
+                new_row = np.array([[sub[0], sub[1], sub[2], sub[0]]])
 
             self.mesh.connectivity_list = np.vstack(
                 [self.mesh.connectivity_list, new_row]
@@ -1265,7 +1267,7 @@ class MutableMesh:
         quad = quad_from_tri_pair(self.mesh.points, self.mesh.connectivity_list[elem_a, :3], self.mesh.connectivity_list[elem_b, :3])
 
         if self.mesh.connectivity_list.shape[1] == 3:
-            self.mesh.connectivity_list = np.column_stack([self.mesh.connectivity_list, self.mesh.connectivity_list[:, 2]])
+            self.mesh.connectivity_list = np.column_stack([self.mesh.connectivity_list, self.mesh.connectivity_list[:, 0]])
 
         self.mesh.connectivity_list[elem_a, :] = quad
         self.mesh.connectivity_list[elem_b, :] = [-1, -1, -1, -1]
@@ -1275,7 +1277,7 @@ class MutableMesh:
     @staticmethod
     def _max_sq_dist(pts: np.ndarray) -> float:
         """Largest squared distance between two of the (n, 2) points; the size
-        scale of the degeneracy guards (#365). NaN input gives NaN."""
+        scale of the degeneracy guards. NaN input gives NaN."""
         d = pts[:, None, :] - pts[None, :, :]
         return float((d * d).sum(axis=2).max())
 
@@ -1392,6 +1394,7 @@ class MutableMesh:
             If no valid triangulation is found, for example when the point is
             in a concave quad. The mesh is unchanged in that case.
         """
+        self._refuse_date_line()
         point = np.asarray(point, dtype=float)[:2]
         elem_id = int(self.mesh.find_element(point))
         if elem_id == -1:

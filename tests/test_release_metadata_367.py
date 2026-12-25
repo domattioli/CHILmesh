@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 AUTHORS = ["Dominik O. Mattioli", "Ethan J. Kubatko"]
-LICENCE_FILES = ["LICENSE", "LICENSE-AI.md", "NOTICE"]
+LICENCE_FILES = ["LICENSE", "NOTICE"]
 
 
 def _toml(path: Path) -> dict:
@@ -72,7 +72,10 @@ def test_t1_authors_and_licence_expression():
     for project in (_project(), _cpp_project()):
         names = [a["name"] for a in project["authors"]]
         assert names == AUTHORS
-        assert project["license"] == expected_expr
+    assert _cpp_project()["license"] == expected_expr == "Apache-2.0"
+    # The wheel also holds the vendored truss loop, whose sources are MIT.
+    assert _project()["license"] == f"{expected_expr} AND MIT"
+    assert (ROOT / "LICENSE").read_bytes() == (ROOT / "LICENSES" / "Apache-2.0.txt").read_bytes()
 
 
 def test_t2_development_status_is_beta():
@@ -81,13 +84,12 @@ def test_t2_development_status_is_beta():
 
 
 def test_t3_citation_and_zenodo_agree_with_pyproject():
-    assert _cff_top_level("license") == "PolyForm-Noncommercial-1.0.0"
-    url = _cff_top_level("license-url")
-    assert url is not None and re.fullmatch(r"https://.+/LICENSE-AI\.md", url)
+    assert _cff_top_level("license") == _reuse_expression()
 
     assert _cff_authors() == AUTHORS
 
     zenodo = json.loads((ROOT / ".zenodo.json").read_text(encoding="utf-8"))
+    assert zenodo["license"] == "apache-2.0"
     creators = [c["name"] for c in zenodo["creators"]]
     flipped = [", ".join(reversed(n.rsplit(" ", 1))) for n in AUTHORS]
     assert creators == flipped

@@ -31,6 +31,7 @@ def fetch_mesh_file(name: str, dest_dir, *, registry=None, opener=None,
                     chunk_bytes: int = DEFAULT_CHUNK) -> dict:
     """Stream mesh ``name`` into ``dest_dir/<name>.14``.
 
+    A file already there with the hash the registry reports is used as it is, not downloaded again.
     Returns ``{"status": "ok", "path", "sha256", "bytes"}`` or a ``not-run`` /
     ``failed`` dict carrying ``reason``. Never raises for registry errors.
     """
@@ -53,6 +54,10 @@ def fetch_mesh_file(name: str, dest_dir, *, registry=None, opener=None,
     )
     dest = Path(dest_dir) / (name if name.endswith(".14") else f"{name}.14")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file():
+        with open(dest, "rb") as fh:
+            if hashlib.file_digest(fh, "sha256").hexdigest() == expected:
+                return {"status": "ok", "path": str(dest), "sha256": expected, "bytes": dest.stat().st_size}
     digest = hashlib.sha256()
     total = 0
     try:

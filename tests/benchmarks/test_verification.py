@@ -15,10 +15,34 @@ def test_actual_materialized_output(fair_fixture):
     assert evidence(fair_fixture)['verification_state'] == 'verified'
 
 
-@pytest.mark.parametrize('field,value', [('n_nodes', 0), ('n_elems', None), ('node_ids', [10, 10, 40, 80]), ('element_ids', [8, 9]), ('coordinates', [[0., 0., 1.], [1., 0., 2.], [1., 1., 3.], [0., 1., 4.]]), ('connectivity', [[40, 20, 10], [10, 20, 40, 80]])])
+@pytest.mark.parametrize('field,value', [('n_nodes', 0), ('n_elems', None), ('node_ids', [10, 10, 40, 80]), ('element_ids', [8, 9]), ('coordinates', [[0., 0., 1.], [1., 0., 2.], [1., 1., 3.], [0., 1., 4.]]), ('connectivity', [[10, 20, 80], [10, 20, 40, 80]]), ('connectivity', [[10, 20, 40], [10, 40, 20, 80]])])
 def test_corruption_and_missing(fair_fixture, field, value):
     out = copy.deepcopy(fair_fixture['adapter']); out[field] = value
     assert evidence(fair_fixture, out)['verification_state'] != 'verified'
+
+
+def test_a_turned_element_is_the_same_element(fair_fixture):
+    out = copy.deepcopy(fair_fixture['adapter']); out['connectivity'] = [[40, 20, 10], [80, 40, 20, 10]]
+    assert evidence(fair_fixture, out)['verification_state'] == 'verified'
+
+
+def test_chilmesh_output_across_the_date_line_is_verified(tmp_path):
+    from benchmarks.competitors.reference import build_reference
+    from benchmarks.competitors.verification import verify_output
+    from benchmarks.competitors.w2.measures import chilmesh_output
+    from chilmesh import CHILmesh
+    x, rows = [178., 179., 180., -179., -178.], []  # listed as counter-clockwise in the plane, so clockwise on the globe
+    for i in range(4):
+        a, b, c, d = i + 1, i + 2, i + 7, i + 6
+        rows += [[a, c, b], [a, d, c]] if i == 2 else [[a, b, c], [a, c, d]]
+    lines = [f'{n + 1} {x[n % 5]} {40. + n // 5} 1.0' for n in range(10)] + [f'{n + 1} 3 {r[0]} {r[1]} {r[2]}' for n, r in enumerate(rows)]
+    path = tmp_path / 'dateline.14'
+    path.write_text('\n'.join(['dateline', '8 10', *lines]) + '\n')
+    mesh = CHILmesh.read_from_fort14(path)
+    turned = (mesh.connectivity_list[:, :3] + 1 != rows).any(axis=1)
+    assert turned.sum() == 2 and turned[4:6].all()
+    proof = verify_output(chilmesh_output(mesh), build_reference(path, tmp_path / 'ref'))
+    assert (proof['verification_state'], proof['reasons']) == ('verified', [])
 
 
 @pytest.mark.parametrize('column', [0, 1, 2])

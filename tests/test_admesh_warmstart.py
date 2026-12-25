@@ -26,16 +26,7 @@ from chilmesh import (
 )
 from perf_budget import budget as perf_budget
 
-# Skip all tests if ADMESH is not available
-try:
-    import admesh
-    HAS_ADMESH = True
-except ImportError:
-    HAS_ADMESH = False
-    admesh_unavailable = pytest.mark.skipif(
-        not HAS_ADMESH,
-        reason="ADMESH not installed (pip install admesh or clone ./ADMESH)"
-    )
+# No skip without ADMESH: the truss loop is vendored (chilmesh._vendor_admesh_truss).
 
 
 # ============================================================================

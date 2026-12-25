@@ -16,11 +16,9 @@ authors:
     # orcid: https://orcid.org/0000-0000-0000-0000  # TODO: fill if available
 repository-code: "https://github.com/domattioli/CHILmesh"
 url: "https://github.com/domattioli/CHILmesh"
-license: PolyForm-Noncommercial-1.0.0
-# Both terms apply: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0. CFF 1.2.0 cannot express the AND.
-license-url: "https://github.com/domattioli/CHILmesh/blob/main/LICENSE-AI.md"
+license: Apache-2.0
 version: 2.0.0
-date-released: 2026-12-21
+date-released: 2026-12-25
 keywords:
   - mesh-processing
   - mesh-smoothing

@@ -1,4 +1,4 @@
-"""Partition quality report for element labelings (spec 005 US3)."""
+"""Partition quality report for element labelings."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -38,8 +38,6 @@ def partition_report(mesh, labels) -> PartitionReport:
         >>> rep = partition_report(mesh, partition_mesh(mesh, 2))
         >>> int(rep.sizes.sum()) == mesh.n_elems, rep.pieces.tolist()
         (True, [1, 1])
-
-    Tested by: tests/test_partition_report.py::test_sizes_imbalance_cut_pieces, ::test_disconnected_part, ::test_k_bounds.
     """
     labels = np.asarray(labels)
     n = mesh.n_elems
@@ -161,8 +159,6 @@ def partition_mesh(mesh, k: int, method: str = "spectral") -> np.ndarray:
         >>> labels = partition_mesh(mesh, 4)
         >>> partition_report(mesh, labels).imbalance <= 1.25
         True
-
-    Tested by: tests/test_partition_mesh.py::test_spectral_threshold, ::test_k_range, ::test_metis_missing.
     """
     n = mesh.n_elems
     if method not in ("spectral", "metis"):

@@ -7,7 +7,7 @@ name = "chilmesh"
 version = "2.0.0"
 description = "2D mesh library for hydrodynamic domains, with a Python API and an optional C++ backend"
 authors = [{name = "Dominik O. Mattioli"}, {name = "Ethan J. Kubatko"}]
-license = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Mattioli-NoAI-Training-1.0"
+license = "Apache-2.0 AND MIT"  # MIT: src/chilmesh/_vendor_admesh_truss.py, see NOTICE
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = [
@@ -38,15 +38,16 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.23",
-    "scipy>=1.10",
+    "scipy>=1.11",
     "matplotlib>=3.6",
 ]
 
 [project.optional-dependencies]
 # Prebuilt C++ backend (separate binary-wheel package). Compat contract:
-# chilmesh 1.5.x <-> chilmesh-cpp>=0.6,<0.7; bump both on any extension-API
+# chilmesh builds its tables with edge_tables and peel_tables, which chilmesh-cpp
+# has since 0.6.3 (an older one leaves the work to Python); bump both on any extension-API
 # change (docs/dev/PREBUILT_WHEELS_PLAN.md, Phase 0).
-cpp = ["chilmesh-cpp>=0.6,<0.7"]
+cpp = ["chilmesh-cpp>=0.6.3,<0.7"]
 dev = [
     "pytest>=7",
     "pytest-cov",
@@ -82,7 +83,7 @@ Documentation = "https://github.com/domattioli/CHILmesh#readme"
 [tool.setuptools]
 package-dir = {"" = "src"}
 packages = ["chilmesh", "chilmesh.utils", "chilmesh.data", "chilmesh.backends"]
-license-files = ["LICENSE", "LICENSE-AI.md", "NOTICE", "LICENSES/*"]
+license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 
 [tool.setuptools.package-data]
 "chilmesh.data" = ["*.fort.14", "*.14"]
@@ -112,6 +113,5 @@ ignore = ["E501"]
 "scripts/*" = ["E702"]
 # Optional-backend availability probes and lazy-loading setup.
 "src/chilmesh/__init__.py" = ["F401", "E402"]
-"tests/test_admesh_warmstart.py" = ["F401"]
 "tests/test_backend_info.py" = ["E402"]
 "scripts/benchmark_cpp.py" = ["E402"]

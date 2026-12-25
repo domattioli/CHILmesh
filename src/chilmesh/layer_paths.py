@@ -1,45 +1,35 @@
 """Ordered vertex paths along the outer boundary of a peel layer.
 
-Idiomatic Python port of MATLAB ``PathsOnOV.m`` from the legacy
-``QuADMesh-MATLAB/02_QuADMESH_Library/03_Layer_Paths`` library.
+Python port of MATLAB ``PathsOnOV.m`` from ``QuADMesh-MATLAB``.
 
-Graph-theoretic summary
------------------------
-For a given mesh layer ``k``, the algorithm operates on the subgraph
-``G = (V, E)`` where
+For a mesh layer ``k``, the algorithm works on the subgraph ``G = (V, E)`` where
 
 * ``V = layers["OV"][k]`` -- vertices on the layer's outer ring, and
 * ``E`` -- edges of the layer's sub-mesh (elements ``OE[k] ∪ IE[k]``) that
   appear in exactly one layer-element AND whose both endpoints lie in ``V``.
 
-``G`` is the layer's boundary ring graph. For a simply-connected annular
-layer it is a single cycle; for a donut it is two disjoint cycles; for
-layers with pinch points it is a multigraph with degree-≥3 "junction"
-vertices where the medial axis branches.
+For a simply-connected layer ``G`` is a single cycle; for a donut it is two
+disjoint cycles; for layers with pinch points it has "junction" vertices of
+degree 3 or more.
 
-The function decomposes ``G`` into an ordered set of closed walks
-(``Path[0]``, ``Path[1]``, …) covering every edge of ``G`` exactly once.
-This is a greedy Eulerian-style decomposition with two heuristics applied
-when more than one outgoing edge is available at a junction:
+``G`` is split into closed walks that cover every edge exactly once. At a
+junction with more than one edge left, the walk takes:
 
-1. Prefer the next edge that shares a layer-element with the previous
-   path-edge (keeps consecutive path-edges on the same face).
-2. Failing that, prefer the smallest turning angle (locally-straight path).
+1. the edge that shares a layer-element with the previous path-edge;
+2. failing that, the edge with the smallest turning angle.
 
-These match the intent of the MATLAB original; the order in which paths
-are seeded across components is intentionally simpler (junction-first,
-then any remaining vertex) but the resulting cover is graph-theoretically
-equivalent.
-
-Downstream heuristics (e.g. the Tri2Quad routine) consume the returned
-paths to walk vertices in a consistent order around each layer.
+Walks start at junctions first, then at any remaining vertex, so their order
+can differ from the MATLAB original.
 """
 
 from __future__ import annotations
 
+import heapq
 from typing import TYPE_CHECKING, Dict, List, Set, Tuple
 
 import numpy as np
+
+from . import _date_line
 
 if TYPE_CHECKING:  # pragma: no cover -- type-only import to avoid circularity
     from .CHILmesh import CHILmesh
@@ -59,8 +49,7 @@ def paths_on_outer_vertices(mesh: "CHILmesh", layer_idx: int) -> List[np.ndarray
         A list of 1-D ``ndarray``s of global vertex IDs, one per path. Each
         path is a sequence ``v_0, v_1, ..., v_k`` where consecutive vertices
         are joined by an edge of the layer's outer-vertex subgraph. Closed
-        walks have ``v_0 == v_k``; the duplicate is intentional so the path
-        can be interpreted as either a vertex sequence or an edge sequence.
+        walks repeat the first vertex at the end, ``v_0 == v_k``.
 
     Raises:
         IndexError: If ``layer_idx`` is outside ``[0, n_layers)``.
@@ -74,7 +63,9 @@ def paths_on_outer_vertices(mesh: "CHILmesh", layer_idx: int) -> List[np.ndarray
     if not edge_layer_elems:
         return []
 
-    return _decompose_into_paths(adj, edge_layer_elems, mesh.points)
+    points = mesh.points
+    globe = _date_line.may_cross(points[:, 0]) and mesh._on_globe()
+    return _decompose_into_paths(adj, edge_layer_elems, points, globe)
 
 
 def _build_outer_vertex_subgraph(
@@ -157,6 +148,7 @@ def _decompose_into_paths(
     adj: Dict[int, List[Tuple[int, int]]],
     edge_layer_elems: Dict[int, Set[int]],
     points: np.ndarray,
+    globe: bool = False,
 ) -> List[np.ndarray]:
     """Greedy Eulerian-style decomposition of the outer-vertex subgraph.
 
@@ -169,41 +161,55 @@ def _decompose_into_paths(
     n_edges = len(edge_layer_elems)
     paths: List[np.ndarray] = []
 
-    def degree_remaining(v: int) -> int:
-        return sum(1 for _, e in adj[v] if e not in visited)
-
+    seeds = _SeedPicker(adj)
     while len(visited) < n_edges:
-        seed = _pick_seed(adj, visited, degree_remaining)
+        seed = seeds.pick()
         if seed is None:  # pragma: no cover -- guarded by while condition
             break
 
-        path = _walk(seed, adj, edge_layer_elems, visited, points)
+        path = _walk(seed, adj, edge_layer_elems, visited, points, globe)
         if len(path) <= 1:  # pragma: no cover -- pick_seed guarantees degree>0
             break
         paths.append(np.asarray(path, dtype=int))
+        seeds.use(path)
 
     return paths
 
 
-def _pick_seed(
-    adj: Dict[int, List[Tuple[int, int]]],
-    visited: Set[int],
-    degree_remaining,
-) -> int | None:
-    """Choose a seed vertex: prefer junctions (degree > 2 in remaining graph)."""
-    best_any: int | None = None
-    best_junction: int | None = None
-    best_junction_deg = -1
-    for v, edges in adj.items():
-        deg = degree_remaining(v)
-        if deg == 0:
-            continue
-        if best_any is None:
-            best_any = v
-        if deg > 2 and deg > best_junction_deg:
-            best_junction = v
-            best_junction_deg = deg
-    return best_junction if best_junction is not None else best_any
+class _SeedPicker:
+    """Seed vertices for ``_decompose_into_paths`` without a rescan per path.
+
+    ``pick`` returns the first vertex (in ``adj`` order) with the most edges
+    left when that is more than 2 (a junction), else the first with any left.
+    """
+
+    def __init__(self, adj: Dict[int, List[Tuple[int, int]]]) -> None:
+        self._verts = list(adj)
+        self._rank = {v: i for i, v in enumerate(self._verts)}
+        self._left = {v: len(edges) for v, edges in adj.items()}
+        self._first = 0
+        self._heap = [(-n, self._rank[v]) for v, n in self._left.items() if n > 2]
+        heapq.heapify(self._heap)
+
+    def use(self, path: List[int]) -> None:
+        """Count the edges between consecutive ``path`` vertices as visited."""
+        for v in path[:-1] + path[1:]:
+            self._left[v] -= 1
+        for v in set(path):
+            if self._left[v] > 2:
+                heapq.heappush(self._heap, (-self._left[v], self._rank[v]))
+
+    def pick(self) -> int | None:
+        while self._heap:
+            n, rank = self._heap[0]
+            if self._left[self._verts[rank]] == -n:
+                return self._verts[rank]
+            heapq.heappop(self._heap)  # its count changed since
+        while self._first < len(self._verts):
+            if self._left[self._verts[self._first]]:
+                return self._verts[self._first]
+            self._first += 1
+        return None
 
 
 def _walk(
@@ -212,6 +218,7 @@ def _walk(
     edge_layer_elems: Dict[int, Set[int]],
     visited: Set[int],
     points: np.ndarray,
+    globe: bool = False,
 ) -> List[int]:
     """Walk unvisited edges from ``start`` until closure or dead-end."""
     path: List[int] = [start]
@@ -224,7 +231,7 @@ def _walk(
         if not outgoing:
             break
         nbr, eid = _pick_next(cur, prev_v, prev_edge, outgoing,
-                               edge_layer_elems, points)
+                               edge_layer_elems, points, globe)
         visited.add(eid)
         path.append(nbr)
         prev_v = cur
@@ -235,6 +242,13 @@ def _walk(
     return path
 
 
+def _short_way(d: np.ndarray, globe: bool) -> np.ndarray:
+    """Vector ``d`` between two vertices, the short way across the date line."""
+    if globe and abs(d[0]) > _date_line.POLE_SPAN:
+        d[0] -= np.copysign(360.0, d[0])
+    return d
+
+
 def _pick_next(
     cur: int,
     prev_v: int | None,
@@ -242,6 +256,7 @@ def _pick_next(
     outgoing: List[Tuple[int, int]],
     edge_layer_elems: Dict[int, Set[int]],
     points: np.ndarray,
+    globe: bool = False,
 ) -> Tuple[int, int]:
     """Apply the two-tier heuristic to choose the next edge at ``cur``."""
     if len(outgoing) == 1 or prev_edge is None:
@@ -256,13 +271,13 @@ def _pick_next(
 
     # Heuristic 2: minimise turning angle |∠(prev_v → cur → nbr)|.
     p_cur = points[cur]
-    a = p_cur - points[prev_v]
+    a = _short_way(p_cur - points[prev_v], globe)
     a_norm = float(np.linalg.norm(a))
     if a_norm == 0.0:  # pragma: no cover -- degenerate coincident points
         return candidates[0]
 
     def turning(nbr: int) -> float:
-        b = points[nbr] - p_cur
+        b = _short_way(points[nbr] - p_cur, globe)
         b_norm = float(np.linalg.norm(b))
         if b_norm == 0.0:  # pragma: no cover -- degenerate coincident points
             return np.pi

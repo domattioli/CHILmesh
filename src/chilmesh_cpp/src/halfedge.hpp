@@ -36,9 +36,14 @@ public:
 
     // CSR-style: first half-edge out of each vertex
     std::vector<int32_t> vert_he;   // size n_verts, -1 if none
+    std::vector<int32_t> vert_he_ptr;  // size n_verts + 1
+    std::vector<int32_t> vert_he_idx;  // half-edges out of vertex v: [ptr[v], ptr[v + 1])
 
     // first half-edge of each face
     std::vector<int32_t> face_he;   // size n_elems
+
+    std::vector<int32_t> he_edge;   // edge id of each half-edge
+    std::vector<int32_t> edge_he;   // first half-edge of each edge
 
     // elem2vert (connectivity): n_elems x max_vpe  (-1 for triangles in 4-col)
     std::vector<int32_t> connectivity;  // row-major [n_elems * max_vpe]
@@ -47,7 +52,8 @@ public:
     // Adjacency (populated in full_init)
     std::vector<int32_t> edge2vert;   // [n_edges * 2]
     std::vector<int32_t> elem2edge;   // [n_elems * max_vpe]
-    std::vector<std::vector<int32_t>> vert2edge;  // jagged
+    std::vector<int32_t> vert_edge_ptr;  // size n_verts + 1
+    std::vector<int32_t> vert_edge_idx;  // edges of vertex v: [ptr[v], ptr[v + 1])
 
     // Skeletonization layers
     std::vector<LayerData> layers;

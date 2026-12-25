@@ -66,7 +66,7 @@ def _na_secondary(tool):
 def not_run_records(name, reason, cache, crs="unknown", units="unknown"):
     """One not-run record per tool, so every cell carries a visible reason (SC-001)."""
     mesh = _mesh_meta(name, {}, crs, units)
-    out = [_record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, {}, "not-run", reason,
+    out = [_record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, {}, "not-run", reason,
                    cache, [], None, 0)]
     for t, cfg in tools.COMPETITORS.items():
         out.append(_record(t, "unknown", cfg["license"], "subprocess", mesh, {}, "not-run", reason, cache, [],
@@ -80,7 +80,7 @@ def run_chilmesh_once(mesh_path, mesh, cache, idx, timeout_s, aux_dir=None):
     parse = _worker("parse", mesh_path, sys.executable, {}, timeout_s)
     res_all.append(parse)
     if parse["status"] != "ok":
-        return _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, {}, "failed",
+        return _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, {}, "failed",
                        parse["reason"], cache, parse["command"], parse, idx)
     mv["parse_s"] = records.metric(parse["json"]["parse_s"])
     mesh = {**mesh, "n_nodes": parse["json"]["n_nodes"], "n_elems": parse["json"]["n_elems"]}
@@ -139,7 +139,7 @@ def run_chilmesh_once(mesh_path, mesh, cache, idx, timeout_s, aux_dir=None):
     mv["peak_rss_per_melem"] = (records.metric(rss) if rss else
                                 records.metric(None, na=True, reason="peak RSS or element count unavailable"))
     last = res_all[-1]
-    return _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, mv, status, reason,
+    return _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, mv, status, reason,
                    cache, last["command"], parse, idx)
 
 
@@ -170,7 +170,7 @@ def station_record(mesh_path, mesh, cache, aux_dir, timeout_s, idx=0, worker=_wo
         if "interp_max_abs_diff" not in mv:
             mv["interp_max_abs_diff"] = (mv["station_max_abs_diff"].copy() if "station_max_abs_diff" in mv else
                                          records.metric(None, na=True, reason=reason or "station sampling unavailable"))
-        return _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", mesh, mv, status, reason,
+        return _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", mesh, mv, status, reason,
                        cache, (res or {}).get("command", []), res, idx)
 
     stations_path, points_path = noaa.aux_paths(aux_dir)
@@ -253,7 +253,7 @@ def collect_scaling(recs, out_dir):
         why = next((r["reason"] for r in rs if r["reason"]), "no query time collected")
         not_run.append({"mesh": name, "reason": f"scaling: {why}"})
         if not any(r["status"] == "not-run" for r in rs):
-            rec = _record("chilmesh", chilmesh.__version__, "PolyForm-NC", "subprocess", rs[0]["mesh"], {},
+            rec = _record("chilmesh", chilmesh.__version__, "Apache-2.0 AND MIT", "subprocess", rs[0]["mesh"], {},
                           "not-run", f"scaling: {why}", rs[0]["cache"], [], None, 0)
             records.write_record(rec, out_dir / f"w2_{name}_chilmesh_scaling_not-run.json")
     points.sort()
@@ -305,6 +305,11 @@ def fair_evidence(tool, operation, reference, result, *, options=None, conversio
         actual = result.get('actual_backend')
         summary['actual_backend'] = actual
         if not actual: reasons.append('actual backend/work evidence missing')
+        elif operation.startswith('adjacency-'):
+            wanted = contract['backend_selected']
+            for part in ('adjacency', 'peel'):
+                if actual.get(part) != wanted:
+                    reasons.append(f'{part} ran on {actual.get(part) or "an unreported backend"}, not on {wanted}')
     validity = result.get('measurement_validity') or {}
     if not all(validity.get(k, {}).get('valid') is True for k in ('time', 'memory', 'cache', 'load', 'runtime')):
         reasons.append('measurement evidence incomplete; US2 controller required')
@@ -379,6 +384,29 @@ def fair_operation_records(identities, reference, results, *, conversions=None):
                         conversion=conversions.get(identity['tool'])) for identity in identities]
 
 
+BULK_OUTPUT = ('node_ids','element_ids','coordinates','connectivity','index_to_node_id')
+
+
+def _relative(path, base):
+    return os.path.relpath(path, base) if base is not None and path else path
+
+
+def without_bulk_output(rec, artifact_dir, campaign_dir=None):
+    """Drop the whole-mesh lists from a finished record and name the file that holds them.
+
+    One STOFS record would otherwise hold several GB. The lists were verified first, and
+    adapter_result_sha256 still covers the complete result, which stays in result.json.
+    """
+    result=rec.get('adapter_result') or {};output=result.get('output')
+    dropped=[k for k in BULK_OUTPUT if isinstance(output,dict) and isinstance(output.get(k),list)]
+    path=Path(artifact_dir)/'result.json'
+    if not dropped or not path.is_file(): return rec
+    with path.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
+    kept={k:v for k,v in output.items() if k not in dropped}
+    kept['bulk_output']=dict(fields=dropped,path=_relative(str(path),campaign_dir),sha256=digest,size_bytes=path.stat().st_size)
+    return dict(rec,adapter_result=dict(result,output=kept))
+
+
 def settle_ok(cache, settle_s, launch):
     s=cache.get('settle')
     return (isinstance(s,dict) and s.get('required_s')==settle_s and type(s.get('end_s')) in (int,float)
@@ -388,8 +416,11 @@ def settle_ok(cache, settle_s, launch):
 
 def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_runtime,
                          artifact_dir, cache_reset=None, load_evidence=None, launcher=None,
-                         observer=None, conversion=None, cgroup_layout=None, settle_s=0):
-    """Create the child's own sub-cgroup (live runs only), measure, then always remove it."""
+                         observer=None, conversion=None, cgroup_layout=None, settle_s=0, campaign_dir=None):
+    """Create the child's own sub-cgroup (live runs only), measure, then always remove it.
+
+    With campaign_dir the record names its files relative to that folder, so a copy can be checked elsewhere.
+    """
     from .. import cgroups, machine
     layout=cgroup_layout
     if layout is None and load_evidence is None and observer is None:
@@ -405,14 +436,14 @@ def measure_fair_attempt(identity, reference, command, *, mesh_class, expected_r
     try:
         return _measure_fair_attempt(identity,reference,command,mesh_class=mesh_class,expected_runtime=expected_runtime,
             artifact_dir=artifact_dir,cache_reset=cache_reset,load_evidence=load_evidence,launcher=launcher,
-            observer=observer,conversion=conversion,child_cgroup=child_cg,layout=layout,settle_s=settle_s)
+            observer=observer,conversion=conversion,child_cgroup=child_cg,layout=layout,settle_s=settle_s,campaign_dir=campaign_dir)
     finally:
         if child_cg is not None: cgroups.remove_child(child_cg)
 
 
 def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_runtime,
                           artifact_dir, cache_reset=None, load_evidence=None, launcher=None,
-                          observer=None, conversion=None, child_cgroup=None, layout=None, settle_s=0):
+                          observer=None, conversion=None, child_cgroup=None, layout=None, settle_s=0, campaign_dir=None):
     """Common fresh-child path for CHILmesh workers and competitor scripts.
 
     The caller prepares references/conversions/commands before reset. Nothing in
@@ -454,6 +485,8 @@ def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_
         measured.update(status='failed',reason='controller abort')
     child=copy.deepcopy(measured.get('adapter_result') or {})
     child.update({key:copy.deepcopy(measured.get(key) or {}) for key in ('measurement','protocol','termination')})
+    for section,key in (('measurement','samples_path'),('termination','stdout_path'),('termination','stderr_path')):
+        if child[section].get(key): child[section][key]=_relative(child[section][key],campaign_dir)
     child.update(status=measured['status'],returncode=measured.get('returncode'),reason=measured.get('reason',''),argv=list(command))
     launch=child['termination'].get('launch_s')
     cache=copy.deepcopy(cache);cache['launch_s']=launch
@@ -499,18 +532,20 @@ def _measure_fair_attempt(identity, reference, command, *, mesh_class, expected_
     if identity['operation']=='parse-netcdf' and conversion is not None:
         conversion=copy.deepcopy(conversion)
         conversion['read_s']=child['measurement'].get('operation_elapsed_s')
-    return fair_record(identity,identity['tool'],identity['operation'],reference,child,
-                       options=identity.get('options'),conversion=conversion)
+    rec=fair_record(identity,identity['tool'],identity['operation'],reference,child,
+                    options=identity.get('options'),conversion=conversion)
+    return without_bulk_output(rec,artifact_dir,campaign_dir)
 
 
 def run_fair_campaign(manifest, identities, references, commands, out_dir, *, conversions=None,
                       host_probe=None, runtime_probe=None, cache_reset=None, load_evidence=None,
-                      launcher=None, lock_check=None, cgroup_check=None, lock_path=None, keep_rows=True):
+                      launcher=None, lock_check=None, cgroup_check=None, lock_path=None, keep_rows=True, stop_check=None):
     """Join a prepared frozen schedule to the shared measurement path.
 
     All maps are keyed by repeat ID except references (mesh alias) and conversions
     (repeat ID, with legacy tool fallback). Acquisition/conversion is deliberately completed before entering this
     controller. Missing supported commands retain reasoned not-run attempts.
+    stop_check: see campaign.execute_schedule.
     """
     from ..campaign import execute_schedule, runtime_identity, validate_lock_files, CampaignError
     conversions=conversions or {};out_dir=Path(out_dir)
@@ -544,13 +579,13 @@ def run_fair_campaign(manifest, identities, references, commands, out_dir, *, co
             return fair_record(dict(ident,argv=list(cmd or [])),entry['tool'],entry['operation'],reference,None,options=ident.get('options'))
         return measure_fair_attempt(ident,reference,cmd,mesh_class='stofs' if 'stofs' in entry['mesh'].lower() else 'small',
             expected_runtime=runtime,artifact_dir=out_dir/'raw'/entry['repeat_id'],cache_reset=cache_reset,
-            load_evidence=load_evidence,launcher=launcher,conversion=conversion_for(entry),
+            load_evidence=load_evidence,launcher=launcher,conversion=conversion_for(entry),campaign_dir=out_dir,
             settle_s=(manifest.get('cache_policy') or {}).get('settle_s',0))
     def finalize(entry,reason,active=False):
         # Preserve the same frozen cell identity as any completed repeats. An
         # interrupted series must remain aggregatable as descriptive evidence.
         ident=dict(identities[entry['repeat_id']])
-        if commands.get(entry['repeat_id']): ident['argv']=list(commands[entry['repeat_id']])
+        ident['argv']=list(commands.get(entry['repeat_id']) or [])  # empty for a cell that has no contract
         row=fair_record(ident,entry['tool'],entry['operation'],references.get(entry['mesh']),None,
                         options=ident.get('options'),conversion=conversion_for(entry))
         if entry['operation']=='parse-netcdf' and conversion_for(entry) is not None:
@@ -565,8 +600,7 @@ def run_fair_campaign(manifest, identities, references, commands, out_dir, *, co
                 row['termination']['missing'].pop('trigger',None)
         return records.validate_fair_record(row)
     rows=execute_schedule(manifest,out_dir,execute=execute,host_manifest=host,runtime_manifest=runtime,
-        lock_check=lock_check or validate_lock_files,cgroup_check=cgroup_check,lock_path=lock_path,finalize=finalize,keep_rows=keep_rows)
-    from ..records import _write_new
+        lock_check=lock_check or validate_lock_files,cgroup_check=cgroup_check,lock_path=lock_path,finalize=finalize,keep_rows=keep_rows,stop_check=stop_check)
     refs={r['reference_id']:r for r in references.values() if r is not None}
     for entry,row in zip(manifest['schedule'],rows):
         refs.setdefault(row['reference_id'],dict(reference_id=row['reference_id'],name=entry['mesh'],

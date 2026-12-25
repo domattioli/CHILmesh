@@ -46,7 +46,7 @@ mesh would otherwise abort the whole report. ``N=0`` (the default) disables the
 gate and runs every stage; CI passes a finite ``N`` so large meshes stay
 manual-only profiling targets while the scalable stages still report.
 
-Outputs Markdown tables to stdout; ``--emit docs/BENCHMARK.md`` rewrites the doc.
+Outputs Markdown tables to stdout; ``--emit FILE`` writes them to a file.
 """
 from __future__ import annotations
 

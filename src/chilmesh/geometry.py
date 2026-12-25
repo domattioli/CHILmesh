@@ -1,10 +1,8 @@
-"""Geodesic and planar geometry helpers (CRS-aware edge length).
+"""Geodesic and planar geometry functions on plain arrays.
 
-Raw-array functions independent of mesh object construction, mirroring the
-style of :mod:`chilmesh.quality`. The CRS is caller-declared ("cartesian"
-projected planar units vs "spherical" lon/lat degrees) — for ADCIRC inputs it
-can be resolved from fort.15 ICS (1=cartesian, 2=spherical), see
-:class:`chilmesh.fort15_io.Fort15`.
+The caller names the CRS: "cartesian" for projected planar units, "spherical"
+for lon/lat degrees. For ADCIRC inputs, fort.15 ICS gives it (1=cartesian,
+2=spherical), see :class:`chilmesh.fort15_io.Fort15`.
 """
 from __future__ import annotations
 
@@ -253,22 +251,24 @@ def hausdorff_distance(pts_a, pts_b, crs: str = "cartesian"):
     if a.size == 0 or b.size == 0:
         raise ValueError("point sets must be non-empty")
 
-    if crs == "cartesian":
-        # Broadcast: (N, 1, 2) vs (1, M, 2) -> (N, M)
-        dists = np.hypot(
-            a[:, None, 0] - b[None, :, 0], a[:, None, 1] - b[None, :, 1]
-        )
-    else:  # spherical
-        dists = haversine_m(
-            a[:, None, 0], a[:, None, 1], b[None, :, 0], b[None, :, 1]
-        )
+    from scipy.spatial import cKDTree
 
-    # max over all min-to-B distances in A
-    max_a = np.max(np.min(dists, axis=1))
-    # max over all min-to-A distances in B
-    max_b = np.max(np.min(dists, axis=0))
+    def key(p):
+        if crs == "cartesian":
+            return p[:, :2]
+        # On the unit sphere the nearest point by chord is the nearest by great circle.
+        lon, lat = np.radians(p[:, 0]), np.radians(p[:, 1])
+        return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
 
-    return float(np.max([max_a, max_b]))
+    def farthest(p, q):
+        near = q[cKDTree(key(q)).query(key(p))[1]]
+        if crs == "cartesian":
+            d = np.hypot(p[:, 0] - near[:, 0], p[:, 1] - near[:, 1])
+        else:
+            d = haversine_m(p[:, 0], p[:, 1], near[:, 0], near[:, 1])
+        return np.max(d)
+
+    return float(max(farthest(a, b), farthest(b, a)))
 
 
 __all__ = [

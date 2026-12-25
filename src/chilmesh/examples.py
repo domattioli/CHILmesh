@@ -1,7 +1,6 @@
-"""Bundled example meshes for the chilmesh quickstart and tests.
+"""Example meshes that ship with the package.
 
-Each helper returns a fully-initialised :class:`chilmesh.CHILmesh` instance
-loaded from a ``.fort.14`` fixture that ships inside the wheel.
+Each function returns a :class:`chilmesh.CHILmesh` read from a ``.fort.14`` file.
 
 Example::
 
@@ -23,11 +22,7 @@ __all__ = ["annulus", "donut", "block_o", "structured", "quad_2x2", "fixture_pat
 
 
 def fixture_path(name: str) -> Path:
-    """Return the on-disk path of a fixture shipped in ``chilmesh.data``.
-
-    Uses :mod:`importlib.resources` so it works for both editable installs and
-    installed wheels.
-    """
+    """Return the path of a file shipped in ``chilmesh.data``."""
     ref = resources.files("chilmesh.data").joinpath(name)
     # ``as_file`` would be ideal for zip-safe access, but every file in the
     # ``chilmesh.data`` package is unpacked on disk in practice. Resolve to a
@@ -46,7 +41,7 @@ def _load(name: str, grid_name: str | None = None) -> CHILmesh:
 
 
 def annulus() -> CHILmesh:
-    """Annular triangular mesh (~580 elements). Good for layer demos."""
+    """Annular triangular mesh (~580 elements)."""
     return _load("annulus_200pts.fort.14", grid_name="annulus")
 
 
@@ -56,7 +51,7 @@ def donut() -> CHILmesh:
 
 
 def block_o() -> CHILmesh:
-    """Block-O triangular mesh (~5,200 elements). Larger stress test."""
+    """Block-O triangular mesh (~5,200 elements)."""
     return _load("Block_O.14", grid_name="block_o")
 
 
@@ -66,5 +61,5 @@ def structured() -> CHILmesh:
 
 
 def quad_2x2() -> CHILmesh:
-    """2×2 quad grid (9 nodes, 4 quads). For testing quad/mixed-element support."""
+    """2×2 quad grid (9 nodes, 4 quads)."""
     return _load("quad_2x2.fort.14", grid_name="quad_2x2")

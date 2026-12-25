@@ -32,7 +32,6 @@ docs/introspections/
 specs/
 *introspect*.yml
 .github/
-docs/LEXICON_PROPOSAL.md
 CODEX.md
 COPILOT.md
 copilot-instructions.md

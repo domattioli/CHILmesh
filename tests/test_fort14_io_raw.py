@@ -184,8 +184,8 @@ def test_truncated_boundary_block(tmp_path):
     """Regression test for meshes with truncated boundary blocks.
 
     Some meshes (e.g., Baranja_Hill, donut_domain) declare more boundaries
-    than actually exist in the file. The parser must stop gracefully when
-    it runs out of lines instead of raising IndexError.
+    than actually exist in the file. With ``strict=False`` the parser must
+    stop when it runs out of lines instead of raising IndexError.
     """
     truncated = """
         truncated mesh
@@ -200,7 +200,7 @@ def test_truncated_boundary_block(tmp_path):
         1 2
         """
     # Should not raise IndexError; should gracefully stop at EOF.
-    raw = read_fort14_raw(_write(tmp_path, truncated))
+    raw = read_fort14_raw(_write(tmp_path, truncated), strict=False)
     # One open boundary declared, but incomplete (declared 2 nodes, found 1).
     # Parser should return what it got without crashing.
     assert len(raw.open_boundaries) >= 0

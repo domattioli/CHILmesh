@@ -1,3 +1,0 @@
-ERROR: WNAT_Hagen mesh not found. Clone Valence:
-  set VALENCE_TOKEN, then registry.download_mesh() (see docs/BENCHMARK.md)
-then re-run this script.

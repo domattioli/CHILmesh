@@ -7,7 +7,7 @@ import pytest
 
 from chilmesh import CHILmesh
 from chilmesh.fort14_io import (
-    Fort14ParseError, TruncatedBoundaryWarning, read_fort14_raw, write_fort14_raw,
+    Fort14ParseError, read_fort14_raw, write_fort14_raw,
 )
 from chilmesh.gr3_io import Gr3ParseError
 
@@ -35,7 +35,8 @@ def test_glued_comments_keep_every_segment(tmp_path, suffix):
         warnings.simplefilter("error")
         segs = _load(p).boundary_segments
     assert [(s["kind"], s["ibtype"], s["nodes"].tolist()) for s in segs] == [
-        ("open", None, [0, 1]), ("flow", 1, [1, 2, 3])]
+        ("open", None, [0, 1]),
+        ("flow", 1, [1, 2, 3] if suffix == ".14" else [1, 2, 3, 1])]  # a gr3 island is a closed ring
 
 
 def test_glued_comments_raw_reader_round_trip(tmp_path):
@@ -56,10 +57,12 @@ def test_barrier_row_comment_is_not_a_column(tmp_path):
 
 
 @pytest.mark.parametrize("bad", ["x9", "", "! only a comment"])
-def test_malformed_row_warns_with_line_and_kept_segments(tmp_path, bad):
+def test_malformed_row_raises_and_warns_when_lenient(tmp_path, bad):
     p = _write(tmp_path, ["1", "2", "2", "1", "2", "2", "4", "2 0", "3", "4", "2 0", bad, "4"])
+    with pytest.raises(Fort14ParseError, match="line 20"):
+        _load(p)
     with pytest.warns(UserWarning, match="Malformed boundary section") as rec:
-        segs = _load(p).boundary_segments
+        segs = CHILmesh.load(p, compute_layers=False, strict=False).boundary_segments
     assert len(rec) == 1
     msg = str(rec[0].message)
     assert str(p) in msg and "line 20" in msg
@@ -80,12 +83,10 @@ def test_gr3_land_header_with_comment(tmp_path):
     assert _load(p).boundary_segments[0]["ibtype"] == 0
 
 
-def test_gr3_truncated_block_warns(tmp_path):
+def test_gr3_truncated_block_is_refused(tmp_path):
     p = _write(tmp_path, ["2", "4", "2", "1", "2"], ".gr3")
-    with pytest.warns(TruncatedBoundaryWarning, match="NOPE declares 2 segments, found 1") as rec:
-        mesh = _load(p)
-    assert rec[0].filename == __file__
-    assert len(mesh.boundary_segments) == 1
+    with pytest.raises(Gr3ParseError, match="NOPE declares 2 segments, found 1"):
+        _load(p)
 
 
 @pytest.mark.parametrize("suffix", [".14", ".gr3"])

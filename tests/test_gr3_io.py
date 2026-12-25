@@ -140,7 +140,7 @@ def test_load_save_dispatch(tmp_path):
 
 
 def test_read_builds_spatial_indices_once(tmp_path, monkeypatch):
-    """#345: one KD-tree build per read."""
+    """#345: at most one KD-tree build per read, and none before a query needs it."""
     from chilmesh import examples
     p = tmp_path / "m.gr3"
     examples.annulus().write_to_gr3(p)
@@ -149,5 +149,7 @@ def test_read_builds_spatial_indices_once(tmp_path, monkeypatch):
     monkeypatch.setattr(CHILmesh, "_build_spatial_indices",
                         lambda self: (calls.append(1), orig(self))[1])
     m = CHILmesh.read_from_gr3(p, compute_layers=False)
-    assert calls == [1]
+    assert calls == []
     assert m.find_element(m.centroids[0][:2]) == 0
+    assert m.find_element(m.centroids[1][:2]) == 1
+    assert calls == [1]

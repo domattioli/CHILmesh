@@ -181,7 +181,8 @@ def check_cells(rows: list[dict]) -> None:
                 raise SystemExit(f"non-finite cell: {r['mesh']}/{r['method']}/{r['variant']}/{c}")
 
 
-def write_markdown(rows: list[dict], out: Path, repeats: int) -> None:
+def write_markdown(rows: list[dict], out: Path) -> None:
+    columns = [c for c in COLUMNS if c != "time s"]  # timings are printed, not kept in the docs
     lines = [
         "# Size-weighted smoothing benchmark (#197)",
         "",
@@ -201,16 +202,15 @@ def write_markdown(rows: list[dict], out: Path, repeats: int) -> None:
         "the share of elements below 0.5. `min/max angle` are in degrees over all "
         "elements; `skew` is `equiangle_skewness` (0 = ideal, 1 = worst; a concave quad "
         "scores 1.0 by the documented rule, #275). `inverted` counts elements with "
-        f"non-positive signed area. `time s` is the median of {repeats} runs of the "
-        "smoother call alone. Smoother defaults are used for every other parameter "
+        "non-positive signed area. Smoother defaults are used for every other parameter "
         "(`angle-based`: 100 passes). Regenerate with "
         "`PYTHONPATH=src python scripts/benchmark_size_smoothing.py`.",
         "",
-        "| " + " | ".join(COLUMNS) + " |",
-        "|" + "|".join(["---"] * 4 + ["---:"] * (len(COLUMNS) - 4)) + "|",
+        "| " + " | ".join(columns) + " |",
+        "|" + "|".join(["---"] * 4 + ["---:"] * (len(columns) - 4)) + "|",
     ]
     for r in rows:
-        lines.append("| " + " | ".join(fmt(c, r[c]) for c in COLUMNS) + " |")
+        lines.append("| " + " | ".join(fmt(c, r[c]) for c in columns) + " |")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
 
@@ -223,8 +223,10 @@ def main() -> int:
     warnings.simplefilter("ignore")
     rows = run(args.repeats)
     check_cells(rows)
-    write_markdown(rows, args.out, args.repeats)
+    write_markdown(rows, args.out)
     print(args.out.read_text())
+    for r in rows:
+        print(f"{r['mesh']} / {r['size field']} / {r['method']} / {r['variant']}: {fmt('time s', r['time s'])} s")
     return 0
 
 
