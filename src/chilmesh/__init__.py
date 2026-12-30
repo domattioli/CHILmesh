@@ -63,8 +63,11 @@ _LAZY_ATTRS = {
     "summary": ".summary_io",
     "SummaryError": ".summary_io",
     # .coloring
+    "Coloring": ".coloring",
     "ElementColoring": ".coloring",
+    "color_edges": ".coloring",
     "color_elements": ".coloring",
+    "color_nodes": ".coloring",
     "check_coloring": ".coloring",
     # .partition
     "PartitionReport": ".partition",
@@ -260,8 +263,11 @@ __all__ = [
     "Fort14ParseError",
     "summary",
     "SummaryError",
+    "Coloring",
     "ElementColoring",
+    "color_edges",
     "color_elements",
+    "color_nodes",
     "check_coloring",
     "PartitionReport",
     "partition_report",

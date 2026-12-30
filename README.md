@@ -83,7 +83,7 @@ Python 3.11 or newer. Prebuilt C++ wheels cover Linux x86_64, macOS (x86_64, arm
 | SCHISM hgrid.gr3 | `Mesh.read_from_gr3` | `Mesh.write_to_gr3` |
 | NetCDF mesh (`.nc`): UGRID 2D, or the mesh in ADCIRC output such as fort.63.nc | `Mesh.read_from_netcdf` (needs `[netcdf]`) | none |
 
-Also: `color_elements` / `check_coloring` (element coloring), `partition_mesh` / `partition_report` (element partitioning), and `chilplotting.plot_field` (nodal results on the mesh).
+Also: `color_nodes`, `color_edges` and `color_elements` (independent sets and matchings for graph algorithms and parallel loops), `partition_mesh` / `partition_report` (element partitioning), and `chilplotting.plot_field` (nodal results on the mesh).
 
 <div align="right"><a href="#chilmesh"><sub>^ Back to top</sub></a></div>
 
