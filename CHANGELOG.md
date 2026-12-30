@@ -7,6 +7,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `color_nodes` and `color_edges`: node and edge coloring for graph algorithms. Each color is an independent set of nodes, or a matching of edges. `color_edges(mesh, graph="elements")` gives matchings of the elements, with at most 4 colors on a triangle mesh. A planar mesh needs at most 6 node colors.
+- `groups()` on a coloring, including the one from `color_elements`: the item ids of each color.
 - `read_fort22_nodal` and `write_fort22_nodal`: fort.22 with wind or wind stress and pressure at every mesh node (NWS 1, 2 and 5) (#289). The layout follows the ADCIRC source; the ADCIRC test suite has no such file to check against.
 - `read_fort22_fleet` and `write_fort22_fleet`: fort.22 with Fleet Numeric wind on a regular grid (NWS 3) (#289).
 - `read_fort22_owi` and `write_fort22_owi`: the fort.22 control file of an OWI run (NWS 12), next to `read_owi` for its grids (#289).
