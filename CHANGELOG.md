@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- `write_msh` and `write_to_msh` write 17 significant digits, so coordinates read back unchanged. They used to write 9, which moved points by up to about 5 mm in projected coordinates of millions of metres.
+- `read_fort15(..., deep=True)` and `edit_fort15` skip the IDEN line of 3D baroclinic runs with a six-digit IM, such as 711111. They used to read every later value one line too early.
+
 ## [2.0.0] - 2026-12-25
 
 Code that ran on 1.9.0 can behave differently. Read the Breaking list before you upgrade, and follow the steps in the [migration guide](docs/DOWNSTREAM_MIGRATION_GUIDE.md#v200). To stay on the old behavior, use `pip install "chilmesh<2"`.

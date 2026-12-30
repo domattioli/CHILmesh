@@ -462,7 +462,7 @@ def _write_msh_v2_2(
             for i, pt in enumerate(points, start=1):
                 x, y = pt[:2]
                 z = pt[2] if len(pt) >= 3 else 0.0
-                f.write(f"{i} {x:.8e} {y:.8e} {z:.8e}\n")
+                f.write(f"{i} {x:.16e} {y:.16e} {z:.16e}\n")
             f.write("$EndNodes\n")
 
             # Write elements
@@ -508,7 +508,7 @@ def _write_msh_v4_1(
             n_nodes = len(points)
             xyz = np.zeros((n_nodes, 3))
             xyz[:, :points.shape[1]] = points[:, :3]
-            box = " ".join(f"{v:.8e}" for v in [*xyz.min(axis=0), *xyz.max(axis=0)])
+            box = " ".join(f"{v:.16e}" for v in [*xyz.min(axis=0), *xyz.max(axis=0)])
             f.write("$Entities\n")
             f.write("0 0 1 0\n")  # numbers of points, curves, surfaces, volumes
             f.write(f"1 {box} 0 0\n")  # tag, box, no physical tags, no bounding curves
@@ -527,7 +527,7 @@ def _write_msh_v4_1(
             for pt in points:
                 x, y = pt[:2]
                 z = pt[2] if len(pt) >= 3 else 0.0
-                f.write(f"{x:.8e} {y:.8e} {z:.8e}\n")
+                f.write(f"{x:.16e} {y:.16e} {z:.16e}\n")
             f.write("$EndNodes\n")
 
             # Write elements

@@ -559,6 +559,18 @@ $EndElements
         assert mesh.points[1, 2] == pytest.approx(-0.5)
         assert mesh.points[2, 2] == pytest.approx(0.0)
 
+    @pytest.mark.parametrize("version", ["2.2", "4.1"])
+    @pytest.mark.parametrize("origin", [(-75.123456789012345, 35.98765432109876),
+                                        (4123456.789012345, 512345.6789012345)])
+    def test_write_keeps_every_digit(self, tmp_path, version, origin):
+        """Coordinates come back bit for bit, in degrees and in projected metres."""
+        x, y = origin
+        pts = np.array([[x, y, 1.0 / 3.0], [x + 0.1, y, -1.2345678901234567e-7],
+                        [x + 0.1, y + 0.1, 5000.000000001]])
+        path = tmp_path / "digits.msh"
+        assert chilmesh.write_msh(str(path), pts, np.array([[0, 1, 2]]), version=version)
+        assert np.array_equal(chilmesh.read_msh(str(path)).points, pts)
+
 
 class TestGmshErrorBranches:
     """Test error handling for uncovered branches in gmsh_io.py."""

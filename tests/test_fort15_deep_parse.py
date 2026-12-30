@@ -87,3 +87,17 @@ def test_deep_parse_reads_nwp_attribute_name_block(tmp_path):
     assert f15.ncor == 1
     assert f15.dtdp == pytest.approx(1.0)
     assert f15.reftim == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("im,iden", [
+    (0, False), (1, False), (21, True), (31, True), (511112, False), (611111, False),
+    (611114, True), (711111, True), (111114, False),
+])
+def test_iden_line_follows_only_3d_baroclinic_im(tmp_path, im, iden):
+    """The IDEN line is there for every 3D baroclinic IM, also the six-digit ones."""
+    lines = ["run", "id", "1", "1", "0", "0", "2", str(im), *(["2"] if iden else []),
+             "1", "2", "1", "1", "0", "1", "0", "0", "1", "9.81", "0.005", "0.5", "7.0", "8.0"]
+    p = tmp_path / "f.15"
+    p.write_text("\n".join(lines) + "\n")
+    f = read_fort15(p, deep=True)
+    assert (f.nolibf, f.nolifa, f.g, f.dtdp, f.reftim) == (1, 2, 9.81, 0.5, 8.0)
