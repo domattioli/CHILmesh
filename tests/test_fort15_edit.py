@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from chilmesh.fort15_io import edit_fort15, read_fort15, write_fort15
+from chilmesh.fort15_io import Fort15ParseError, edit_fort15, read_fort15, write_fort15
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fort15" / "sample.15"
 
@@ -70,8 +70,8 @@ def test_tau0_to_minus5_refused(tmp_path):
 
 
 def test_unknown_and_bad_type(tmp_path):
-    with pytest.raises(ValueError, match="rnday"):
-        edit_fort15(FIXTURE, tmp_path / "o.15", rnday=1.0)
+    with pytest.raises(ValueError, match="nbfr"):
+        edit_fort15(FIXTURE, tmp_path / "o.15", nbfr=1)
     with pytest.raises(ValueError, match="nramp"):
         edit_fort15(FIXTURE, tmp_path / "o.15", nramp=1.5)
 
@@ -135,3 +135,82 @@ def test_crlf_preserved_deep_dtdp(tmp_path):
     edit_fort15(p, out, dtdp=2.0)
     assert out.read_bytes().count(b"\r\n") == p.read_bytes().count(b"\r\n")
     assert read_fort15(out, deep=True).dtdp == 2.0
+
+
+# --- lines after REFTIM, by the reads in ADCIRC read_input.F (#289) ---
+
+def _run(tmp_path, nws="0", wind=(), nramp="1", ramp="1.0 ! DRAMP", nolifa="1", h0="0.1 ! H0",
+         nolibf="1", friction="0.0025 ! CF", im="0", eslm="2.0 ! ESLM"):
+    lines = ["run", "id", "1", "1", "0", "0", "2", im, nolibf, nolifa, "1", "1", "0", "1", "0", nws, nramp,
+             "9.81", "0.005", "0.5", "0.0", "0.0", *wind, "14 ! RNDAY", ramp, "0.35 0.30 0.35", h0,
+             "-76.0, 33.0 ! SLAM0, SFEA0", friction, eslm, "0.0 ! CORI", "0 ! NTIF"]
+    p = tmp_path / "f.15"
+    p.write_text("\n".join(lines) + "\n")
+    return p
+
+
+@pytest.mark.parametrize("nws,wind,interval", [
+    ("0", [], None), ("1", [], None), ("100", ["600"], None), ("101", ["600"], None),
+    ("2", ["3600"], 3600), ("-2", ["3600"], 3600), ("302", ["3600 600"], 3600),
+    ("3", ["00 09 13 00 00 0.", "2 2 36.4 -77 2 2 3600"], 3600),
+    ("5", ["900"], 900), ("6", ["2 2 36.4 -77 2 2 3600"], 3600),
+    ("8", ["2011 08 21 00 1 0.9"], None), ("320", ["2011 08 21 00 1 0.9 1 600"], None),
+    ("11", [], None), ("111", ["600"], None), ("12", ["10800"], 10800),
+    ("-14", ["10800 900"], 10800), ("14014", ["10800 3600"], 10800),
+    ("30", ["2011 08 21 00 1 0.9 1 900 6 8"], 900),
+])
+def test_wind_lines_by_nws(tmp_path, nws, wind, interval):
+    p = _run(tmp_path, nws=nws, wind=wind)
+    f = read_fort15(p, deep=True)
+    assert (f.wtiminc, f.rnday, f.dramp, f.h0, f.cori) == (interval, 14.0, 1.0, 0.1, 0.0)
+    out = tmp_path / "o.15"
+    edit_fort15(p, out, rnday=3)
+    assert [out.read_text().split("\n")[i] for i in _changed(p, out)] == ["3.0 ! RNDAY"]
+
+
+def test_edit_values_inside_a_line(tmp_path):
+    p = _run(tmp_path, nws="3", wind=["00 09 13 00 00 0.", "2 2 36.4 -77 2 2 3600 ! GRID"],
+             nolifa="2", h0="0.1 0 0 0.01 ! H0")
+    out = tmp_path / "o.15"
+    edit_fort15(p, out, ihot=68, wtiminc=900, velmin=0.05, sfea0=30.5, c00=0.4)
+    new = out.read_text().split("\n")
+    assert "2 2 36.4 -77 2 2 900.0 ! GRID" in new
+    assert "0.1 0 0 0.05 ! H0" in new
+    assert "-76.0, 30.5 ! SLAM0, SFEA0" in new
+    assert "0.35 0.30 0.4" in new
+    assert new[5] == "68"
+    assert len(_changed(p, out)) == 5
+
+
+@pytest.mark.parametrize("edit", [dict(nws=12), dict(nws=8), dict(nramp=3), dict(nolifa=2), dict(nolibf=0)])
+def test_edit_that_changes_the_later_lines_is_refused(tmp_path, edit):
+    p = _run(tmp_path)
+    with pytest.raises(NotImplementedError):
+        edit_fort15(p, tmp_path / "o.15", **edit)
+    assert not (tmp_path / "o.15").exists()
+
+
+def test_nws_with_the_same_wind_line_is_allowed(tmp_path):
+    p = _run(tmp_path, nws="2", wind=["3600"])
+    edit_fort15(p, tmp_path / "o.15", nws=5)
+    assert read_fort15(tmp_path / "o.15", deep=True).nws == 5
+    # NWS 8 also has one line, but a date stands first on it.
+    with pytest.raises(NotImplementedError, match="wind lines"):
+        edit_fort15(p, tmp_path / "o2.15", nws=8)
+
+
+def test_field_the_file_does_not_have(tmp_path):
+    with pytest.raises(Fort15ParseError, match="wtiminc"):
+        edit_fort15(_run(tmp_path), tmp_path / "o.15", wtiminc=60)
+    with pytest.raises(Fort15ParseError, match="h0.*file ends"):
+        edit_fort15(FIXTURE, tmp_path / "o.15", h0=1.0)
+
+
+def test_read_stops_at_the_first_line_that_does_not_fit(tmp_path):
+    f = read_fort15(_run(tmp_path, ramp="oops"), deep=True)
+    assert (f.reftim, f.rnday, f.dramp, f.h0) == (0.0, 14.0, None, None)
+
+
+def test_fortran_exponent(tmp_path):
+    f = read_fort15(_run(tmp_path, friction="2.5D-3"), deep=True)
+    assert f.cf == 0.0025

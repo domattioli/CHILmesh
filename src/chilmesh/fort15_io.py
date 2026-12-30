@@ -27,6 +27,11 @@ def _first_value(line: str) -> str:
     return tokens[0]
 
 
+def _fortran_float(token: str) -> float:
+    """``float`` that also takes the Fortran exponent letter D (``1.0d-3``)."""
+    return float(token.lower().replace("d", "e"))
+
+
 def _tau0_has_extra_line(tau0: float) -> bool:
     """True when ADCIRC reads a Tau0FullDomainMin/Max line after TAU0.
 
@@ -73,7 +78,7 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
 
     def _float(i: int, name: str) -> float:
         try:
-            v = float(_first_value(lines[i]))
+            v = _fortran_float(_first_value(lines[i]))
         except (ValueError, IndexError) as e:
             raise Fort15ParseError(f"fort.15 deep field {name} (line {i + 1}): {e}")
         if not math.isfinite(v):
@@ -140,6 +145,99 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
     return out
 
 
+# Values ADCIRC reads from the meteorology line after REFTIM, by |NWS| without
+# its hundreds (waves) and thousands (ice), as (count, position of WTIMINC).
+# From read_input.F (adcirc/adcirc@452678a, lines 2589-2839).
+_MET_LINE = {
+    2: (1, 0), 4: (1, 0), 5: (1, 0), 6: (7, 6), 7: (7, 6), 8: (6, None), 9: (1, 0),
+    10: (1, 0), 12: (1, 0), 13: (1, 0), 14: (1, 0), 15: (1, 0), 16: (1, 0), 17: (1, 0),
+    19: (6, None), 20: (7, None), 29: (9, 6), 30: (10, 7),
+}
+# DRAMP and its companions share one line; NRAMP says how many (ramp.F90, readRampLengths).
+_RAMP_COUNT = {0: 1, 1: 1, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7, 7: 8, 8: 9}
+_FRICTION_COUNT = {0: 1, 1: 1, 2: 4, 3: 3}
+
+
+def _met_lines(nws: int) -> list[tuple[int, int | None]]:
+    """Lines ADCIRC reads for ``nws`` between REFTIM and RNDAY, as (count, WTIMINC position)."""
+    ice, rest = divmod(abs(nws), 1000)
+    waves, base = divmod(rest, 100)
+    extra = (waves > 0) + (ice > 0)
+    if nws < 0 and base in (1, 3, 6, 10, 11):
+        raise Fort15ParseError(f"fort.15: NWS {nws} has no known layout")
+    if base in (0, 1):
+        return [(1, None)] if waves else []
+    if base == 3:
+        return [(6, None), (7 + extra, 6)]
+    if base == 11:
+        return [(extra, None)] if extra else []
+    if base not in _MET_LINE:
+        raise Fort15ParseError(f"fort.15: NWS {nws} has no known layout")
+    count, wtiminc = _MET_LINE[base]
+    if nws < 0 and base == 14:
+        count += 1  # a second interval, for the OWI files
+    return [(count + (extra if base != 29 else waves > 0), wtiminc)]
+
+
+def _same_met_layout(a: int, b: int) -> bool:
+    if a == b:
+        return True
+    try:
+        return _met_lines(a) == _met_lines(b)
+    except Fort15ParseError:
+        return False
+
+
+def _parse_run_block(lines: list[str], idx: int, im: int, deep: dict,
+                     values: dict, index: dict) -> None:
+    """Parse the lines from the meteorology line after REFTIM (``idx``) through CORI.
+
+    Order: [meteorology lines, by NWS], RNDAY, DRAMP..., A00 B00 C00,
+    H0 [NODEDRYMIN NODEWETMIN VELMIN], SLAM0 SFEA0, TAU or CF..., ESLM [ESLC],
+    CORI. The lines after CORI depend on the boundaries in the fort.14 and are
+    not read.
+
+    Fills ``values`` (``name -> number``) and ``index`` (``name -> (line,
+    position)``) line by line, so both hold all fields before the first line
+    that does not fit. That line raises Fort15ParseError.
+    """
+    def take(count: int, what: str, names: dict[str, int]) -> None:
+        nonlocal idx
+        if not any(ln.strip() for ln in lines[idx:]):  # also the "" after the last newline
+            raise Fort15ParseError(f"fort.15 {what}: the file ends before line {idx + 1}")
+        tokens = lines[idx].split("!", 1)[0].replace(",", " ").split()
+        try:
+            found = [_fortran_float(t) for t in tokens[:count]]
+        except ValueError as e:
+            raise Fort15ParseError(f"fort.15 {what} (line {idx + 1}): {e}")
+        if len(found) < count or not all(map(math.isfinite, found)):
+            raise Fort15ParseError(
+                f"fort.15 {what} (line {idx + 1}): expected {count} finite value(s), got {tokens[:count]}")
+        for name, pos in names.items():
+            values[name] = found[pos]
+            index[name] = (idx, pos)
+        idx += 1
+
+    for count, wtiminc in _met_lines(deep["nws"]):
+        take(count, "wind line", {} if wtiminc is None else {"wtiminc": wtiminc})
+    take(1, "RNDAY", {"rnday": 0})
+    if deep["nramp"] not in _RAMP_COUNT:
+        raise Fort15ParseError(f"fort.15: NRAMP {deep['nramp']} has no known layout")
+    take(_RAMP_COUNT[deep["nramp"]], "DRAMP", {"dramp": 0})
+    take(3, "A00, B00, C00", {"a00": 0, "b00": 1, "c00": 2})
+    if deep["nolifa"] == 2:
+        take(4, "H0", {"h0": 0, "velmin": 3})
+    else:
+        take(1, "H0", {"h0": 0})
+    take(2, "SLAM0, SFEA0", {"slam0": 0, "sfea0": 1})
+    if deep["nolibf"] not in _FRICTION_COUNT:
+        raise Fort15ParseError(f"fort.15: NOLIBF {deep['nolibf']} has no known layout")
+    take(_FRICTION_COUNT[deep["nolibf"]], "bottom friction",
+         {"tau" if deep["nolibf"] == 0 else "cf": 0})
+    take(2 if im == 10 else 1, "ESLM", {"eslm": 0})
+    take(1, "CORI", {"cori": 0})
+
+
 @dataclass
 class Fort15:
     """Container for an ADCIRC fort.15 file.
@@ -171,6 +269,21 @@ class Fort15:
     dtdp: float | None = None
     statim: float | None = None
     reftim: float | None = None
+    # --- lines after REFTIM; None from the first line that cannot be read ---
+    wtiminc: float | None = None
+    rnday: float | None = None
+    dramp: float | None = None
+    a00: float | None = None
+    b00: float | None = None
+    c00: float | None = None
+    h0: float | None = None
+    velmin: float | None = None
+    slam0: float | None = None
+    sfea0: float | None = None
+    tau: float | None = None
+    cf: float | None = None
+    eslm: float | None = None
+    cori: float | None = None
 
 
 def read_fort15(filename: str | Path, deep: bool = False) -> Fort15:
@@ -184,7 +297,10 @@ def read_fort15(filename: str | Path, deep: bool = False) -> Fort15:
         deep: When True, also parse the scalars NOLIBF to REFTIM, incl. the NWP
             nodal-attribute names, into the optional Fort15 fields. When that
             block cannot be parsed, a warning says so and they stay ``None``.
-            Default False.
+            The lines after it, from the wind interval WTIMINC and the run
+            length RNDAY to CORI, are read as far as they fit ADCIRC's layout.
+            Fields from the first line that does not fit stay ``None``, without
+            a warning, as do fields the run does not have. Default False.
 
     Returns:
         Fort15 object with extracted header fields and the raw text.
@@ -223,7 +339,14 @@ def read_fort15(filename: str | Path, deep: bool = False) -> Fort15:
     if deep:
         import warnings
         try:
-            deep_fields = _parse_deep_block(lines, im)
+            index: dict = {}
+            deep_fields = _parse_deep_block(lines, im, index)
+            run_fields: dict = {}
+            try:
+                _parse_run_block(lines, index["reftim"] + 1, im, deep_fields, run_fields, {})
+            except Fort15ParseError:
+                pass
+            deep_fields.update(run_fields)
         except Fort15ParseError as e:
             warnings.warn(
                 f"fort.15 deep parse failed ({e}); leaving deep fields None",
@@ -267,10 +390,28 @@ def write_fort15(f15: Fort15, filename: str | Path) -> None:
         f.write(f15.raw_text)
 
 
-_INT_FIELDS = frozenset({"nolibf", "nolifa", "nolica", "nolicat", "ncor", "ntip", "nws", "nramp"})
-_FLOAT_FIELDS = frozenset({"g", "tau0", "dtdp", "statim", "reftim"})
+_HEADER_LINES = {"nfover": 2, "nabout": 3, "nscreen": 4, "ihot": 5}
+_INT_FIELDS = frozenset({*_HEADER_LINES, "nolibf", "nolifa", "nolica", "nolicat",
+                         "ncor", "ntip", "nws", "nramp"})
+_RUN_FIELDS = frozenset({"wtiminc", "rnday", "dramp", "a00", "b00", "c00", "h0", "velmin",
+                         "slam0", "sfea0", "tau", "cf", "eslm", "cori"})
+_FLOAT_FIELDS = frozenset({"g", "tau0", "dtdp", "statim", "reftim"}) | _RUN_FIELDS
 # Fields whose change would alter the line count of the file.
 _LINE_COUNT_FIELDS = frozenset({"nwp", "nodal_attribute_names"})
+
+
+def _locate(lines: list[str]) -> tuple[dict, dict, str]:
+    """Return ``(values, {name: (line, position)}, reason the walk stopped)``."""
+    im = int(_first_value(lines[7]))
+    first: dict = {}
+    values = _parse_deep_block(lines, im, first)
+    where = {name: (i, 0) for name, i in {**_HEADER_LINES, **first}.items()}
+    stopped = "the file does not have it for these settings"
+    try:
+        _parse_run_block(lines, first["reftim"] + 1, im, values, values, where)
+    except Fort15ParseError as e:
+        stopped = str(e)
+    return values, where, stopped
 
 
 def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
@@ -279,9 +420,16 @@ def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
     Only the value token on the line that holds each named scalar is replaced.
     Whitespace, trailing ``!`` comments, line endings and every other line stay
     byte-identical. Line positions come from the ``deep=True`` parse of
-    :func:`read_fort15`, so the editable names are the deep fields
-    ``nolibf``, ``nolifa``, ``nolica``, ``nolicat``, ``ncor``, ``ntip``,
-    ``nws``, ``nramp``, ``g``, ``tau0``, ``dtdp``, ``statim`` and ``reftim``.
+    :func:`read_fort15`. The editable names are:
+
+    - the header fields ``nfover``, ``nabout``, ``nscreen`` and ``ihot``;
+    - ``nolibf``, ``nolifa``, ``nolica``, ``nolicat``, ``ncor``, ``ntip``,
+      ``nws``, ``nramp``, ``g``, ``tau0``, ``dtdp``, ``statim`` and ``reftim``;
+    - the wind interval ``wtiminc``, the run length ``rnday``, ``dramp`` (the
+      first value of its line), ``a00``, ``b00``, ``c00``, ``h0``, ``velmin``
+      (NOLIFA 2), ``slam0``, ``sfea0``, ``tau`` (NOLIBF 0) or ``cf``, ``eslm``
+      and ``cori``.
+
     With no ``fields`` the output is a byte-identical copy.
 
     Parameters:
@@ -293,9 +441,11 @@ def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
     Raises:
         NotImplementedError: For a field whose change alters the line count
             (``nwp``, ``nodal_attribute_names``, or ``tau0`` set to or from
-            ``-5.0``).
+            ``-5.0``), or an ``nws``, ``nramp``, ``nolifa`` or ``nolibf`` that
+            makes ADCIRC read other values from the lines after REFTIM.
         ValueError: For an unknown field name or a value of the wrong type.
-        Fort15ParseError: If the deep parse of ``path`` fails.
+        Fort15ParseError: If the deep parse of ``path`` fails, or the file has
+            no readable line for a named field.
 
     Examples:
         >>> import tempfile, os
@@ -324,9 +474,7 @@ def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
         raise Fort15ParseError(
             f"fort.15 file too short: need at least 8 header lines, got {len(plain)}")
     try:
-        im = int(_first_value(plain[7]))
-        index: dict = {}
-        deep = _parse_deep_block(plain, im, index)
+        deep, where, stopped = _locate(plain)
     except ValueError as e:  # includes Fort15ParseError
         raise Fort15ParseError(f"edit_fort15: deep parse failed: {e}")
 
@@ -346,12 +494,22 @@ def edit_fort15(path: str | Path, out: str | Path, **fields) -> None:
                 raise NotImplementedError(
                     "edit_fort15: field 'tau0' set to or from the (-6, -5] range changes the fort.15 line count")
             token = repr(value)
-        i = index[name]
+        if name == "nws" and not _same_met_layout(deep["nws"], value):
+            raise NotImplementedError(
+                f"edit_fort15: field 'nws' set from {deep['nws']} to {value} needs other wind lines after REFTIM")
+        if name not in where:
+            raise Fort15ParseError(f"edit_fort15: no line for {name!r}: {stopped}")
+        i, pos = where[name]
         line = lines[i]
-        m = re.match(r"([ \t]*)([^\s!,]+)", line)
-        if m is None or line[m.start(2):m.end(2)].startswith("!"):
+        found = list(re.finditer(r"[^\s!,]+", line.split("!", 1)[0]))
+        if len(found) <= pos:
             raise Fort15ParseError(f"edit_fort15: no value token for {name!r} on line {i + 1}")
-        lines[i] = line[:m.start(2)] + token + line[m.end(2):]
+        lines[i] = line[:found[pos].start()] + token + line[found[pos].end():]
+
+    # NRAMP, NOLIFA and NOLIBF say how many values their later lines hold.
+    if _locate([ln.rstrip("\n") for ln in lines])[1] != where:
+        raise NotImplementedError(
+            f"edit_fort15: {', '.join(map(repr, fields))} would change how ADCIRC reads the lines after REFTIM")
 
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write("".join(lines))
