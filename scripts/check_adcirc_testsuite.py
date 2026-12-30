@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download SHA-256-pinned real ADCIRC/SMS files and parse them with chilmesh readers.
 
-Usage: python scripts/check_adcirc_testsuite.py [--stage B1|B2|B3|B4|all] [--cache DIR]
+Usage: python scripts/check_adcirc_testsuite.py [--stage B1|B2|B3|B4|B5|all] [--cache DIR]
 
 Exit 0 only when every selected manifest entry downloads, is not a Git LFS
 pointer, matches its sha256, and parses with the reader registered for its
@@ -59,6 +59,36 @@ def _read_f22(nws: int):
         t = read_fort22_besttrack(path, nws=nws)
         return f"NWS {nws}: {len(t.records)} records, {t.records[0].time:%Y-%m-%d %H} .. {t.records[-1].time:%Y-%m-%d %H}"
     return reader
+
+
+def _read_f22_fleet(path: Path) -> str:
+    from chilmesh import read_fort22_fleet
+    w = read_fort22_fleet(path, 2, 2)  # NWLAT, NWLON of the case's fort.15
+    return f"NWS 3: {len(w.times)} records, {w.times[0]:08d} .. {w.times[-1]:08d}, max speed {w.speed.max():g}"
+
+
+def _read_f22_owi(path: Path) -> str:
+    from chilmesh import read_fort22_owi
+    c = read_fort22_owi(path)
+    return f"NWS 12: {c.n_sets} set(s), {c.blank_snaps} blank, x{c.wind_multiplier:g}, {c.file_pairs}"
+
+
+def _read_f15(path: Path) -> str:
+    """Parse through CORI, then edit RNDAY and compare all other lines."""
+    from chilmesh import edit_fort15, read_fort15
+    f = read_fort15(path, deep=True)
+    if f.cori is None:
+        raise ValueError("the parse stopped before CORI")
+    out = path.with_name(path.name + ".edited")
+    try:
+        edit_fort15(path, out, rnday=f.rnday + 1.0)
+        old, new = f.raw_text.split("\n"), read_fort15(out).raw_text.split("\n")
+        changed = [i for i, (a, b) in enumerate(zip(old, new)) if a != b]
+        if len(old) != len(new) or len(changed) != 1 or read_fort15(out, deep=True).rnday != f.rnday + 1.0:
+            raise ValueError(f"the RNDAY edit changed lines {changed}")
+    finally:
+        out.unlink(missing_ok=True)
+    return f"NWS {f.nws}, RNDAY {f.rnday:g} on line {changed[0] + 1}, H0 {f.h0:g}, CORI {f.cori:g}"
 
 
 def _read_owi_file(path: Path) -> str:
@@ -122,6 +152,7 @@ READERS.update({f: _read_output for f in _B2_ASCII})
 READERS.update({
     "fort.19": _read_f19, "fort.20": _read_f20,
     "fort.22": _read_f22(8), "fort.22.nws20": _read_f22(20),
+    "fort.22.nws3": _read_f22_fleet, "fort.22.nws12": _read_f22_owi, "fort.15": _read_f15,
     "fort.221": _read_owi_file, "fort.222": _read_owi_file, "fort.24": _read_f24,
 })
 READERS.update({f + ".nc": _read_output_nc for f in _B2_ASCII})
@@ -166,7 +197,7 @@ def check_entry(e: dict, cache: Path) -> str | None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--stage", default="all", choices=["B1", "B2", "B3", "B4", "all"])
+    ap.add_argument("--stage", default="all", choices=["B1", "B2", "B3", "B4", "B5", "all"])
     ap.add_argument("--cache", type=Path, default=ROOT / ".adcirc_testsuite")
     args = ap.parse_args(argv)
     entries = json.loads(MANIFEST.read_text())["entries"]

@@ -420,6 +420,114 @@
         "harmonic": false,
         "radiation_stress": true
       }
+    },
+    {
+      "name": "apes.nws3.fort.22",
+      "format": "fort.22.nws3",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_apes/fort.22",
+      "lfs": false,
+      "sha256": "bb664ffe37240ea1094c0f2a427087aafdd35a302861a803b9cc5a4352be8f36",
+      "size": 9890,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_apes/fort.22 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS 3 on a 2 x 2 grid (fort.15 NWLAT = NWLON = 2)"
+    },
+    {
+      "name": "katrina-2d.nws12.fort.22",
+      "format": "fort.22.nws12",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_katrina-2d/fort.22",
+      "lfs": false,
+      "sha256": "b187068715bd86538d8366115383a4f3091c8dd529497acf88c8ccd9e747b0c8",
+      "size": 10,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_katrina-2d/fort.22 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS 12 control file"
+    },
+    {
+      "name": "global-tide-surge-2d.nws14.fort.22",
+      "format": "fort.22.nws12",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_global-tide+surge-2d/fort.22",
+      "lfs": false,
+      "sha256": "2803d740434022ee96865bc456a0db63278bd8091a879711cb62cd540f0d3d0b",
+      "size": 11,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_global-tide+surge-2d/fort.22 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS -14 run; its fort.22 has the NWS 12 layout"
+    },
+    {
+      "name": "apes.fort.15",
+      "format": "fort.15",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_apes/fort.15",
+      "lfs": false,
+      "sha256": "b9dc7d7d68b5ee16612346d8f394ef08b47ebd6a8f4b430f8cf0669c4aa32132",
+      "size": 3907,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_apes/fort.15 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS 3, two wind lines"
+    },
+    {
+      "name": "katrina-2d.fort.15",
+      "format": "fort.15",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_katrina-2d/fort.15",
+      "lfs": false,
+      "sha256": "96b86e4a69396e98e36078e1e24e6b272eb8a3d48b1e34834820c9c34ca509ce",
+      "size": 18386,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_katrina-2d/fort.15 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS 12"
+    },
+    {
+      "name": "irene_holland_legacy.fort.15",
+      "format": "fort.15",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_irene_holland_legacy/fort.15",
+      "lfs": false,
+      "sha256": "2496c038f466cdbf1e80a8bbd9f270552e4f07761a096699fb08b721fb0c390a",
+      "size": 1836,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_irene_holland_legacy/fort.15 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS 8"
+    },
+    {
+      "name": "global-tide+surge-2d.fort.15",
+      "format": "fort.15",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_global-tide+surge-2d/fort.15",
+      "lfs": false,
+      "sha256": "55e3e91e66075106618a60a874ce17ef093602f60d9538f506a2001e99dfc370",
+      "size": 2977,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_global-tide+surge-2d/fort.15 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS -14"
+    },
+    {
+      "name": "alaska_ice-2d.fort.15",
+      "format": "fort.15",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_alaska_ice-2d/fort.15",
+      "lfs": false,
+      "sha256": "7fb4e456c828e9ebcef089bcd9968f7bc0938fd837e86910fd12fce1ce9dc24c",
+      "size": 37321,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_alaska_ice-2d/fort.15 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "NWS 14014, ice"
+    },
+    {
+      "name": "basin-3d-parallel.fort.15",
+      "format": "fort.15",
+      "stage": "B5",
+      "url": "https://raw.githubusercontent.com/adcirc/adcirc-testsuite/42e9aa067bc4ae89377a22153602c48ac32b661b/adcirc/adcirc_basin-3d-parallel/fort.15",
+      "lfs": false,
+      "sha256": "f1d779c81822441c870b60fa77e2e58c7906508388f367643993f339b2fd4127",
+      "size": 2661,
+      "source": "adcirc/adcirc-testsuite adcirc/adcirc_basin-3d-parallel/fort.15 at 42e9aa0",
+      "license": "see adcirc/adcirc-testsuite repository; fetched at run time, not vendored",
+      "notes": "3D run"
     }
   ]
 }

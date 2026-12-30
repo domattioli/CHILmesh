@@ -6,6 +6,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `read_fort22_nodal` and `write_fort22_nodal`: fort.22 with wind or wind stress and pressure at every mesh node (NWS 1, 2 and 5) (#289). The layout follows the ADCIRC source; the ADCIRC test suite has no such file to check against.
+- `read_fort22_fleet` and `write_fort22_fleet`: fort.22 with Fleet Numeric wind on a regular grid (NWS 3) (#289).
+- `read_fort22_owi` and `write_fort22_owi`: the fort.22 control file of an OWI run (NWS 12), next to `read_owi` for its grids (#289).
+- `edit_fort15` also changes `nfover`, `nabout`, `nscreen`, `ihot`, `wtiminc`, `rnday`, `dramp`, `a00`, `b00`, `c00`, `h0`, `velmin`, `slam0`, `sfea0`, `tau`, `cf`, `eslm` and `cori`, and can be imported from `chilmesh` (#289). `read_fort15(..., deep=True)` returns these values. Parsing and editing were checked on the 71 fort.15 files of the ADCIRC test suite.
+- `scripts/check_adcirc_testsuite.py --stage B5` checks the new readers against real files.
+
+### Changed
+- `edit_fort15` raises `NotImplementedError` for an `nws`, `nramp`, `nolifa` or `nolibf` that makes ADCIRC read other values from the lines after REFTIM. It used to write a file that ADCIRC misreads.
+- `read_fort15(..., deep=True)` and `edit_fort15` accept the Fortran exponent letter D, such as `1.0d-3`.
+
 ### Fixed
 - `write_msh` and `write_to_msh` write 17 significant digits, so coordinates read back unchanged. They used to write 9, which moved points by up to about 5 mm in projected coordinates of millions of metres.
 - `read_fort15(..., deep=True)` and `edit_fort15` skip the IDEN line of 3D baroclinic runs with a six-digit IM, such as 711111. They used to read every later value one line too early.
