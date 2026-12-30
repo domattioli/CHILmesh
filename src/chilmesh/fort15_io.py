@@ -36,6 +36,18 @@ def _tau0_has_extra_line(tau0: float) -> bool:
     return -6.0 < tau0 <= -5.0
 
 
+def _has_iden_line(im: int) -> bool:
+    """True when ADCIRC reads an IDEN line after IM (3D baroclinic runs).
+
+    ADCIRC read_input.F (adcirc/adcirc@452678a, lines 1173-1409): IM 21 and 31,
+    a six-digit IM that starts with 7, and one that starts with 6 and ends in a
+    digit above 3. IM 20 and 30 are read as before; ADCIRC now refuses them.
+    """
+    if im in (20, 21, 30, 31):
+        return True
+    return 111111 <= im <= 734323 and (im // 100000 == 7 or (im // 100000 == 6 and im % 10 > 3))
+
+
 def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> dict:
     """Parse the fort.15 leading scalar block after IM through REFTIM.
 
@@ -50,8 +62,8 @@ def _parse_deep_block(lines: list[str], im: int, index: dict | None = None) -> d
     swallows it and leaves the deep fields None so the header parse never breaks.
     """
     idx = 8  # first line after the 8 unconditional header lines (0-based)
-    if im in (20, 21, 30, 31):
-        idx += 1  # 3D baroclinic: skip the IDEN line
+    if _has_iden_line(im):
+        idx += 1
 
     def _int(i: int, name: str) -> int:
         try:
