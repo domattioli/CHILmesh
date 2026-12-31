@@ -1,8 +1,0 @@
-.scratch
-.venv
-venv
-**/__pycache__
-*.tgz
-.pytest_cache
-build
-dist
